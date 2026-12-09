@@ -1,0 +1,28 @@
+name: Clarification / Conflict
+description: Escalate a contradiction or spec gap to the human operator.
+title: "[CLARIFY] "
+labels: ["type:clarification", "gate:human-decision", "status:blocked"]
+body:
+  - type: input
+    id: references
+    attributes:
+      label: Affected files and IDs
+      placeholder: specs/hlr.yaml (HLR-0002), specs/adr/0001-....md
+    validations:
+      required: true
+  - type: textarea
+    id: conflict
+    attributes:
+      label: Exact contradiction or ambiguity
+    validations:
+      required: true
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Agent recommendation
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Human decision (filled by operator)

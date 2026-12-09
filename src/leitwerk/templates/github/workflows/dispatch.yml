@@ -1,0 +1,72 @@
+name: Agent Dispatch (Self-Hosted Podman Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: full vertical ticket loop or single role run"
+        required: true
+        type: choice
+        default: ticket
+        options:
+          - ticket
+          - run
+      issue:
+        description: "GitHub issue number (required for mode=ticket)"
+        required: false
+        type: string
+      role:
+        description: "Role from .agents/roles/ (only for mode=run)"
+        required: false
+        type: string
+      prompt:
+        description: "Task prompt text (required for mode=run)"
+        required: false
+        type: string
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  run-agent:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'run:agent'
+    runs-on: [self-hosted, linux, podman]
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: {{git_hash}}
+
+      - name: Execute isolated workflow via Leitwerk
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_ISSUE: ${{ inputs.issue }}
+          EVENT_ISSUE: ${{ github.event.issue.number }}
+          INPUT_ROLE: ${{ inputs.role }}
+          INPUT_PROMPT: ${{ inputs.prompt }}
+        run: |
+          LEITWERK=(uvx --from "git+https://github.com/{{leitwerk_repo}}@{{leitwerk_ref}}" leitwerk)
+          if [ "$EVENT_NAME" = "issues" ] || [ "${INPUT_MODE:-ticket}" = "ticket" ]; then
+            ISSUE="${INPUT_ISSUE:-$EVENT_ISSUE}"
+            if [ -z "$ISSUE" ]; then
+              echo "ERROR: issue number is required for ticket mode." >&2
+              exit 2
+            fi
+            "${LEITWERK[@]}" ticket --issue "$ISSUE" --repo-root "$GITHUB_WORKSPACE"
+          else
+            if [ -z "$INPUT_ROLE" ] || [ -z "$INPUT_PROMPT" ]; then
+              echo "ERROR: role and prompt are required for run mode." >&2
+              exit 2
+            fi
+            ARGS=(run "$INPUT_ROLE" --prompt "$INPUT_PROMPT" --repo-root "$GITHUB_WORKSPACE")
+            if [ -n "$INPUT_ISSUE" ]; then
+              ARGS+=(--issue "$INPUT_ISSUE")
+            fi
+            "${LEITWERK[@]}" "${ARGS[@]}"
+          fi

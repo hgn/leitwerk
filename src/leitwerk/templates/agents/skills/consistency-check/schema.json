@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "spec-auditor" },
+    "status": { "enum": ["ok", "changes_requested", "halt"] },
+    "kind": { "enum": ["review", "clarification"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "req_ids": { "type": "array", "items": { "type": "string" } },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "location", "rule_or_req", "expected", "actual"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "location": { "type": "string" },
+          "rule_or_req": { "type": "string" },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" }
+        }
+      }
+    }
+  }
+}

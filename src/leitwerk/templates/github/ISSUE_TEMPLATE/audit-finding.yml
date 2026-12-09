@@ -1,0 +1,29 @@
+name: Role Audit Finding
+description: Prioritized decision item from periodic multi-role audit.
+title: "[AUDIT] "
+labels: ["type:audit", "gate:human-decision"]
+body:
+  - type: dropdown
+    id: perspective
+    attributes:
+      label: Audit perspective
+      options:
+        - user
+        - architecture
+        - test
+        - ops
+        - anti-rot
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence (file, metric, or observation)
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-decision
+    attributes:
+      label: Proposed decision or action
+    validations:
+      required: true

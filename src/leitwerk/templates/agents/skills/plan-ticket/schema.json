@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "required": ["role", "status", "summary", "req_ids", "red_tests", "product_edits", "verify_commands"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "planner" },
+    "status": { "enum": ["ok", "halt"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "req_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "red_tests": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "product_edits": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "verify_commands": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "risks": { "type": "array", "items": { "type": "string" } }
+  }
+}

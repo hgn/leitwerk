@@ -1,0 +1,46 @@
+name: Defect / Bug Report
+description: Defect found after integration or release, with mandatory escape analysis.
+title: "[DEFECT] "
+labels: ["type:defect", "status:open"]
+body:
+  - type: input
+    id: req-id
+    attributes:
+      label: Linked requirement ID (or 'NEW-REQ')
+      placeholder: REQ-0001 or NEW-REQ
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction (exact commands and inputs)
+    validations:
+      required: true
+  - type: textarea
+    id: observed-vs-expected
+    attributes:
+      label: Actual vs expected behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: escape-cause
+    attributes:
+      label: Escape analysis primary cause (required before closing)
+      options:
+        - pending
+        - requirement
+        - test
+        - harness
+        - implementation
+    validations:
+      required: true
+  - type: input
+    id: error-class
+    attributes:
+      label: Error class (EC-NNNN in .leitwerk/registry/error-classes.yaml)
+      placeholder: EC-0001
+  - type: textarea
+    id: factory-fix
+    attributes:
+      label: Factory fix (how the factory prevents this error class next time)
+      placeholder: New validator / component test / pruned rule

@@ -1,0 +1,40 @@
+name: Vertical Slice (Ticket)
+description: End-to-end testable capability slice linked to requirements.
+title: "[SLICE] "
+labels: ["type:slice", "status:open"]
+body:
+  - type: input
+    id: req-ids
+    attributes:
+      label: Requirement IDs (comma-separated, required)
+      placeholder: REQ-0001, REQ-0002
+    validations:
+      required: true
+  - type: input
+    id: depends-on
+    attributes:
+      label: Dependencies (issue numbers or 'none')
+      placeholder: "#12, #15 or none"
+    validations:
+      required: true
+  - type: input
+    id: allowed-paths
+    attributes:
+      label: Allowed write paths (inside product/)
+      placeholder: product/src/..., product/tests/...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Measurable acceptance criteria (test-first input)
+      placeholder: "- [ ] Given ..., when ..., then ..."
+    validations:
+      required: true
+  - type: input
+    id: test-seam
+    attributes:
+      label: Test seam (how to verify end-to-end)
+      placeholder: CLI command / public API / output file
+    validations:
+      required: true

@@ -1,0 +1,374 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from leitwerk import __version__
+from leitwerk.github import init_github_labels
+from leitwerk.podman import podman_available
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+DEFAULT_LEITWERK_REPO = "hgn/leitwerk"
+DEFAULT_LEITWERK_REF = f"v{__version__}"
+
+
+@dataclass
+class ScaffoldReport:
+    created: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    skipped_existing: list[str] = field(default_factory=list)
+    skipped_modified: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _detect_git_hash(target_dir: Path) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(target_dir), "rev-parse", "--show-object-format"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip() in {"sha1", "sha256"}:
+        return proc.stdout.strip()
+    return "sha1"
+
+
+def _is_git_repo(target_dir: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(target_dir), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def _render_template(src: Path, tokens: dict[str, str]) -> bytes:
+    raw = src.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    for key, val in tokens.items():
+        text = text.replace(f"{{{{{key}}}}}", val)
+    return text.encode("utf-8")
+
+
+def _collect_managed_templates() -> list[tuple[Path, str]]:
+    pairs: list[tuple[Path, str]] = [
+        (TEMPLATES_DIR / "root/AGENTS.md", "AGENTS.md"),
+        (TEMPLATES_DIR / "config/diagram-palette.yaml", ".leitwerk/config/diagram-palette.yaml"),
+    ]
+    for src_sub, dst_prefix in (
+        ("agents", ".agents"),
+        ("containers", ".leitwerk/containers"),
+        ("github/ISSUE_TEMPLATE", ".github/ISSUE_TEMPLATE"),
+        ("github/workflows", ".github/workflows"),
+    ):
+        base = TEMPLATES_DIR / src_sub
+        if not base.is_dir():
+            continue
+        for item in sorted(p for p in base.rglob("*") if p.is_file()):
+            rel = item.relative_to(base).as_posix()
+            pairs.append((item, f"{dst_prefix}/{rel}"))
+    pairs.append(
+        (TEMPLATES_DIR / "github/PULL_REQUEST_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE.md")
+    )
+    return pairs
+
+
+def _collect_project_owned_templates() -> list[tuple[Path, str]]:
+    pairs: list[tuple[Path, str]] = [
+        (TEMPLATES_DIR / "root/README.md", "README.md"),
+        (TEMPLATES_DIR / "root/product-readme.md", "product/README.md"),
+        (TEMPLATES_DIR / "root/component-readme.md", "tests/component/README.md"),
+        (TEMPLATES_DIR / "root/error-classes.yaml", ".leitwerk/registry/error-classes.yaml"),
+        (TEMPLATES_DIR / "root/experiments.yaml", ".leitwerk/registry/experiments.yaml"),
+        (TEMPLATES_DIR / "github/CODEOWNERS", ".github/CODEOWNERS"),
+    ]
+    for cfg in ("roles.toml", "budgets.toml", "product.toml", "ratchet.json"):
+        pairs.append((TEMPLATES_DIR / "config" / cfg, f".leitwerk/config/{cfg}"))
+    specs_base = TEMPLATES_DIR / "specs"
+    if specs_base.is_dir():
+        for item in sorted(p for p in specs_base.rglob("*") if p.is_file()):
+            rel = item.relative_to(specs_base).as_posix()
+            pairs.append((item, f"specs/{rel}"))
+    return pairs
+
+
+def _write_version_toml(
+    target_dir: Path,
+    *,
+    project_name: str,
+    codeowner: str,
+    leitwerk_repo: str,
+    leitwerk_ref: str,
+    git_hash: str,
+) -> None:
+    content = (
+        "# Managed by leitwerk init / upgrade.\n"
+        f'leitwerk_version = "{__version__}"\n'
+        f'leitwerk_repo = "{leitwerk_repo}"\n'
+        f'leitwerk_ref = "{leitwerk_ref}"\n'
+        f'git_hash = "{git_hash}"\n'
+        f'project_name = "{project_name}"\n'
+        f'codeowner = "{codeowner}"\n'
+    )
+    path = target_dir / ".leitwerk/version.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _write_managed_manifest(target_dir: Path, hashes: dict[str, str]) -> None:
+    path = target_dir / ".leitwerk/managed-files.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"leitwerk_version": __version__, "files": dict(sorted(hashes.items()))}
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def ensure_holdout_branch(target_dir: Path) -> str:
+    """Create isolated orphan branch holdout/main if absent in a Git repo."""
+    if not _is_git_repo(target_dir):
+        return "Skipped holdout/main (not a Git repository yet)."
+    check = subprocess.run(
+        ["git", "-C", str(target_dir), "show-ref", "--verify", "refs/heads/holdout/main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode == 0:
+        return "Orphan branch holdout/main already exists."
+
+    wt_dir = Path(tempfile.mkdtemp(prefix="leitwerk-holdout-init-"))
+    try:
+        add_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(target_dir),
+                "worktree",
+                "add",
+                "--orphan",
+                "-b",
+                "holdout/main",
+                str(wt_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if add_proc.returncode != 0:
+            return f"Could not create holdout/main automatically: {add_proc.stderr.strip()}"
+        (wt_dir / "manifest.yaml").write_bytes(
+            (TEMPLATES_DIR / "root/holdout-manifest.yaml").read_bytes()
+        )
+        (wt_dir / "tests").mkdir(parents=True, exist_ok=True)
+        (wt_dir / "tests/README.md").write_text(
+            "# Holdout Tests\n\nLocked end-to-end acceptance tests isolated from main.\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "-C", str(wt_dir), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(wt_dir), "commit", "-s", "-m", "holdout: initialize orphan branch"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return "Created isolated orphan branch holdout/main with empty manifest.yaml."
+    finally:
+        subprocess.run(
+            ["git", "-C", str(target_dir), "worktree", "remove", "--force", str(wt_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        shutil.rmtree(wt_dir, ignore_errors=True)
+
+
+def build_project_containers(target_dir: Path) -> list[str]:
+    if not podman_available():
+        msg = "podman is not installed locally; cannot build containers."
+        raise RuntimeError(msg)
+    ctx_dir = target_dir / ".leitwerk"
+    notes: list[str] = []
+    for tag, cfile in (
+        ("localhost/leitwerk-agent:latest", ctx_dir / "containers/Containerfile.agent"),
+        ("localhost/leitwerk-verify:latest", ctx_dir / "containers/Containerfile.verify"),
+    ):
+        proc = subprocess.run(
+            ["podman", "build", "-t", tag, "-f", str(cfile), str(ctx_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            msg = f"podman build {tag} failed: {(proc.stderr or proc.stdout).strip()[:200]}"
+            raise RuntimeError(msg)
+        notes.append(f"Built container image {tag}.")
+    return notes
+
+
+def init_project(
+    target_dir: Path,
+    *,
+    project_name: str | None = None,
+    codeowner: str = "@owner",
+    leitwerk_repo: str = DEFAULT_LEITWERK_REPO,
+    leitwerk_ref: str = DEFAULT_LEITWERK_REF,
+    git_hash: str | None = None,
+    with_github: bool = False,
+    build_containers: bool = False,
+) -> ScaffoldReport:
+    """Bootstrap a complete Leitwerk factory shell inside target_dir (pure Python)."""
+    root = target_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    resolved_name = project_name or root.name
+    resolved_hash = git_hash or _detect_git_hash(root)
+    tokens = {
+        "project_name": resolved_name,
+        "codeowner": codeowner,
+        "leitwerk_repo": leitwerk_repo,
+        "leitwerk_ref": leitwerk_ref,
+        "leitwerk_version": __version__,
+        "git_hash": resolved_hash,
+    }
+
+    report = ScaffoldReport()
+    managed_hashes: dict[str, str] = {}
+
+    for src, rel_dst in _collect_managed_templates():
+        data = _render_template(src, tokens)
+        dst = root / rel_dst
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        existed = dst.is_file()
+        dst.write_bytes(data)
+        if rel_dst.endswith(".sh"):
+            dst.chmod(0o755)
+        managed_hashes[rel_dst] = _sha256_bytes(data)
+        if existed:
+            report.updated.append(rel_dst)
+        else:
+            report.created.append(rel_dst)
+
+    for src, rel_dst in _collect_project_owned_templates():
+        dst = root / rel_dst
+        if dst.is_file():
+            report.skipped_existing.append(rel_dst)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(_render_template(src, tokens))
+        report.created.append(rel_dst)
+
+    _write_version_toml(
+        root,
+        project_name=resolved_name,
+        codeowner=codeowner,
+        leitwerk_repo=leitwerk_repo,
+        leitwerk_ref=leitwerk_ref,
+        git_hash=resolved_hash,
+    )
+    _write_managed_manifest(root, managed_hashes)
+    report.notes.append(ensure_holdout_branch(root))
+
+    if with_github:
+        gh_errors = init_github_labels(root)
+        if gh_errors:
+            report.notes.append("GitHub labels had errors: " + "; ".join(gh_errors))
+        else:
+            report.notes.append("Configured all 15 Leitwerk GitHub labels.")
+
+    if build_containers:
+        report.notes.extend(build_project_containers(root))
+
+    return report
+
+
+def upgrade_project(
+    target_dir: Path,
+    *,
+    leitwerk_ref: str | None = None,
+    force: bool = False,
+) -> ScaffoldReport:
+    """Upgrade Leitwerk-managed files without touching specs, product code, or custom skills."""
+    root = target_dir.resolve()
+    version_path = root / ".leitwerk/version.toml"
+    manifest_path = root / ".leitwerk/managed-files.json"
+    if not version_path.is_file():
+        msg = f"Not a Leitwerk project ({version_path} missing). Run 'leitwerk init' first."
+        raise FileNotFoundError(msg)
+
+    meta = tomllib.loads(version_path.read_text(encoding="utf-8"))
+    project_name = str(meta.get("project_name", root.name))
+    codeowner = str(meta.get("codeowner", "@owner"))
+    leitwerk_repo = str(meta.get("leitwerk_repo", DEFAULT_LEITWERK_REPO))
+    resolved_ref = leitwerk_ref or DEFAULT_LEITWERK_REF
+    git_hash = str(meta.get("git_hash", _detect_git_hash(root)))
+
+    prev_hashes: dict[str, str] = {}
+    if manifest_path.is_file():
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(raw_manifest, dict) and isinstance(raw_manifest.get("files"), dict):
+            prev_hashes = {str(k): str(v) for k, v in raw_manifest["files"].items()}
+
+    tokens = {
+        "project_name": project_name,
+        "codeowner": codeowner,
+        "leitwerk_repo": leitwerk_repo,
+        "leitwerk_ref": resolved_ref,
+        "leitwerk_version": __version__,
+        "git_hash": git_hash,
+    }
+
+    report = ScaffoldReport()
+    new_hashes: dict[str, str] = dict(prev_hashes)
+
+    for src, rel_dst in _collect_managed_templates():
+        data = _render_template(src, tokens)
+        new_sha = _sha256_bytes(data)
+        dst = root / rel_dst
+
+        if not dst.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+            if rel_dst.endswith(".sh"):
+                dst.chmod(0o755)
+            new_hashes[rel_dst] = new_sha
+            report.created.append(rel_dst)
+            continue
+
+        cur_sha = _sha256_bytes(dst.read_bytes())
+        if cur_sha == new_sha:
+            new_hashes[rel_dst] = new_sha
+            continue
+
+        expected_old = prev_hashes.get(rel_dst)
+        if not force and expected_old is not None and cur_sha != expected_old:
+            report.skipped_modified.append(rel_dst)
+            continue
+
+        dst.write_bytes(data)
+        if rel_dst.endswith(".sh"):
+            dst.chmod(0o755)
+        new_hashes[rel_dst] = new_sha
+        report.updated.append(rel_dst)
+
+    _write_version_toml(
+        root,
+        project_name=project_name,
+        codeowner=codeowner,
+        leitwerk_repo=leitwerk_repo,
+        leitwerk_ref=resolved_ref,
+        git_hash=git_hash,
+    )
+    _write_managed_manifest(root, new_hashes)
+    return report

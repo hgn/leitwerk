@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-08T00:00:00Z",
+  "metrics": {
+    "factory_validate_errors": {
+      "direction": "lower_is_better",
+      "value": 0.0
+    },
+    "req_traceability_pct": {
+      "direction": "higher_is_better",
+      "value": 100.0
+    },
+    "line_coverage_pct": {
+      "direction": "higher_is_better",
+      "value": 0.0
+    },
+    "mutation_score_pct": {
+      "direction": "higher_is_better",
+      "value": 0.0
+    }
+  }
+}

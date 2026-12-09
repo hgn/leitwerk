@@ -1,0 +1,22 @@
+# Hard execution, container, and anti-rot limits.
+
+[loop]
+max_strikes_same_finding = 3
+max_iterations_per_ticket = 6
+max_runtime_seconds_per_run = 1800
+max_tokens_per_ticket = 250000
+
+[container]
+image_agent = "localhost/leitwerk-agent:latest"
+image_verify = "localhost/leitwerk-verify:latest"
+memory_limit = "4g"
+cpu_limit = "2.0"
+pids_limit = 256
+
+[line_limits]
+agents_md = 80
+readme_md = 50
+rule_md = 50
+role_md = 40
+skill_md = 150
+adr_md = 60

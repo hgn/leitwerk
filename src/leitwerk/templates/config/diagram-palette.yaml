@@ -1,0 +1,50 @@
+# Shared Swiss-style flat 2D diagram palette for all Tracewerk figures.
+# Every diagram must be lossless 300 DPI PNG with no embedded title or subtitle.
+
+format:
+  file_type: png
+  dpi: 300
+  aspect_ratio: "16:9"
+  embedded_title: false
+  style: "Flat 2D Swiss editorial vector diagram, crisp 2px borders, no 3D, no gradients, no drop shadows"
+  font: "Clean geometric sans-serif (Inter / Helvetica)"
+
+colors:
+  canvas_bg: "#FFFFFF"
+  divider_line: "#CBD5E1"
+  ink_primary: "#0F172A"
+  ink_secondary: "#475569"
+
+  human_and_host:
+    fill: "#FFFFFF"
+    border: "#0F172A"
+    usage: "Human operator, host orchestrator, GitHub repository frame"
+
+  builder_and_writable:
+    fill: "#FEF3C7"
+    border: "#B45309"
+    badge_bg: "#FDE68A"
+    usage: "Model A (Gemini 4) builder roles and read/write product workspaces"
+
+  verifier_and_contract:
+    fill: "#C7DFFE"
+    border: "#1D4ED8"
+    badge_bg: "#93C5FD"
+    usage: "Model B (Claude Code / Sonnet) independent verifiers, read-only specs, automated CI flows"
+
+  deterministic_and_hidden:
+    fill: "#DCE3EC"
+    border: "#334155"
+    hatch_line: "#94A3B8"
+    usage: "Deterministic no-AI gates (solid) and physically hidden holdout zones (diagonal hatch)"
+
+  halt_and_escalation:
+    fill: "#FEE2E2"
+    border: "#B91C1C"
+    usage: "HALT escalations (3 strikes or spec contradiction)"
+
+  arrows:
+    primary_flow: "#1D4ED8"
+    feedback_dashed: "#1D4ED8"
+    halt_dashed: "#B91C1C"
+    secondary: "#475569"

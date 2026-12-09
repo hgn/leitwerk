@@ -1,0 +1,26 @@
+---
+name: write-component-tests
+description: >-
+  Author blind black-box component tests in tests/component/ solely from frozen
+  specs/ without viewing product code, then verify collection before handoff.
+---
+
+# Skill: Write Independent Component Tests (Blind)
+
+## Input (physically isolated)
+- Only `specs/` (`hlr.yaml`, `requirements.yaml`, `glossary.yaml`, `spec.md`, `adr/`). `product/` does not exist in this container.
+
+## Procedure
+1. Read every `REQ-NNNN` in `specs/requirements.yaml` and its contract in `specs/spec.md` and `specs/adr/`.
+2. Write black-box tests in `tests/component/` exercising only public interfaces (CLI, API, file schemas).
+3. Tag every test with exact `REQ-NNNN` IDs. Cover per requirement:
+   - happy path,
+   - boundary and empty inputs,
+   - invalid inputs and exact error exit codes,
+   - deterministic output (repeat run gives byte-identical results).
+   *Done when:* 100% of component-level requirements have at least one tagged test covering all 4 cases.
+4. Run `verification-before-completion` (test collection, lint, hyphenated filenames).
+
+## Red Flags
+- Guessing internal Python/module paths inside `product/`.
+- Skipping error-path or determinism assertions.

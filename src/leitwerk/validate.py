@@ -1,0 +1,385 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from leitwerk.config import (
+    factory_state_dir,
+    load_budgets_config,
+    load_product_profile,
+    load_role_cards,
+    load_roles_config,
+    parse_yaml_frontmatter,
+)
+from leitwerk.models import (
+    AdrFrontmatter,
+    BaselineLock,
+    ErrorClassesRegistry,
+    ExperimentsRegistry,
+    GlossaryFile,
+    HlrFile,
+    RequirementsFile,
+)
+
+IGNORED_DIRS: frozenset[str] = frozenset(
+    {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+)
+ALLOWED_UNDERSCORE_NAMES: frozenset[str] = frozenset(
+    {"__init__.py", "ISSUE_TEMPLATE", "PULL_REQUEST_TEMPLATE.md"}
+)
+FACTORY_OWNED_ROOTS: frozenset[str] = frozenset(
+    {".agents", ".github", ".leitwerk", "specs", "factory"}
+)
+_UNSAFE_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pipe-to-shell installer", re.compile(r"\b(curl|wget)\b[^\n|]*\|\s*(ba)?sh\b", re.I)),
+    ("SSH private key read", re.compile(r"~/\.ssh/|/\.ssh/id_", re.I)),
+    ("token exfiltration command", re.compile(r"\b(printenv|echo)\b[^\n]*(GH_TOKEN|GITHUB_TOKEN)")),
+    ("credentials file read", re.compile(r"\.claude/\.credentials\.json", re.I)),
+    ("destructive root wipe", re.compile(r"\brm\s+-rf\s+/\s*(?:$|[;&|])")),
+)
+
+
+@dataclass
+class ValidationReport:
+    errors: list[str] = field(default_factory=list)
+    checked_files: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return len(self.errors) == 0
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_line_limit(path: Path, max_lines: int, report: ValidationReport) -> None:
+    if not path.is_file():
+        report.errors.append(f"Required file missing: {path}")
+        return
+    report.checked_files += 1
+    count = len(path.read_text(encoding="utf-8").splitlines())
+    if count > max_lines:
+        report.errors.append(f"Line limit exceeded: {path} has {count} > {max_lines} lines")
+
+
+def validate_filenames(repo_root: Path, report: ValidationReport) -> None:
+    for path in sorted(repo_root.rglob("*")):
+        rel = path.relative_to(repo_root)
+        if any(part in IGNORED_DIRS for part in rel.parts):
+            continue
+        is_factory_owned = len(rel.parts) == 1 or rel.parts[0] in FACTORY_OWNED_ROOTS
+        if is_factory_owned and "_" in path.name and path.name not in ALLOWED_UNDERSCORE_NAMES:
+            report.errors.append(f"Filename uses underscore (use hyphen): {rel.as_posix()}")
+        if (
+            len(rel.parts) >= 2
+            and rel.parts[0] == "factory"
+            and rel.parts[1] == "assets"
+            and path.suffix.lower() in {".jpg", ".jpeg"}
+        ):
+            report.errors.append(f"Asset must be lossless PNG (not JPEG): {rel.as_posix()}")
+
+
+def validate_prose_hygiene(repo_root: Path, report: ValidationReport) -> None:
+    targets: list[Path] = [
+        repo_root / "AGENTS.md",
+        repo_root / "README.md",
+        *sorted((repo_root / ".agents").rglob("*.md")),
+        *sorted((repo_root / "specs").rglob("*.md")),
+        *sorted((repo_root / "factory").glob("*.md")),
+    ]
+    for path in targets:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "\u2014" in text or "\u2013" in text:
+            rel = path.relative_to(repo_root).as_posix()
+            report.errors.append(f"Disallowed em-dash or en-dash in {rel}")
+
+
+def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> None:
+    budgets = load_budgets_config(repo_root)
+    limits = budgets.line_limits
+
+    _check_line_limit(repo_root / "AGENTS.md", limits.agents_md, report)
+    _check_line_limit(repo_root / "README.md", limits.readme_md, report)
+    legacy_factory_readme = repo_root / "factory/README.md"
+    if legacy_factory_readme.is_file() and limits.factory_readme_md is not None:
+        _check_line_limit(legacy_factory_readme, limits.factory_readme_md, report)
+
+    for rule_file in sorted((repo_root / ".agents/rules").glob("*.md")):
+        _check_line_limit(rule_file, limits.rule_md, report)
+
+    skills_dir = repo_root / ".agents/skills"
+    available_skills: set[str] = set()
+    for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+        skill_md = skill_dir / "SKILL.md"
+        _check_line_limit(skill_md, limits.skill_md, report)
+        if not skill_md.is_file():
+            continue
+        try:
+            fm, _ = parse_yaml_frontmatter(skill_md)
+        except ValueError as exc:
+            report.errors.append(str(exc))
+            continue
+        name = str(fm.get("name", ""))
+        desc = str(fm.get("description", "")).strip()
+        if name != skill_dir.name:
+            report.errors.append(
+                f"{skill_md}: frontmatter name '{name}' != directory '{skill_dir.name}'"
+            )
+        if not desc:
+            report.errors.append(f"{skill_md}: frontmatter description missing")
+        skill_text = skill_md.read_text(encoding="utf-8")
+        for label, pattern in _UNSAFE_SKILL_PATTERNS:
+            if pattern.search(skill_text):
+                rel_skill = skill_md.relative_to(repo_root).as_posix()
+                report.errors.append(f"AST10 unsafe skill pattern ({label}) in {rel_skill}")
+        schema_json = skill_dir / "schema.json"
+        if schema_json.is_file():
+            report.checked_files += 1
+            try:
+                schema = json.loads(schema_json.read_text(encoding="utf-8"))
+                if not isinstance(schema, dict) or "type" not in schema:
+                    report.errors.append(f"{schema_json}: schema must be an object with 'type'")
+            except Exception as exc:
+                report.errors.append(f"{schema_json}: invalid JSON ({exc})")
+        available_skills.add(skill_dir.name)
+
+    for role_file in sorted((repo_root / ".agents/roles").glob("*.md")):
+        _check_line_limit(role_file, limits.role_md, report)
+
+    try:
+        role_cards = load_role_cards(repo_root)
+        roles_cfg = load_roles_config(repo_root)
+    except Exception as exc:
+        report.errors.append(f"Invalid role configuration: {exc}")
+        return
+
+    assigned_skills: set[str] = set()
+    for role_name, card in role_cards.items():
+        if role_name not in roles_cfg.roles:
+            report.errors.append(f"Role '{role_name}' missing in factory/config/roles.toml")
+        if not card.skills:
+            report.errors.append(f"Role card '{role_name}' has no assigned skills")
+        for skill in card.skills:
+            if skill not in available_skills:
+                report.errors.append(
+                    f"Role card '{role_name}' references missing skill '{skill}'"
+                )
+            else:
+                assigned_skills.add(skill)
+
+    for orphan_skill in sorted(available_skills - assigned_skills):
+        report.errors.append(f"Orphan skill not assigned to any role: '{orphan_skill}'")
+
+    for cfg_role in roles_cfg.roles:
+        if cfg_role not in role_cards:
+            report.errors.append(f"roles.toml defines unknown role '{cfg_role}'")
+
+    # Author and verifier pairs must never share a model or model family.
+    for author, verifier in roles_cfg.distinct_pairs:
+        if author not in roles_cfg.roles or verifier not in roles_cfg.roles:
+            report.errors.append(f"Unknown independence pair: {author} vs {verifier}")
+            continue
+        a_cfg = roles_cfg.roles[author]
+        v_cfg = roles_cfg.roles[verifier]
+        if a_cfg.model == v_cfg.model or a_cfg.family == v_cfg.family:
+            report.errors.append(
+                f"Model independence violated: {author} ({a_cfg.family}/{a_cfg.model}) "
+                f"and {verifier} ({v_cfg.family}/{v_cfg.model}) share model or family"
+            )
+
+
+def validate_specs(repo_root: Path, report: ValidationReport) -> None:
+    specs_dir = repo_root / "specs"
+    budgets = load_budgets_config(repo_root)
+
+    hlr_path = specs_dir / "hlr.yaml"
+    req_path = specs_dir / "requirements.yaml"
+    glossary_path = specs_dir / "glossary.yaml"
+    spec_md_path = specs_dir / "spec.md"
+
+    for required in (hlr_path, req_path, glossary_path, spec_md_path):
+        if not required.is_file():
+            report.errors.append(f"Required spec file missing: {required}")
+            return
+        report.checked_files += 1
+
+    try:
+        hlr_file = HlrFile.model_validate(yaml.safe_load(hlr_path.read_text(encoding="utf-8")))
+        req_file = RequirementsFile.model_validate(
+            yaml.safe_load(req_path.read_text(encoding="utf-8"))
+        )
+        glossary = GlossaryFile.model_validate(
+            yaml.safe_load(glossary_path.read_text(encoding="utf-8"))
+        )
+    except Exception as exc:
+        report.errors.append(f"Invalid spec YAML schema: {exc}")
+        return
+
+    hlr_ids = {item.id for item in hlr_file.hlr}
+    req_ids: set[str] = set()
+    covered_hlrs: set[str] = set()
+
+    for req in req_file.requirements:
+        if req.id in req_ids:
+            report.errors.append(f"Duplicate requirement ID: {req.id}")
+        req_ids.add(req.id)
+        if req.parent_id not in hlr_ids:
+            report.errors.append(
+                f"{req.id}: parent_id '{req.parent_id}' not found in specs/hlr.yaml"
+            )
+        else:
+            covered_hlrs.add(req.parent_id)
+
+    if req_file.requirements:
+        for missing in sorted(hlr_ids - covered_hlrs):
+            report.errors.append(
+                f"{missing} has no derived requirement in specs/requirements.yaml"
+            )
+
+        spec_text = spec_md_path.read_text(encoding="utf-8")
+        for req_id in sorted(req_ids):
+            if req_id not in spec_text:
+                report.errors.append(f"{req_id} is not referenced in specs/spec.md")
+
+    forbidden = [
+        (term.term, alias)
+        for term in glossary.terms
+        for alias in term.forbidden_aliases
+        if alias.strip()
+    ]
+    if forbidden:
+        scan_files = [hlr_path, req_path, spec_md_path, *sorted((specs_dir / "adr").glob("*.md"))]
+        for scan_file in scan_files:
+            if not scan_file.is_file() or scan_file.name == "README.md":
+                continue
+            content = scan_file.read_text(encoding="utf-8")
+            for canonical, alias in forbidden:
+                pattern = re.compile(rf"\b{re.escape(alias)}\b", re.IGNORECASE)
+                if pattern.search(content):
+                    report.errors.append(
+                        f"Forbidden glossary alias '{alias}' in {scan_file.name} "
+                        f"(use '{canonical}')"
+                    )
+
+    for adr_file in sorted((specs_dir / "adr").glob("[0-9][0-9][0-9][0-9]-*.md")):
+        _check_line_limit(adr_file, budgets.line_limits.adr_md, report)
+        try:
+            fm, _ = parse_yaml_frontmatter(adr_file)
+            AdrFrontmatter.model_validate(fm)
+        except Exception as exc:
+            report.errors.append(f"Invalid ADR ({adr_file.name}): {exc}")
+
+    lock_path = specs_dir / "baseline.lock.json"
+    if lock_path.is_file():
+        report.checked_files += 1
+        try:
+            lock = BaselineLock.model_validate(json.loads(lock_path.read_text(encoding="utf-8")))
+        except Exception as exc:
+            report.errors.append(f"Invalid baseline.lock.json: {exc}")
+            return
+        for rel_path, expected_hash in lock.files.items():
+            target = repo_root / rel_path
+            if not target.is_file():
+                report.errors.append(f"Locked baseline file missing: {rel_path}")
+            elif sha256_file(target) != expected_hash:
+                report.errors.append(
+                    f"Locked baseline file modified: {rel_path} (SHA-256 mismatch)"
+                )
+
+
+def validate_registries(repo_root: Path, report: ValidationReport) -> None:
+    state_dir = factory_state_dir(repo_root)
+    product_profile_path = state_dir / "config/product.toml"
+    if not product_profile_path.is_file():
+        report.errors.append(f"Product profile missing: {product_profile_path}")
+    else:
+        report.checked_files += 1
+        try:
+            load_product_profile(repo_root)
+        except Exception as exc:
+            report.errors.append(f"Invalid product.toml: {exc}")
+
+    palette_path = state_dir / "config/diagram-palette.yaml"
+    if palette_path.is_file():
+        report.checked_files += 1
+        try:
+            palette = yaml.safe_load(palette_path.read_text(encoding="utf-8"))
+            if not isinstance(palette, dict) or "colors" not in palette:
+                report.errors.append("diagram-palette.yaml must define a 'colors' mapping")
+        except Exception as exc:
+            report.errors.append(f"Invalid diagram-palette.yaml: {exc}")
+
+    for path, model_cls in (
+        (state_dir / "registry/error-classes.yaml", ErrorClassesRegistry),
+        (state_dir / "registry/experiments.yaml", ExperimentsRegistry),
+    ):
+        if not path.is_file():
+            report.errors.append(f"Registry missing: {path}")
+            continue
+        report.checked_files += 1
+        try:
+            model_cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        except Exception as exc:
+            report.errors.append(f"Invalid registry ({path.name}): {exc}")
+
+
+def validate_repo(repo_root: Path) -> ValidationReport:
+    report = ValidationReport()
+    validate_filenames(repo_root, report)
+    validate_prose_hygiene(repo_root, report)
+    validate_agents_and_budgets(repo_root, report)
+    validate_specs(repo_root, report)
+    validate_registries(repo_root, report)
+    return report
+
+
+def is_path_allowed_for_role(rel_path: str, allowed_rw: list[str]) -> bool:
+    norm = Path(rel_path).as_posix().lstrip("./")
+    for prefix in allowed_rw:
+        clean = Path(prefix).as_posix().strip("/")
+        if norm == clean or norm.startswith(f"{clean}/"):
+            return True
+    return False
+
+
+def validate_changed_paths(
+    repo_root: Path,
+    role: str,
+    changed_files: list[str],
+) -> list[str]:
+    if role == "human":
+        return []
+    cards = load_role_cards(repo_root)
+    if role not in cards:
+        return [f"Unknown role: {role}"]
+    allowed_rw = cards[role].mount_rw
+    violations: list[str] = []
+    for rel in changed_files:
+        if not is_path_allowed_for_role(rel, allowed_rw):
+            violations.append(
+                f"Path guard violated: role '{role}' cannot modify '{rel}' "
+                f"(allowed: {allowed_rw or 'none'})"
+            )
+    return violations
+
+
+def validate_git_diff(repo_root: Path, role: str, base: str, head: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "diff", "--name-only", f"{base}..{head}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return [f"git diff failed: {proc.stderr.strip()}"]
+    changed = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return validate_changed_paths(repo_root, role, changed)

@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+import shutil
+import stat
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from leitwerk.config import load_budgets_config
+from leitwerk.models import RoleCard
+from leitwerk.validate import sha256_file, validate_changed_paths
+
+FORBIDDEN_ENV_KEYS: tuple[str, ...] = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "SSH_AUTH_SOCK",
+    "GIT_ASKPASS",
+)
+
+
+LEGACY_AGY_HOME = Path.home() / ".local/share/tracewerk-factory/agy-home"
+LEGACY_CLAUDE_HOME = Path.home() / ".local/share/tracewerk-factory/claude-home"
+FACTORY_AGY_HOME = Path.home() / ".local/share/leitwerk/agy-home"
+FACTORY_CLAUDE_HOME = Path.home() / ".local/share/leitwerk/claude-home"
+
+
+@dataclass(frozen=True)
+class StagedWorkspace:
+    root: Path
+    ro_mounts: list[tuple[Path, str]]
+    rw_mounts: list[tuple[Path, str]]
+    before_hashes: dict[str, str]
+    agent_home: Path | None = None
+    cli_binary: tuple[Path, str] | None = None
+    start_keyring: bool = False
+
+
+def _stage_adapter_runtime(
+    stage_dir: Path, adapter: str
+) -> tuple[Path, tuple[Path, str] | None, bool]:
+    """Stage minimal per-adapter auth into an ephemeral HOME and resolve host CLI binary."""
+    agent_home = stage_dir / "home"
+    agent_home.mkdir(parents=True, exist_ok=True)
+    start_keyring = False
+
+    host_bin_str = shutil.which(adapter)
+    cli_binary: tuple[Path, str] | None = None
+    if host_bin_str is not None:
+        real_bin = Path(host_bin_str).resolve()
+        cli_binary = (real_bin, f"/usr/local/bin/{adapter}")
+
+    host_home = Path.home()
+    if adapter == "claude":
+        # Prefer isolated leitwerk claude-home so container token rotation never logs out the host.
+        if (FACTORY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
+            claude_source = FACTORY_CLAUDE_HOME
+        elif (LEGACY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
+            claude_source = LEGACY_CLAUDE_HOME
+        else:
+            claude_source = host_home
+        for rel in (".claude/.credentials.json", ".claude.json"):
+            src = claude_source / rel
+            if src.is_file():
+                dst = agent_home / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+    elif adapter == "agy":
+        start_keyring = True
+        agy_source = FACTORY_AGY_HOME if FACTORY_AGY_HOME.is_dir() else LEGACY_AGY_HOME
+        if agy_source.is_dir():
+            _copy_without_git(agy_source, agent_home)
+        for rel in (
+            ".gemini/antigravity-cli/jetski_state.pbtxt",
+            ".gemini/antigravity-cli/installation_id",
+            ".gemini/antigravity-cli/settings.json",
+        ):
+            src = host_home / rel
+            dst = agent_home / rel
+            if src.is_file() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        for rel_dir in (".gemini/config", ".config/antigravity"):
+            src_dir = host_home / rel_dir
+            dst_dir = agent_home / rel_dir
+            if src_dir.is_dir() and not dst_dir.exists():
+                _copy_without_git(src_dir, dst_dir)
+
+    return agent_home, cli_binary, start_keyring
+
+
+def persist_adapter_auth(staged: StagedWorkspace, adapter: str) -> None:
+    """Persist rotated OAuth tokens back into isolated factory auth homes before staging cleanup."""
+    if staged.agent_home is None or not staged.agent_home.is_dir():
+        return
+    if adapter == "claude":
+        for rel in (".claude/.credentials.json", ".claude.json"):
+            src = staged.agent_home / rel
+            if src.is_file():
+                dst = FACTORY_CLAUDE_HOME / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+    elif adapter == "agy":
+        for rel_dir in (".local/share/keyrings", ".config/antigravity"):
+            src_dir = staged.agent_home / rel_dir
+            if src_dir.is_dir():
+                _copy_without_git(src_dir, FACTORY_AGY_HOME / rel_dir)
+
+
+def _ignore_non_regular_and_vcs(src_dir: str, names: list[str]) -> set[str]:
+    ignored = {".git", ".venv", "__pycache__", ".pytest_cache", ".cache"}
+    skip: set[str] = set()
+    base = Path(src_dir)
+    for name in names:
+        if name in ignored:
+            skip.add(name)
+            continue
+        try:
+            mode = (base / name).lstat().st_mode
+        except OSError:
+            skip.add(name)
+            continue
+        # Skip Unix sockets, FIFOs, and device nodes (e.g. gnome-keyring control sockets).
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            skip.add(name)
+    return skip
+
+
+def _copy_without_git(src: Path, dst: Path) -> None:
+    if src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        return
+    shutil.copytree(
+        src,
+        dst,
+        ignore=_ignore_non_regular_and_vcs,
+        dirs_exist_ok=True,
+    )
+
+
+def _snapshot_tree_hashes(base: Path, rel_root: str) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    if not base.exists():
+        return hashes
+    if base.is_file():
+        hashes[rel_root] = sha256_file(base)
+        return hashes
+    for file_path in sorted(p for p in base.rglob("*") if p.is_file()):
+        rel = f"{rel_root}/{file_path.relative_to(base).as_posix()}"
+        hashes[rel] = sha256_file(file_path)
+    return hashes
+
+
+def stage_workspace(
+    repo_root: Path,
+    card: RoleCard,
+    *,
+    holdout_root: Path | None = None,
+    staging_parent: Path | None = None,
+    adapter: str | None = None,
+) -> StagedWorkspace:
+    stage_dir = Path(tempfile.mkdtemp(prefix=f"factory-{card.role}-", dir=staging_parent))
+    ro_mounts: list[tuple[Path, str]] = []
+    rw_mounts: list[tuple[Path, str]] = []
+    before_hashes: dict[str, str] = {}
+
+    def resolve_source(rel: str) -> Path:
+        if rel == "holdout" or rel.startswith("holdout/"):
+            if holdout_root is None:
+                msg = f"Role '{card.role}' requires holdout_root for mount '{rel}'."
+                raise ValueError(msg)
+            return holdout_root if rel == "holdout" else holdout_root / rel.removeprefix("holdout/")
+        return repo_root / rel
+
+    for rel in card.mount_ro:
+        src = resolve_source(rel)
+        if not src.exists():
+            continue
+        dst = stage_dir / "ro" / rel
+        _copy_without_git(src, dst)
+        ro_mounts.append((dst, f"/workspace/{rel}"))
+
+    agents_md = repo_root / "AGENTS.md"
+    if agents_md.is_file():
+        dst = stage_dir / "meta/AGENTS.md"
+        _copy_without_git(agents_md, dst)
+        ro_mounts.append((dst, "/workspace/AGENTS.md"))
+
+    # Least-privilege .agents mount: only rules, own role card, and assigned skills.
+    rules_dir = repo_root / ".agents/rules"
+    if rules_dir.is_dir():
+        _copy_without_git(rules_dir, stage_dir / "meta/.agents/rules")
+
+    role_md = repo_root / f".agents/roles/{card.role}.md"
+    if role_md.is_file():
+        _copy_without_git(role_md, stage_dir / f"meta/.agents/roles/{card.role}.md")
+
+    for skill in card.skills:
+        skill_dir = repo_root / ".agents/skills" / skill
+        if skill_dir.is_dir():
+            _copy_without_git(skill_dir, stage_dir / "meta/.agents/skills" / skill)
+
+    meta_agents = stage_dir / "meta/.agents"
+    if meta_agents.is_dir():
+        ro_mounts.append((meta_agents, "/workspace/.agents"))
+
+    for rel in card.mount_rw:
+        src = resolve_source(rel)
+        dst = stage_dir / "rw" / rel
+        if src.exists():
+            _copy_without_git(src, dst)
+        else:
+            dst.mkdir(parents=True, exist_ok=True)
+        rw_mounts.append((dst, f"/workspace/{rel}"))
+        before_hashes.update(_snapshot_tree_hashes(dst, rel))
+
+    agent_home: Path | None = None
+    cli_binary: tuple[Path, str] | None = None
+    start_keyring = False
+    if adapter is not None:
+        agent_home, cli_binary, start_keyring = _stage_adapter_runtime(stage_dir, adapter)
+
+    return StagedWorkspace(
+        root=stage_dir,
+        ro_mounts=ro_mounts,
+        rw_mounts=rw_mounts,
+        before_hashes=before_hashes,
+        agent_home=agent_home,
+        cli_binary=cli_binary,
+        start_keyring=start_keyring,
+    )
+
+
+def build_podman_command(
+    repo_root: Path,
+    card: RoleCard,
+    staged: StagedWorkspace,
+    inner_cmd: list[str],
+    *,
+    image: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> list[str]:
+    budgets = load_budgets_config(repo_root)
+    chosen_image = image or (
+        budgets.container.image_verify if card.network == "none" else budgets.container.image_agent
+    )
+
+    cmd: list[str] = [
+        "podman",
+        "run",
+        "--rm",
+        "--userns=keep-id",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=512m",
+        f"--memory={budgets.container.memory_limit}",
+        f"--cpus={budgets.container.cpu_limit}",
+        f"--pids-limit={budgets.container.pids_limit}",
+        "--workdir",
+        "/workspace",
+    ]
+
+    if card.network == "none":
+        cmd.append("--network=none")
+
+    if staged.agent_home is not None:
+        cmd.extend(["-v", f"{staged.agent_home}:/home/agent:rw", "-e", "HOME=/home/agent"])
+    if staged.start_keyring:
+        cmd.extend(["-e", "FACTORY_START_KEYRING=1"])
+
+    if staged.cli_binary is not None:
+        host_bin, container_bin = staged.cli_binary
+        cmd.extend(["-v", f"{host_bin}:{container_bin}:ro"])
+
+    for host_path, container_path in staged.ro_mounts:
+        cmd.extend(["-v", f"{host_path}:{container_path}:ro"])
+
+    for host_path, container_path in staged.rw_mounts:
+        cmd.extend(["-v", f"{host_path}:{container_path}:rw"])
+
+    for key, val in (extra_env or {}).items():
+        if key in FORBIDDEN_ENV_KEYS:
+            msg = f"Forbidden environment variable cannot enter container: {key}"
+            raise PermissionError(msg)
+        cmd.extend(["-e", f"{key}={val}"])
+
+    cmd.append(chosen_image)
+    cmd.extend(inner_cmd)
+    return cmd
+
+
+def collect_staged_changes(staged: StagedWorkspace, card: RoleCard) -> list[str]:
+    after_hashes: dict[str, str] = {}
+    for host_path, container_path in staged.rw_mounts:
+        rel_root = container_path.removeprefix("/workspace/")
+        after_hashes.update(_snapshot_tree_hashes(host_path, rel_root))
+
+    all_keys = sorted(set(staged.before_hashes) | set(after_hashes))
+    return [k for k in all_keys if staged.before_hashes.get(k) != after_hashes.get(k)]
+
+
+def apply_verified_changes(
+    repo_root: Path,
+    card: RoleCard,
+    staged: StagedWorkspace,
+    *,
+    holdout_root: Path | None = None,
+) -> list[str]:
+    changed = collect_staged_changes(staged, card)
+    violations = validate_changed_paths(repo_root, card.role, changed)
+    if violations:
+        msg = "Path guard violation during apply:\n" + "\n".join(violations)
+        raise PermissionError(msg)
+
+    for rel in changed:
+        if rel == "holdout" or rel.startswith("holdout/"):
+            if holdout_root is None:
+                msg = "holdout_root is required when applying holdout changes."
+                raise ValueError(msg)
+            sub = rel.removeprefix("holdout/")
+            src = staged.root / "rw" / rel
+            dst = holdout_root / sub
+        else:
+            src = staged.root / "rw" / rel
+            dst = repo_root / rel
+
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        elif dst.is_file():
+            dst.unlink()
+    return changed
+
+
+def podman_available() -> bool:
+    if shutil.which("podman") is None:
+        return False
+    proc = subprocess.run(["podman", "--version"], capture_output=True, text=True, check=False)
+    return proc.returncode == 0
+
+
+def checkout_holdout_worktree(repo_root: Path) -> Path:
+    """Create a temporary worktree for orphan branch holdout/main."""
+    wt_dir = Path(tempfile.mkdtemp(prefix="factory-holdout-wt-"))
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "add", str(wt_dir), "holdout/main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        shutil.rmtree(wt_dir, ignore_errors=True)
+        msg = f"Failed to create holdout/main worktree: {proc.stderr.strip()}"
+        raise RuntimeError(msg)
+    return wt_dir
+
+
+def cleanup_holdout_worktree(repo_root: Path, wt_dir: Path, *, commit_message: str | None) -> None:
+    try:
+        if commit_message is not None:
+            status = subprocess.run(
+                ["git", "-C", str(wt_dir), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if status.stdout.strip():
+                subprocess.run(["git", "-C", str(wt_dir), "add", "-A"], check=True)
+                subprocess.run(
+                    ["git", "-C", str(wt_dir), "commit", "-s", "-m", commit_message],
+                    check=True,
+                )
+    finally:
+        subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        shutil.rmtree(wt_dir, ignore_errors=True)

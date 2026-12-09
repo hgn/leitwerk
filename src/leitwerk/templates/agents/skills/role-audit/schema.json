@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "role-auditor" },
+    "status": { "enum": ["ok", "changes_requested"] },
+    "kind": { "const": "audit" },
+    "summary": { "type": "string", "minLength": 5 },
+    "findings": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["perspective", "severity", "evidence", "proposed_decision"],
+        "additionalProperties": false,
+        "properties": {
+          "perspective": { "enum": ["user", "architecture", "test", "ops", "anti-rot"] },
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "evidence": { "type": "string" },
+          "proposed_decision": { "type": "string" }
+        }
+      }
+    }
+  }
+}

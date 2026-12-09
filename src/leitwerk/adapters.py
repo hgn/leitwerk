@@ -1,0 +1,380 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from leitwerk.models import AgentRunResult, RoleModelConfig
+
+_QUOTA_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b429\b"),
+    re.compile(r"rate[\s_-]*limit", re.IGNORECASE),
+    re.compile(r"quota[\s_-]*exceeded|resource_exhausted", re.IGNORECASE),
+    re.compile(r"(usage|plan|session)[\s_-]*limit[\s_-]*reached", re.IGNORECASE),
+    re.compile(r"too many requests|credit balance|overloaded_error", re.IGNORECASE),
+    re.compile(r"limit reached.*resets", re.IGNORECASE),
+)
+
+
+_AUTH_EXPIRED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"oauth session expired", re.IGNORECASE),
+    re.compile(r"failed to authenticate", re.IGNORECASE),
+    re.compile(r"authentication required", re.IGNORECASE),
+    re.compile(r"not logged in|please log in|invalid api key", re.IGNORECASE),
+)
+
+
+class QuotaExceededError(RuntimeError):
+    """Raised when an LLM CLI hits a provider quota or rate limit (not a ticket strike)."""
+
+
+class AuthExpiredError(RuntimeError):
+    """Raised when an LLM CLI OAuth session expired (re-run factory auth-<adapter>)."""
+
+
+def detect_quota_or_rate_limit(output_text: str) -> str | None:
+    """Return the first matching quota or rate-limit line, or None."""
+    for line in output_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(pattern.search(stripped) for pattern in _QUOTA_PATTERNS):
+            return stripped[:200]
+    return None
+
+
+def detect_auth_expired(output_text: str) -> str | None:
+    """Return the first matching expired-auth line, or None."""
+    for line in output_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(pattern.search(stripped) for pattern in _AUTH_EXPIRED_PATTERNS):
+            return stripped[:200]
+    return None
+
+
+@dataclass(frozen=True)
+class InvocationSpec:
+    role: str
+    model_cfg: RoleModelConfig
+    prompt: str
+    schema_path: Path | None = None
+    schema_json: str | None = None
+
+
+@dataclass(frozen=True)
+class UsageMetrics:
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+    def format_compact(self) -> str:
+        parts: list[str] = []
+        if self.input_tokens is not None or self.output_tokens is not None:
+            parts.append(f"{self.input_tokens or 0}in/{self.output_tokens or 0}out")
+        if self.cost_usd is not None:
+            parts.append(f"${self.cost_usd:.4f}")
+        return " ".join(parts) if parts else "-"
+
+
+class AgentAdapter(Protocol):
+    name: str
+
+    def build_command(self, spec: InvocationSpec) -> list[str]: ...
+
+    def parse_output(
+        self,
+        role: str,
+        raw_stdout: str,
+        *,
+        schema_path: Path | None = None,
+    ) -> AgentRunResult: ...
+
+    def parse_output_with_usage(
+        self,
+        role: str,
+        raw_stdout: str,
+        *,
+        schema_path: Path | None = None,
+    ) -> tuple[AgentRunResult, UsageMetrics]: ...
+
+
+def _matches_json_type(value: Any, expected: str) -> bool:
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected == "null":
+        return value is None
+    return True
+
+
+def validate_json_schema(data: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
+    """Validate JSON data against the skill schema.json subset (single source of truth)."""
+    errors: list[str] = []
+
+    expected_type = schema.get("type")
+    if isinstance(expected_type, str):
+        if not _matches_json_type(data, expected_type):
+            return [f"{path}: expected type '{expected_type}', got {type(data).__name__}"]
+    elif isinstance(expected_type, list) and not any(
+        isinstance(t, str) and _matches_json_type(data, t) for t in expected_type
+    ):
+        return [f"{path}: expected one of {expected_type}, got {type(data).__name__}"]
+
+    if "const" in schema and data != schema["const"]:
+        errors.append(f"{path}: expected const {schema['const']!r}, got {data!r}")
+
+    if "enum" in schema and data not in schema["enum"]:
+        errors.append(f"{path}: expected one of {schema['enum']!r}, got {data!r}")
+
+    if isinstance(data, str):
+        min_len = schema.get("minLength")
+        if isinstance(min_len, int) and len(data) < min_len:
+            errors.append(f"{path}: length {len(data)} < minLength {min_len}")
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str) and re.search(pattern, data) is None:
+            errors.append(f"{path}: value {data!r} does not match pattern {pattern!r}")
+
+    if isinstance(data, list):
+        min_items = schema.get("minItems")
+        if isinstance(min_items, int) and len(data) < min_items:
+            errors.append(f"{path}: item count {len(data)} < minItems {min_items}")
+        max_items = schema.get("maxItems")
+        if isinstance(max_items, int) and len(data) > max_items:
+            errors.append(f"{path}: item count {len(data)} > maxItems {max_items}")
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(data):
+                errors.extend(validate_json_schema(item, item_schema, f"{path}[{idx}]"))
+
+    if isinstance(data, dict):
+        required = schema.get("required")
+        if isinstance(required, list):
+            for key in required:
+                if isinstance(key, str) and key not in data:
+                    errors.append(f"{path}: missing required field '{key}'")
+
+        props = schema.get("properties")
+        prop_map = props if isinstance(props, dict) else {}
+        if schema.get("additionalProperties") is False:
+            for key in sorted(data):
+                if key not in prop_map:
+                    errors.append(f"{path}: unexpected field '{key}'")
+
+        for key, prop_schema in prop_map.items():
+            if key in data and isinstance(prop_schema, dict):
+                errors.extend(validate_json_schema(data[key], prop_schema, f"{path}.{key}"))
+
+    return errors
+
+
+def _parse_json_object_text(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end == -1 or end <= start:
+            msg = f"No valid JSON in agent output: {cleaned[:200]}"
+            raise ValueError(msg) from None
+        parsed = json.loads(cleaned[start : end + 1])
+    if not isinstance(parsed, dict):
+        msg = "Agent output must be a JSON object."
+        raise ValueError(msg)
+    return dict(parsed)
+
+
+def _extract_usage(envelope: dict[str, Any]) -> UsageMetrics:
+    usage_raw = envelope.get("usage")
+    in_tok: int | None = None
+    out_tok: int | None = None
+    if isinstance(usage_raw, dict):
+        raw_in = usage_raw.get("input_tokens")
+        raw_out = usage_raw.get("output_tokens")
+        if isinstance(raw_in, int) and not isinstance(raw_in, bool):
+            in_tok = raw_in
+        if isinstance(raw_out, int) and not isinstance(raw_out, bool):
+            out_tok = raw_out
+
+    cost: float | None = None
+    for key in ("total_cost_usd", "cost_usd"):
+        raw_cost = envelope.get(key)
+        if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+            cost = float(raw_cost)
+            break
+
+    return UsageMetrics(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
+
+
+def _extract_payload_and_usage(raw_stdout: str) -> tuple[dict[str, Any], UsageMetrics]:
+    text = raw_stdout.strip()
+    if not text:
+        msg = "Empty agent output."
+        raise ValueError(msg)
+
+    parsed = _parse_json_object_text(text)
+    usage = _extract_usage(parsed)
+
+    # Claude CLI with --output-format json --json-schema emits structured_output.
+    if isinstance(parsed.get("structured_output"), dict):
+        return dict(parsed["structured_output"]), usage
+    if isinstance(parsed.get("result"), dict):
+        return dict(parsed["result"]), usage
+    if isinstance(parsed.get("result"), str) and parsed["result"].strip():
+        return _parse_json_object_text(parsed["result"]), usage
+    return parsed, usage
+
+
+def _validate_and_wrap(
+    role: str,
+    raw_stdout: str,
+    schema_path: Path | None,
+) -> tuple[AgentRunResult, UsageMetrics]:
+    data, usage = _extract_payload_and_usage(raw_stdout)
+    data.setdefault("role", role)
+    if schema_path is not None:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        if not isinstance(schema, dict):
+            msg = f"Invalid JSON schema file: {schema_path}"
+            raise ValueError(msg)
+        schema_errors = validate_json_schema(data, schema)
+        if schema_errors:
+            msg = f"Output failed schema {schema_path.name}: " + "; ".join(schema_errors)
+            raise ValueError(msg)
+    return AgentRunResult.model_validate(data), usage
+
+
+class _BaseJsonAdapter:
+    def parse_output(
+        self,
+        role: str,
+        raw_stdout: str,
+        *,
+        schema_path: Path | None = None,
+    ) -> AgentRunResult:
+        result, _ = self.parse_output_with_usage(role, raw_stdout, schema_path=schema_path)
+        return result
+
+    def parse_output_with_usage(
+        self,
+        role: str,
+        raw_stdout: str,
+        *,
+        schema_path: Path | None = None,
+    ) -> tuple[AgentRunResult, UsageMetrics]:
+        return _validate_and_wrap(role, raw_stdout, schema_path)
+
+
+class AgyAdapter(_BaseJsonAdapter):
+    name = "agy"
+
+    def build_command(self, spec: InvocationSpec) -> list[str]:
+        cmd = [
+            "agy",
+            "--dangerously-skip-permissions",
+            "--model",
+            spec.model_cfg.model,
+            "--effort",
+            spec.model_cfg.effort,
+            "--output-format",
+            "json",
+            "--print-timeout",
+            f"{spec.model_cfg.timeout_seconds}s",
+        ]
+        if spec.schema_json is not None:
+            compact = json.dumps(json.loads(spec.schema_json), separators=(",", ":"))
+            cmd.extend(["--json-schema", compact])
+        elif spec.schema_path is not None:
+            if not spec.schema_path.is_file():
+                msg = (
+                    "ClaudeAdapter requires schema_json or a readable local schema_path "
+                    f"(claude --json-schema expects raw JSON, not a path): {spec.schema_path}"
+                )
+                raise ValueError(msg)
+            compact = json.dumps(
+                json.loads(spec.schema_path.read_text(encoding="utf-8")),
+                separators=(",", ":"),
+            )
+            cmd.extend(["--json-schema", compact])
+        cmd.extend(["--print", spec.prompt])
+        return cmd
+
+
+class ClaudeAdapter(_BaseJsonAdapter):
+    name = "claude"
+
+    def build_command(self, spec: InvocationSpec) -> list[str]:
+        cmd = [
+            "claude",
+            "-p",
+            "--dangerously-skip-permissions",
+            "--model",
+            spec.model_cfg.model,
+            "--effort",
+            spec.model_cfg.effort,
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+        ]
+        if spec.schema_json is not None:
+            compact = json.dumps(json.loads(spec.schema_json), separators=(",", ":"))
+            cmd.extend(["--json-schema", compact])
+        elif spec.schema_path is not None:
+            if not spec.schema_path.is_file():
+                msg = (
+                    "ClaudeAdapter requires schema_json or a readable local schema_path "
+                    f"(claude --json-schema expects raw JSON, not a path): {spec.schema_path}"
+                )
+                raise ValueError(msg)
+            compact = json.dumps(
+                json.loads(spec.schema_path.read_text(encoding="utf-8")),
+                separators=(",", ":"),
+            )
+            cmd.extend(["--json-schema", compact])
+        cmd.append(spec.prompt)
+        return cmd
+
+
+class CodexAdapter(_BaseJsonAdapter):
+    name = "codex"
+
+    def build_command(self, spec: InvocationSpec) -> list[str]:
+        cmd = [
+            "codex",
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--model",
+            spec.model_cfg.model,
+            "-c",
+            f"model_reasoning_effort={spec.model_cfg.effort}",
+        ]
+        if spec.schema_path is not None:
+            cmd.extend(["--output-schema", str(spec.schema_path)])
+        cmd.append(spec.prompt)
+        return cmd
+
+
+def get_adapter(adapter_name: str) -> AgentAdapter:
+    adapters: dict[str, AgentAdapter] = {
+        "agy": AgyAdapter(),
+        "claude": ClaudeAdapter(),
+        "codex": CodexAdapter(),
+    }
+    if adapter_name not in adapters:
+        msg = f"Unknown agent adapter: {adapter_name}"
+        raise ValueError(msg)
+    return adapters[adapter_name]

@@ -1,0 +1,31 @@
+name: Leitwerk CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync
+
+      - name: Lint and strict typecheck
+        run: |
+          uv run ruff check src tests
+          uv run mypy --strict src tests
+
+      - name: Run unit, scaffold, and selftest suite
+        run: uv run pytest -v

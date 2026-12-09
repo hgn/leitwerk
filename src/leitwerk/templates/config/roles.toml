@@ -1,0 +1,90 @@
+# Model and adapter assignment per role (11 consolidated roles).
+# Zero Codex models. Combines Google Gemini 4 (agy, with hydrogen-high as the
+# fast low-cost workhorse and neon for spec/planning) with Claude Code CLI
+# (claude / sonnet, budget-friendly for the 20 EUR Pro plan) for independent
+# second-family verification and blind test authoring.
+
+[independence]
+distinct_pairs = [
+  ["specifier", "spec-auditor"],
+  ["implementer", "reviewer"],
+  ["implementer", "component-test-author"],
+  ["implementer", "holdout-test-author"],
+]
+
+[roles.specifier]
+adapter = "agy"
+model = "gemini-4-neon-xhigh"
+family = "gemini"
+effort = "xhigh"
+timeout_seconds = 600
+
+[roles.spec-auditor]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "high"
+timeout_seconds = 600
+
+[roles.ticket-slicer]
+adapter = "agy"
+model = "gemini-4-hydrogen-high"
+family = "gemini"
+effort = "high"
+timeout_seconds = 450
+
+[roles.planner]
+adapter = "agy"
+model = "gemini-4-neon-high"
+family = "gemini"
+effort = "high"
+timeout_seconds = 450
+
+[roles.implementer]
+adapter = "agy"
+model = "gemini-4-hydrogen-high"
+family = "gemini"
+effort = "high"
+timeout_seconds = 900
+
+[roles.reviewer]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "medium"
+timeout_seconds = 450
+
+[roles.component-test-author]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "high"
+timeout_seconds = 600
+
+[roles.holdout-test-author]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "high"
+timeout_seconds = 600
+
+[roles.defect-analyst]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "medium"
+timeout_seconds = 450
+
+[roles.role-auditor]
+adapter = "claude"
+model = "sonnet"
+family = "claude"
+effort = "medium"
+timeout_seconds = 600
+
+[roles.exploratory-qa]
+adapter = "agy"
+model = "gemini-4-hydrogen-high"
+family = "gemini"
+effort = "high"
+timeout_seconds = 600

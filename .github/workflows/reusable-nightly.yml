@@ -1,0 +1,51 @@
+name: Reusable Nightly Second-Line Audit (No-AI)
+
+on:
+  workflow_call:
+    inputs:
+      leitwerk_repo:
+        required: true
+        type: string
+      leitwerk_ref:
+        required: true
+        type: string
+      git_hash:
+        required: false
+        type: string
+        default: sha1
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  nightly-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run full no-AI governance and selftest audit
+        id: audit
+        continue-on-error: true
+        run: |
+          LEITWERK=(uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" leitwerk)
+          "${LEITWERK[@]}" validate --repo-root "$GITHUB_WORKSPACE"
+          "${LEITWERK[@]}" selftest --repo-root "$GITHUB_WORKSPACE" --allow-no-podman
+          "${LEITWERK[@]}" ratchet check --metrics-json '{"factory_validate_errors": 0.0}' --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Open escape defect issue on regression
+        if: steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "[DEFECT] Nightly second-line audit regression" \
+            --label "type:defect,severity:escape,status:open" \
+            --body "Automated nightly no-AI audit failed in run ${{ github.run_id }}. Run escape analysis and regression test."
+          exit 1

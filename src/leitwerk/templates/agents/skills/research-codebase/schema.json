@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "required": ["role", "status", "summary", "touch_points", "invariants", "commands"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "planner" },
+    "status": { "enum": ["ok", "halt"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "touch_points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "lines": { "type": "string" },
+          "role": { "type": "string" }
+        }
+      }
+    },
+    "invariants": { "type": "array", "items": { "type": "string" } },
+    "commands": { "type": "array", "items": { "type": "string" } }
+  }
+}

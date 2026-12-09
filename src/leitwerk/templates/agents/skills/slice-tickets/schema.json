@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "required": ["role", "status", "summary", "slices"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "ticket-slicer" },
+    "status": { "enum": ["ok", "halt"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "slices": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["slug", "title", "req_ids", "depends_on", "acceptance_criteria", "test_seam", "allowed_paths"],
+        "additionalProperties": false,
+        "properties": {
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "title": { "type": "string", "minLength": 5 },
+          "req_ids": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
+          "acceptance_criteria": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "test_seam": { "type": "string" },
+          "allowed_paths": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+name: Reusable PR Governance Gate
+
+on:
+  workflow_call:
+    inputs:
+      leitwerk_repo:
+        required: true
+        type: string
+      leitwerk_ref:
+        required: true
+        type: string
+      git_hash:
+        required: false
+        type: string
+        default: sha1
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Validate specs, roles, skills, AST10, and anti-rot rules
+        run: |
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk validate --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Enforce role path guard on PR diff
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ROLE="human"
+          if [[ ",$PR_LABELS," == *",role:implementer,"* ]]; then
+            ROLE="implementer"
+          fi
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk path-guard --role "$ROLE" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --repo-root "$GITHUB_WORKSPACE"

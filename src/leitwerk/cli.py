@@ -1,0 +1,1160 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+import webbrowser
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from leitwerk.adapters import (
+    AuthExpiredError,
+    InvocationSpec,
+    QuotaExceededError,
+    UsageMetrics,
+    detect_auth_expired,
+    detect_quota_or_rate_limit,
+    get_adapter,
+)
+from leitwerk.config import (
+    factory_state_dir,
+    find_repo_root,
+    load_budgets_config,
+    load_product_profile,
+    load_role_cards,
+    load_roles_config,
+)
+from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
+from leitwerk.github import (
+    JournalStep,
+    commit_and_open_ticket_pr,
+    create_slice_issues,
+    enable_pr_auto_merge,
+    export_feature_snapshot,
+    fetch_issue,
+    format_execution_journal,
+    init_github_labels,
+    mark_issue_halt,
+    post_pr_comment,
+    set_issue_status,
+    sync_kpi_dashboard_issue,
+    update_pr_body,
+)
+from leitwerk.loop import StrikeTracker
+from leitwerk.metrics import (
+    StepMetric,
+    build_ticket_metric,
+    format_kpi_dashboard,
+    load_ticket_metrics,
+    record_ticket_metric,
+)
+from leitwerk.podman import (
+    FACTORY_AGY_HOME,
+    FACTORY_CLAUDE_HOME,
+    apply_verified_changes,
+    build_podman_command,
+    checkout_holdout_worktree,
+    cleanup_holdout_worktree,
+    persist_adapter_auth,
+    podman_available,
+    stage_workspace,
+)
+from leitwerk.ratchet import evaluate_ratchet, update_ratchet
+from leitwerk.scaffold import (
+    DEFAULT_LEITWERK_REF,
+    DEFAULT_LEITWERK_REPO,
+    init_project,
+    upgrade_project,
+)
+from leitwerk.selftest import run_selftest
+from leitwerk.status import (
+    collect_project_snapshot,
+    format_mission_control_markdown,
+    format_status_text,
+    write_dashboard_html,
+)
+from leitwerk.validate import validate_git_diff, validate_repo
+
+app = typer.Typer(
+    name="leitwerk",
+    help="Reusable agentic software factory engine (Rootless Podman, Holdouts, Mission Control).",
+    no_args_is_help=True,
+)
+gate_app = typer.Typer(help="Deterministic gates (entry, ticket, exit).")
+ratchet_app = typer.Typer(help="Metric ratchet baseline (check, update).")
+app.add_typer(gate_app, name="gate")
+app.add_typer(ratchet_app, name="ratchet")
+
+
+def _root(repo_root: Path | None) -> Path:
+    return repo_root.resolve() if repo_root is not None else find_repo_root()
+
+
+@app.command()
+def init(
+    target_dir: Annotated[
+        Path | None,
+        typer.Option("--target-dir", help="Target project directory (default: current directory)"),
+    ] = None,
+    project_name: Annotated[
+        str | None,
+        typer.Option("--project-name", help="Project name (default: directory name)"),
+    ] = None,
+    codeowner: Annotated[
+        str,
+        typer.Option("--codeowner", help="GitHub CODEOWNERS handle (e.g. @hgn)"),
+    ] = "@owner",
+    leitwerk_repo: Annotated[
+        str,
+        typer.Option("--leitwerk-repo", help="GitHub repo hosting reusable Leitwerk workflows"),
+    ] = DEFAULT_LEITWERK_REPO,
+    leitwerk_ref: Annotated[
+        str,
+        typer.Option("--leitwerk-ref", help="Pinned Leitwerk tag or branch for CI workflows"),
+    ] = DEFAULT_LEITWERK_REF,
+    with_github: Annotated[
+        bool,
+        typer.Option("--with-github", help="Configure all 15 GitHub labels immediately"),
+    ] = False,
+    build_containers: Annotated[
+        bool,
+        typer.Option("--build-containers", help="Build localhost/leitwerk-{agent,verify} images"),
+    ] = False,
+) -> None:
+    """Bootstrap the complete Leitwerk shell inside a project repository (pure Python)."""
+    target = (target_dir or Path.cwd()).resolve()
+    try:
+        report = init_project(
+            target,
+            project_name=project_name,
+            codeowner=codeowner,
+            leitwerk_repo=leitwerk_repo,
+            leitwerk_ref=leitwerk_ref,
+            with_github=with_github,
+            build_containers=build_containers,
+        )
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    typer.echo(
+        f"OK: initialized Leitwerk in {target} "
+        f"(created={len(report.created)}, updated={len(report.updated)}, "
+        f"kept_existing={len(report.skipped_existing)})."
+    )
+    for note in report.notes:
+        typer.echo(f"  - {note}")
+
+
+@app.command()
+def upgrade(
+    leitwerk_ref: Annotated[
+        str | None,
+        typer.Option("--leitwerk-ref", help="New Leitwerk tag/ref for workflow wrappers"),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite locally modified managed files"),
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Upgrade Leitwerk-managed files without touching specs, product code, or custom skills."""
+    root = _root(repo_root)
+    try:
+        report = upgrade_project(root, leitwerk_ref=leitwerk_ref, force=force)
+    except (FileNotFoundError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    typer.echo(
+        f"OK: upgraded Leitwerk in {root} "
+        f"(created={len(report.created)}, updated={len(report.updated)}, "
+        f"skipped_modified={len(report.skipped_modified)})."
+    )
+    for rel in report.skipped_modified:
+        typer.echo(f"  SKIPPED (locally modified; use --force to overwrite): {rel}")
+
+
+@app.command()
+def doctor(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    checks: list[tuple[str, bool, str]] = [
+        ("git", shutil.which("git") is not None, "required"),
+        ("gh", shutil.which("gh") is not None, "required for GitHub control plane"),
+        ("uv", shutil.which("uv") is not None, "required for Python engine"),
+        ("agy", shutil.which("agy") is not None, "primary Gemini agent CLI"),
+        ("claude", shutil.which("claude") is not None, "independent Claude Code verifier CLI"),
+        ("podman", podman_available(), "required for Rootless container isolation"),
+    ]
+    branch_proc = subprocess.run(
+        ["git", "-C", str(root), "show-ref", "--verify", "--quiet", "refs/heads/holdout/main"],
+        check=False,
+    )
+    checks.append(("branch holdout/main", branch_proc.returncode == 0, "orphan holdout branch"))
+
+    failed = False
+    for name, ok, hint in checks:
+        mark = "OK  " if ok else "MISS"
+        typer.echo(f"[{mark}] {name:<20} {hint}")
+        if not ok:
+            failed = True
+    if failed:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def validate(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    report = validate_repo(root)
+    if report.ok:
+        typer.echo(f"OK: {report.checked_files} files checked, 0 violations.")
+        return
+    for err in report.errors:
+        typer.echo(f"ERROR: {err}", err=True)
+    raise typer.Exit(code=1)
+
+
+@app.command("validate-diff")
+def validate_diff(
+    role: Annotated[str, typer.Option("--role")],
+    base: Annotated[str, typer.Option("--base")],
+    head: Annotated[str, typer.Option("--head")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    violations = validate_git_diff(root, role, base, head)
+    if not violations:
+        typer.echo(f"OK: diff for role '{role}' matches path guard.")
+        return
+    for item in violations:
+        typer.echo(f"ERROR: {item}", err=True)
+    raise typer.Exit(code=1)
+
+
+@ratchet_app.command("check")
+def ratchet_check(
+    metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
+    allow_override: Annotated[bool, typer.Option("--allow-override")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    report = validate_repo(root)
+    observed: dict[str, float] = {"factory_validate_errors": float(len(report.errors))}
+    if metrics_json:
+        observed.update({k: float(v) for k, v in json.loads(metrics_json).items()})
+    res = evaluate_ratchet(root, observed, allow_override=allow_override)
+    for imp in res.improvements:
+        typer.echo(f"IMPROVED: {imp}")
+    for reg in res.regressions:
+        typer.echo(f"REGRESSION: {reg}", err=True)
+    if not res.ok:
+        raise typer.Exit(code=1)
+    typer.echo("OK: ratchet passed.")
+
+
+@ratchet_app.command("update")
+def ratchet_update(
+    metrics_json: Annotated[str, typer.Option("--metrics-json")],
+    allow_override: Annotated[bool, typer.Option("--allow-override")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    observed = {k: float(v) for k, v in json.loads(metrics_json).items()}
+    res = update_ratchet(root, observed, allow_override=allow_override)
+    if not res.ok:
+        for reg in res.regressions:
+            typer.echo(f"REGRESSION: {reg}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("OK: ratchet updated.")
+
+
+@gate_app.command("entry")
+def gate_entry(
+    baseline: Annotated[str, typer.Option("--baseline")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    res = run_entry_gate(_root(repo_root), baseline)
+    for msg in res.messages:
+        typer.echo(msg, err=not res.ok)
+    if not res.ok:
+        raise typer.Exit(code=1)
+
+
+@gate_app.command("ticket")
+def gate_ticket(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    res = run_ticket_gate(_root(repo_root))
+    for msg in res.messages:
+        typer.echo(msg, err=not res.ok)
+    if not res.ok:
+        raise typer.Exit(code=1)
+
+
+@gate_app.command("exit")
+def gate_exit(
+    milestone: Annotated[str, typer.Option("--milestone")],
+    out_dir: Annotated[Path, typer.Option("--out-dir")],
+    holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    res = run_exit_gate(
+        _root(repo_root),
+        holdout_root=holdout_root,
+        milestone=milestone,
+        out_dir=out_dir,
+    )
+    for msg in res.messages:
+        typer.echo(msg, err=not res.ok)
+    if not res.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("init-github")
+def init_github(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    errors = init_github_labels(_root(repo_root))
+    if errors:
+        for err in errors:
+            typer.echo(f"ERROR: {err}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("OK: all GitHub labels configured.")
+
+
+@app.command("sync-snapshot")
+def sync_snapshot(
+    milestone: Annotated[str, typer.Option("--milestone")],
+    out_file: Annotated[Path, typer.Option("--out-file")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    count = export_feature_snapshot(_root(repo_root), milestone, out_file)
+    typer.echo(f"OK: exported {count} issues to {out_file}.")
+
+
+@app.command("create-issues")
+def create_issues(
+    from_file: Annotated[Path, typer.Option("--from", help="Path to ticket-slicer JSON file")],
+    milestone: Annotated[str, typer.Option("--milestone", help="Target GitHub milestone")],
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Create vertical slice GitHub Issues from validated ticket-slicer JSON."""
+    try:
+        items = create_slice_issues(_root(repo_root), from_file, milestone, dry_run=dry_run)
+    except (ValueError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    for line in items:
+        typer.echo(line)
+
+
+@app.command("auth-agy")
+def auth_agy(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """One-time interactive agy OAuth login into an isolated factory container keyring."""
+    root = _root(repo_root)
+    if not podman_available():
+        typer.echo("ERROR: podman is not installed locally.", err=True)
+        raise typer.Exit(code=1)
+    agy_bin = shutil.which("agy")
+    if agy_bin is None:
+        typer.echo("ERROR: agy binary not found in PATH.", err=True)
+        raise typer.Exit(code=1)
+
+    FACTORY_AGY_HOME.mkdir(parents=True, exist_ok=True)
+    image = load_budgets_config(root).container.image_agent
+    cmd = [
+        "podman",
+        "run",
+        "--rm",
+        "-it",
+        "--userns=keep-id",
+        "--network=host",
+        "-e",
+        "HOME=/home/agent",
+        "-e",
+        "FACTORY_START_KEYRING=1",
+        "-v",
+        f"{FACTORY_AGY_HOME}:/home/agent:rw",
+        "-v",
+        f"{Path(agy_bin).resolve()}:/usr/local/bin/agy:ro",
+        image,
+        "agy",
+        "--model",
+        "gemini-4-hydrogen-low",
+        "--print",
+        "Reply with OK",
+    ]
+    typer.echo(f"Starting one-time agy OAuth login into isolated keyring ({FACTORY_AGY_HOME})...")
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        raise typer.Exit(code=proc.returncode)
+
+
+@app.command("auth-claude")
+def auth_claude(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """One-time interactive claude OAuth login into an isolated factory claude-home."""
+    root = _root(repo_root)
+    if not podman_available():
+        typer.echo("ERROR: podman is not installed locally.", err=True)
+        raise typer.Exit(code=1)
+    claude_bin = shutil.which("claude")
+    if claude_bin is None:
+        typer.echo("ERROR: claude binary not found in PATH.", err=True)
+        raise typer.Exit(code=1)
+
+    FACTORY_CLAUDE_HOME.mkdir(parents=True, exist_ok=True)
+    image = load_budgets_config(root).container.image_agent
+    cmd = [
+        "podman",
+        "run",
+        "--rm",
+        "-it",
+        "--userns=keep-id",
+        "--network=host",
+        "-e",
+        "HOME=/home/agent",
+        "-v",
+        f"{FACTORY_CLAUDE_HOME}:/home/agent:rw",
+        "-v",
+        f"{Path(claude_bin).resolve()}:/usr/local/bin/claude:ro",
+        image,
+        "claude",
+        "auth",
+        "login",
+    ]
+    typer.echo(
+        f"Starting one-time claude OAuth login into isolated home ({FACTORY_CLAUDE_HOME})..."
+    )
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        raise typer.Exit(code=proc.returncode)
+
+
+@app.command()
+def grill(
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Start an interactive agy specifier grilling session on specs/hlr.yaml."""
+    root = _root(repo_root)
+    spec_cfg = load_roles_config(root).roles["specifier"]
+    starter_prompt = (
+        "Act as the `specifier` role (.agents/roles/specifier.md). "
+        "Read specs/hlr.yaml and existing files in specs/. "
+        "Run the `grill-me` skill: interview me one question at a time with your "
+        "recommended answer across all 9 design-tree branches. "
+        "Do not edit any file until I confirm shared understanding. "
+        "Then, in this same context, populate specs/glossary.yaml, specs/adr/, "
+        "specs/requirements.yaml (via `derive-requirements`), and specs/spec.md "
+        "(via `write-spec`), and run `leitwerk validate`."
+    )
+    cmd = [
+        "agy",
+        "--model",
+        spec_cfg.model,
+        "--effort",
+        spec_cfg.effort,
+        "-i",
+        starter_prompt,
+    ]
+    if dry_run:
+        typer.echo("DRY-RUN: " + " ".join(cmd))
+        return
+    proc = subprocess.run(cmd, cwd=str(root), check=False)
+    if proc.returncode != 0:
+        raise typer.Exit(code=proc.returncode)
+
+
+@app.command("bootstrap-skills")
+def bootstrap_skills(
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run a guided grill-me session to add stack, security, testing, and token-saving skills."""
+    root = _root(repo_root)
+    spec_cfg = load_roles_config(root).roles["specifier"]
+    state_dir = factory_state_dir(root)
+    state_rel = state_dir.relative_to(root).as_posix()
+    language = "unconfigured"
+    if (state_dir / "config/product.toml").is_file():
+        language = load_product_profile(root).product.language
+    adrs = sorted(p.name for p in (root / "specs/adr").glob("[0-9][0-9][0-9][0-9]-*.md"))
+    adr_hint = ", ".join(adrs) if adrs else "none yet"
+    starter_prompt = (
+        "Act as the `specifier` role (.agents/roles/specifier.md) and run the "
+        "`bootstrap-skills` skill (.agents/skills/bootstrap-skills/SKILL.md). "
+        f"Detected product language: {language}. Existing ADRs: {adr_hint}. "
+        f"Read specs/hlr.yaml, specs/adr/*.md, {state_rel}/config/product.toml, and "
+        ".agents/skills/ first. Interview me one question at a time with your "
+        "recommended answer across all 5 branches (language idioms, security review "
+        "OWASP/ASVS, domain invariants, verification/PBT/fuzzing, and token efficiency). "
+        "Do not write any skill until I confirm. Audit any external skill against OWASP "
+        "AST10, keep each SKILL.md <= 150 lines, wire every new skill into .agents/roles/, "
+        f"update {state_rel}/config/product.toml, and run `leitwerk validate`."
+    )
+    cmd = [
+        "agy",
+        "--model",
+        spec_cfg.model,
+        "--effort",
+        spec_cfg.effort,
+        "-i",
+        starter_prompt,
+    ]
+    if dry_run:
+        typer.echo("DRY-RUN: " + " ".join(cmd))
+        return
+    proc = subprocess.run(cmd, cwd=str(root), check=False)
+    if proc.returncode != 0:
+        raise typer.Exit(code=proc.returncode)
+
+
+def _execute_role(
+    root: Path,
+    role: str,
+    prompt: str,
+    *,
+    skill: str | None = None,
+    issue: str | None = None,
+    holdout_root: Path | None = None,
+    dry_run: bool = False,
+) -> tuple[dict[str, object], list[str], UsageMetrics]:
+    cards = load_role_cards(root)
+    roles_cfg = load_roles_config(root)
+    if role not in cards or role not in roles_cfg.roles:
+        msg = f"unknown role '{role}'."
+        raise ValueError(msg)
+
+    card = cards[role]
+    if skill is not None and skill not in card.skills:
+        msg = f"skill '{skill}' is not assigned to role '{role}'."
+        raise ValueError(msg)
+
+    container_schema_path: Path | None = None
+    host_schema_path: Path | None = None
+    target_skills = [skill] if skill else list(card.skills)
+    schema_pairs = [
+        (
+            root / f".agents/skills/{name}/schema.json",
+            Path(f"/workspace/.agents/skills/{name}/schema.json"),
+        )
+        for name in target_skills
+        if (root / f".agents/skills/{name}/schema.json").is_file()
+    ]
+    schema_json: str | None = None
+    if len(schema_pairs) == 1:
+        host_schema_path, container_schema_path = schema_pairs[0]
+        schema_json = json.dumps(
+            json.loads(host_schema_path.read_text(encoding="utf-8")),
+            separators=(",", ":"),
+        )
+
+    model_cfg = roles_cfg.roles[role]
+    adapter = get_adapter(model_cfg.adapter)
+    skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
+    issue_hint = f" Issue #{issue}." if issue else ""
+    full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
+    inner_cmd = adapter.build_command(
+        InvocationSpec(
+            role=role,
+            model_cfg=model_cfg,
+            prompt=full_prompt,
+            schema_path=container_schema_path,
+            schema_json=schema_json,
+        )
+    )
+
+    needs_holdout = any(
+        p == "holdout" or p.startswith("holdout/") for p in (*card.mount_ro, *card.mount_rw)
+    )
+    auto_wt: Path | None = None
+    effective_holdout = holdout_root
+    if needs_holdout and effective_holdout is None:
+        auto_wt = checkout_holdout_worktree(root)
+        effective_holdout = auto_wt
+
+    staged = stage_workspace(
+        root,
+        card,
+        holdout_root=effective_holdout,
+        adapter=model_cfg.adapter,
+    )
+    commit_msg: str | None = None
+    try:
+        pod_cmd = build_podman_command(root, card, staged, inner_cmd)
+        if dry_run:
+            return {"dry_run_command": " ".join(pod_cmd)}, [], UsageMetrics()
+        if not podman_available():
+            msg = "podman is not installed locally."
+            raise RuntimeError(msg)
+        try:
+            proc = subprocess.run(
+                pod_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=model_cfg.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            msg = f"role '{role}' exceeded timeout ({model_cfg.timeout_seconds}s)."
+            raise RuntimeError(msg) from None
+        if proc.returncode != 0:
+            combined = "\n".join(part for part in (proc.stderr, proc.stdout) if part).strip()
+            auth_hit = detect_auth_expired(combined)
+            if auth_hit is not None:
+                raise AuthExpiredError(auth_hit)
+            quota_hit = detect_quota_or_rate_limit(combined)
+            if quota_hit is not None:
+                raise QuotaExceededError(quota_hit)
+            raise RuntimeError(combined or f"exit code {proc.returncode}")
+        result, usage = adapter.parse_output_with_usage(
+            role,
+            proc.stdout,
+            schema_path=host_schema_path,
+        )
+        changed = apply_verified_changes(root, card, staged, holdout_root=effective_holdout)
+        if auto_wt is not None and changed:
+            commit_msg = f"holdout: update acceptance tests via {role}"
+        return result.model_dump(mode="json"), changed, usage
+    finally:
+        if not dry_run:
+            persist_adapter_auth(staged, model_cfg.adapter)
+        shutil.rmtree(staged.root, ignore_errors=True)
+        if auto_wt is not None:
+            cleanup_holdout_worktree(root, auto_wt, commit_message=commit_msg)
+
+
+@app.command()
+def run(
+    role: Annotated[str, typer.Argument(help="Role name from .agents/roles/")],
+    prompt: Annotated[str, typer.Option("--prompt", help="Task prompt text")],
+    skill: Annotated[str | None, typer.Option("--skill", help="Optional active skill name")] = None,
+    issue: Annotated[str | None, typer.Option("--issue")] = None,
+    holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    root = _root(repo_root)
+    try:
+        payload, changed, _usage = _execute_role(
+            root,
+            role,
+            prompt,
+            skill=skill,
+            issue=issue,
+            holdout_root=holdout_root,
+            dry_run=dry_run,
+        )
+    except AuthExpiredError as exc:
+        typer.echo(f"PAUSED (auth expired; re-run factory auth-<adapter>): {exc}", err=True)
+        raise typer.Exit(code=4) from None
+    except QuotaExceededError as exc:
+        typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
+        raise typer.Exit(code=3) from None
+    except (ValueError, RuntimeError, PermissionError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if dry_run:
+        typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
+        return
+    typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
+
+
+@app.command()
+def ticket(
+    issue: Annotated[str, typer.Option("--issue", help="GitHub issue number (e.g. 12)")],
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    no_github: Annotated[
+        bool, typer.Option("--no-github", help="Skip GitHub branch/PR/label updates")
+    ] = False,
+    no_auto_merge: Annotated[
+        bool, typer.Option("--no-auto-merge", help="Leave approved PR open for human inspection")
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run one vertical slice (planner -> implementer -> PR -> reviewer) with 3-strikes HALT."""
+    root = _root(repo_root)
+    gate = run_ticket_gate(root)
+    if not gate.ok and not dry_run:
+        for msg in gate.messages:
+            typer.echo(f"ERROR: {msg}", err=True)
+        raise typer.Exit(code=1)
+
+    roles_cfg = load_roles_config(root)
+    loop_budget = load_budgets_config(root).loop
+    tracker = StrikeTracker(max_strikes=loop_budget.max_strikes_same_finding)
+    journal_steps: list[JournalStep] = []
+    ticket_start = time.monotonic()
+
+    issue_title = f"[SLICE] Issue #{issue}"
+    issue_context = f"GitHub issue #{issue}"
+    branch = f"ticket/gh-{issue}"
+    pr_url = ""
+    changed: list[str] = []
+    all_changed: set[str] = set()
+
+    def record_kpi(outcome: str, attempts_used: int) -> None:
+        if dry_run:
+            return
+        step_metrics = [
+            StepMetric(
+                role=s.role,
+                adapter=s.adapter,
+                model=s.model,
+                status=s.status,
+                elapsed_seconds=s.elapsed_seconds,
+                input_tokens=s.input_tokens,
+                output_tokens=s.output_tokens,
+                cost_usd=s.cost_usd,
+            )
+            for s in journal_steps
+        ]
+        metric = build_ticket_metric(
+            issue_number=issue,
+            issue_title=issue_title,
+            outcome=outcome,
+            attempts=attempts_used,
+            elapsed_seconds=time.monotonic() - ticket_start,
+            pr_url=pr_url,
+            steps=step_metrics,
+        )
+        record_ticket_metric(root, metric)
+        if not no_github:
+            try:
+                snap = collect_project_snapshot(root, include_github=True)
+                sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
+            except RuntimeError as kpi_exc:
+                typer.echo(f"WARNING: failed to sync Mission Control issue: {kpi_exc}", err=True)
+
+    def halt_on_step_error(role: str, started_at: float, attempt_num: int, exc: Exception) -> None:
+        cfg = roles_cfg.roles[role]
+        raw_err = str(exc).strip()
+        err_line = raw_err.splitlines()[0][:160] if raw_err else type(exc).__name__
+        journal_steps.append(
+            JournalStep(
+                role=role,
+                adapter=cfg.adapter,
+                model=cfg.model,
+                status="error",
+                elapsed_seconds=time.monotonic() - started_at,
+                detail=err_line[:240],
+            )
+        )
+        journal_md = format_execution_journal(
+            issue,
+            branch,
+            attempt_num,
+            sorted(all_changed) or changed,
+            journal_steps,
+            reviewer_verdict="changes_requested",
+            auto_merge_status="halted",
+        )
+        if not no_github:
+            mark_issue_halt(root, issue, role, err_line, journal_md=journal_md)
+            if pr_url:
+                update_pr_body(root, pr_url, f"Closes #{issue}\n\n{journal_md}")
+                post_pr_comment(root, pr_url, f"Run halted on `{role}` error: {err_line}")
+        record_kpi("error", attempt_num)
+        typer.echo(f"HALT (error) in {role} for issue #{issue}: {err_line}", err=True)
+        raise typer.Exit(code=2)
+
+    if not dry_run and not no_github:
+        gh_issue = fetch_issue(root, issue)
+        issue_title = gh_issue.title
+        issue_context = f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}"
+        set_issue_status(root, issue, "status:in-progress")
+
+    t0 = time.monotonic()
+    try:
+        plan_payload, _, plan_usage = _execute_role(
+            root,
+            "planner",
+            f"Research codebase and produce a minimal test-first plan for:\n\n{issue_context}",
+            skill="plan-ticket",
+            issue=issue,
+            dry_run=dry_run,
+        )
+    except AuthExpiredError as exc:
+        typer.echo(
+            f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
+            err=True,
+        )
+        raise typer.Exit(code=4) from None
+    except QuotaExceededError as exc:
+        typer.echo(
+            f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
+            err=True,
+        )
+        raise typer.Exit(code=3) from None
+    except (RuntimeError, ValueError, PermissionError) as exc:
+        halt_on_step_error("planner", t0, 0, exc)
+    if dry_run:
+        impl_payload, _, _ = _execute_role(
+            root,
+            "implementer",
+            f"Implement issue #{issue} strictly from the approved plan (ticket-level test-first).",
+            issue=issue,
+            dry_run=True,
+        )
+        rev_payload, _, _ = _execute_role(
+            root,
+            "reviewer",
+            f"Run two-stage review-pr for issue #{issue}.",
+            skill="review-pr",
+            issue=issue,
+            dry_run=True,
+        )
+        typer.echo(f"[1/3 planner]     {plan_payload['dry_run_command']}")
+        typer.echo(f"[2/3 implementer] {impl_payload['dry_run_command']}")
+        typer.echo(f"[3/3 reviewer]    {rev_payload['dry_run_command']}")
+        return
+
+    plan_cfg = roles_cfg.roles["planner"]
+    journal_steps.append(
+        JournalStep(
+            role="planner",
+            adapter=plan_cfg.adapter,
+            model=plan_cfg.model,
+            status=str(plan_payload.get("status", "unknown")),
+            elapsed_seconds=time.monotonic() - t0,
+            detail=str(plan_payload.get("summary", ""))[:400],
+            usage=plan_usage.format_compact(),
+            input_tokens=plan_usage.input_tokens or 0,
+            output_tokens=plan_usage.output_tokens or 0,
+            cost_usd=plan_usage.cost_usd or 0.0,
+        )
+    )
+    if plan_payload.get("status") == "halt":
+        reason = str(plan_payload.get("summary", "planner halted"))
+        if not no_github:
+            journal_md = format_execution_journal(
+                issue,
+                branch,
+                0,
+                changed,
+                journal_steps,
+                auto_merge_status="halted",
+            )
+            mark_issue_halt(root, issue, "planner", reason, journal_md=journal_md)
+        record_kpi("halt", 0)
+        typer.echo(f"HALT in planner: {reason}", err=True)
+        raise typer.Exit(code=2)
+
+    feedback = ""
+    impl_cfg = roles_cfg.roles["implementer"]
+    rev_cfg = roles_cfg.roles["reviewer"]
+
+    for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
+        elapsed_total = time.monotonic() - ticket_start
+        if elapsed_total > loop_budget.max_runtime_seconds_per_run:
+            reason = (
+                f"exceeded max runtime budget "
+                f"({elapsed_total:.0f}s > {loop_budget.max_runtime_seconds_per_run}s)"
+            )
+            if not no_github:
+                journal_md = format_execution_journal(
+                    issue, branch, attempt, changed, journal_steps
+                )
+                mark_issue_halt(root, issue, "coordinator", reason, journal_md=journal_md)
+            typer.echo(f"HALT: issue #{issue} {reason}.", err=True)
+            raise typer.Exit(code=2)
+
+        t_impl = time.monotonic()
+        impl_prompt = (
+            f"Implement {issue_context}\n\nApproved plan:\n{json.dumps(plan_payload)}"
+            + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
+        )
+        try:
+            impl_payload, changed, impl_usage = _execute_role(
+                root, "implementer", impl_prompt, issue=issue
+            )
+        except AuthExpiredError as exc:
+            typer.echo(
+                f"PAUSED (auth expired) in implementer for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=4) from None
+        except QuotaExceededError as exc:
+            typer.echo(
+                f"PAUSED (quota/rate-limit) in implementer for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=3) from None
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            halt_on_step_error("implementer", t_impl, attempt, exc)
+        all_changed.update(changed)
+        tracked_files = sorted(all_changed)
+        journal_steps.append(
+            JournalStep(
+                role="implementer",
+                adapter=impl_cfg.adapter,
+                model=impl_cfg.model,
+                status=str(impl_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t_impl,
+                detail=f"Attempt {attempt}: {str(impl_payload.get('summary', ''))[:360]}",
+                usage=impl_usage.format_compact(),
+                input_tokens=impl_usage.input_tokens or 0,
+                output_tokens=impl_usage.output_tokens or 0,
+                cost_usd=impl_usage.cost_usd or 0.0,
+            )
+        )
+        if impl_payload.get("status") == "halt":
+            reason = str(impl_payload.get("summary", "implementer halted"))
+            if not no_github:
+                journal_md = format_execution_journal(
+                    issue,
+                    branch,
+                    attempt,
+                    tracked_files,
+                    journal_steps,
+                    auto_merge_status="halted",
+                )
+                mark_issue_halt(root, issue, "implementer", reason, journal_md=journal_md)
+            record_kpi("halt", attempt)
+            typer.echo(f"HALT in implementer: {reason}", err=True)
+            raise typer.Exit(code=2)
+
+        if not no_github:
+            set_issue_status(root, issue, "status:in-review")
+            journal_md = format_execution_journal(
+                issue,
+                branch,
+                attempt,
+                tracked_files,
+                journal_steps,
+                reviewer_verdict="pending",
+                auto_merge_status="skipped (--no-auto-merge)" if no_auto_merge else "pending",
+            )
+            pr_url = commit_and_open_ticket_pr(
+                root,
+                issue_number=issue,
+                issue_title=issue_title,
+                changed_files=changed,
+                journal_md=journal_md,
+            )
+
+        t_rev = time.monotonic()
+        files_hint = ", ".join(tracked_files) or "existing product files"
+        rev_prompt = (
+            f"Review changes ({files_hint}) for:\n\n{issue_context}\n\n"
+            "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
+        )
+        try:
+            rev_payload, _, rev_usage = _execute_role(
+                root,
+                "reviewer",
+                rev_prompt,
+                skill="review-pr",
+                issue=issue,
+            )
+        except AuthExpiredError as exc:
+            typer.echo(
+                f"PAUSED (auth expired) in reviewer for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=4) from None
+        except QuotaExceededError as exc:
+            typer.echo(
+                f"PAUSED (quota/rate-limit) in reviewer for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=3) from None
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            halt_on_step_error("reviewer", t_rev, attempt, exc)
+        journal_steps.append(
+            JournalStep(
+                role="reviewer",
+                adapter=rev_cfg.adapter,
+                model=rev_cfg.model,
+                status=str(rev_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t_rev,
+                detail=f"Attempt {attempt}: {str(rev_payload.get('summary', ''))[:360]}",
+                usage=rev_usage.format_compact(),
+                input_tokens=rev_usage.input_tokens or 0,
+                output_tokens=rev_usage.output_tokens or 0,
+                cost_usd=rev_usage.cost_usd or 0.0,
+            )
+        )
+        if rev_payload.get("status") == "ok":
+            if not no_github and pr_url:
+                if no_auto_merge:
+                    final_journal = format_execution_journal(
+                        issue,
+                        branch,
+                        attempt,
+                        tracked_files,
+                        journal_steps,
+                        reviewer_verdict="approved",
+                        auto_merge_status="skipped (--no-auto-merge)",
+                    )
+                    update_pr_body(root, pr_url, f"Closes #{issue}\n\n{final_journal}")
+                else:
+                    auto_ok, auto_detail = enable_pr_auto_merge(root, pr_url)
+                    final_journal = format_execution_journal(
+                        issue,
+                        branch,
+                        attempt,
+                        tracked_files,
+                        journal_steps,
+                        reviewer_verdict="approved",
+                        auto_merge_status="enabled" if auto_ok else f"failed ({auto_detail})",
+                    )
+                    update_pr_body(root, pr_url, f"Closes #{issue}\n\n{final_journal}")
+                    if not auto_ok:
+                        record_kpi("approved", attempt)
+                        typer.echo(
+                            f"ERROR: issue #{issue} approved by reviewer on attempt {attempt}, "
+                            f"but GitHub auto-merge failed: {auto_detail}",
+                            err=True,
+                        )
+                        raise typer.Exit(code=1)
+            record_kpi("approved", attempt)
+            suffix = (
+                " (awaiting human merge)."
+                if no_auto_merge
+                else (" (auto-merge enabled)." if (not no_github and pr_url) else ".")
+            )
+            typer.echo(f"OK: issue #{issue} approved by reviewer on attempt {attempt}{suffix}")
+            return
+
+        summary = str(rev_payload.get("summary", "review failed"))
+        raw_findings = rev_payload.get("findings")
+        findings_list: list[dict[str, object]] = (
+            [item for item in raw_findings if isinstance(item, dict)]
+            if isinstance(raw_findings, list)
+            else []
+        )
+        strikes, should_halt = tracker.record_findings(f"GH-{issue}", findings_list, summary)
+        if should_halt:
+            reason = f"{strikes} identical reviewer findings: {summary}"
+            if not no_github:
+                halt_journal = format_execution_journal(
+                    issue,
+                    branch,
+                    attempt,
+                    sorted(all_changed),
+                    journal_steps,
+                    reviewer_verdict="changes_requested",
+                    auto_merge_status="halted",
+                )
+                mark_issue_halt(root, issue, "reviewer", reason, journal_md=halt_journal)
+                if pr_url:
+                    update_pr_body(root, pr_url, f"Closes #{issue}\n\n{halt_journal}")
+            record_kpi("halt", attempt)
+            typer.echo(f"HALT: issue #{issue} hit {reason}", err=True)
+            raise typer.Exit(code=2)
+        feedback = json.dumps(findings_list)
+
+    reason = f"exceeded max iterations ({loop_budget.max_iterations_per_ticket})"
+    if not no_github:
+        halt_journal = format_execution_journal(
+            issue,
+            branch,
+            loop_budget.max_iterations_per_ticket,
+            sorted(all_changed),
+            journal_steps,
+            reviewer_verdict="changes_requested",
+            auto_merge_status="halted",
+        )
+        mark_issue_halt(root, issue, "coordinator", reason, journal_md=halt_journal)
+        if pr_url:
+            update_pr_body(root, pr_url, f"Closes #{issue}\n\n{halt_journal}")
+    record_kpi("halt", loop_budget.max_iterations_per_ticket)
+    typer.echo(f"HALT: issue #{issue} {reason}.", err=True)
+    raise typer.Exit(code=2)
+
+
+@app.command()
+def status(
+    sync_github: Annotated[
+        bool,
+        typer.Option("--sync-github", help="Update the pinned [DASHBOARD] Factory Mission Control"),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Skip GitHub issue/PR queries and read local repo only"),
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Show current phase, HLR/REQ/slice progress, KPIs, and the single next recommended command."""
+    root = _root(repo_root)
+    snap = collect_project_snapshot(root, include_github=not offline)
+    typer.echo(format_status_text(snap))
+    if sync_github:
+        try:
+            url = sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
+        except RuntimeError as exc:
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command()
+def dashboard(
+    open_browser: Annotated[
+        bool,
+        typer.Option("--open", help="Open the generated HTML Mission Control in your browser"),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Skip GitHub issue/PR queries and read local repo only"),
+    ] = False,
+    out_file: Annotated[Path | None, typer.Option("--out-file")] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Generate a self-contained single-file HTML Mission Control dashboard outside Git."""
+    root = _root(repo_root)
+    snap = collect_project_snapshot(root, include_github=not offline)
+    target = write_dashboard_html(root, snap, out_file=out_file)
+    typer.echo(f"Dashboard written to: {target}")
+    if open_browser:
+        webbrowser.open(target.resolve().as_uri())
+
+
+@app.command()
+def kpi(
+    sync_github: Annotated[
+        bool,
+        typer.Option("--sync-github", help="Update the pinned [DASHBOARD] Factory Mission Control"),
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Display central factory KPIs (first-pass yield, HALT rate, durations, tokens, cost)."""
+    root = _root(repo_root)
+    metrics = load_ticket_metrics(root)
+    typer.echo(format_kpi_dashboard(root.name, metrics))
+    if sync_github:
+        try:
+            snap = collect_project_snapshot(root, include_github=True)
+            url = sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
+        except RuntimeError as exc:
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command()
+def selftest(
+    allow_no_podman: Annotated[bool, typer.Option("--allow-no-podman")] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    checks = run_selftest(_root(repo_root), allow_no_podman=allow_no_podman)
+    failed = False
+    for check in checks:
+        typer.echo(f"[{check.status:<4}] {check.name}: {check.detail}")
+        if check.status == "FAIL":
+            failed = True
+    if failed:
+        raise typer.Exit(code=1)

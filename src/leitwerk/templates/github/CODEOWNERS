@@ -1,0 +1,7 @@
+# Protected contract, test, and factory paths: human approval required.
+/specs/              {{codeowner}}
+/tests/component/    {{codeowner}}
+/.leitwerk/            {{codeowner}}
+/.agents/            {{codeowner}}
+/.github/            {{codeowner}}
+/AGENTS.md           {{codeowner}}

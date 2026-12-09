@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "required": ["role", "status", "verdict", "summary", "next_action"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "defect-analyst" },
+    "status": { "enum": ["ok", "halt"] },
+    "verdict": { "enum": ["duplicate", "user-error", "bugfix", "req-change"] },
+    "req_ids": { "type": "array", "items": { "type": "string" } },
+    "duplicate_of": { "type": ["string", "null"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "next_action": { "type": "string", "minLength": 5 }
+  }
+}

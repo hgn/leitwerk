@@ -1,0 +1,94 @@
+name: Reusable Exit Gate and Human Release
+
+on:
+  workflow_call:
+    inputs:
+      leitwerk_repo:
+        required: true
+        type: string
+      leitwerk_ref:
+        required: true
+        type: string
+      git_hash:
+        required: false
+        type: string
+        default: sha1
+      milestone:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: read
+
+jobs:
+  exit-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+        with:
+          path: main
+
+      - name: Checkout isolated orphan branch holdout/main
+        uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+        with:
+          ref: holdout/main
+          path: holdout
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Run Exit Gate and export evidence
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LEITWERK=(uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" leitwerk)
+          "${LEITWERK[@]}" gate exit \
+            --repo-root "$GITHUB_WORKSPACE/main" \
+            --holdout-root "$GITHUB_WORKSPACE/holdout" \
+            --milestone "${{ inputs.milestone }}" \
+            --out-dir "$GITHUB_WORKSPACE/evidence"
+          "${LEITWERK[@]}" sync-snapshot \
+            --repo-root "$GITHUB_WORKSPACE/main" \
+            --milestone "${{ inputs.milestone }}" \
+            --out-file "$GITHUB_WORKSPACE/evidence/feature-list.json"
+
+      - name: Upload Exit Gate evidence artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exit-gate-evidence-${{ inputs.release_tag }}
+          path: evidence/
+
+  human-release:
+    needs: exit-gate
+    runs-on: ubuntu-latest
+    environment: release-approval
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+
+      - name: Download evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: exit-gate-evidence-${{ inputs.release_tag }}
+          path: evidence/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" \
+            evidence/evidence.json \
+            evidence/feature-list.json \
+            --title "Release ${{ inputs.release_tag }} (${{ inputs.milestone }})" \
+            --notes "Approved after Exit Gate and human sign-off."

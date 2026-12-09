@@ -1,0 +1,14 @@
+# Language-agnostic product build, test, and verification profile.
+# Populate during Baseline 1 once the target language and build system are frozen in an ADR.
+
+[product]
+name = "{{project_name}}"
+language = "unconfigured"
+artifact = ""
+
+[commands]
+build = []
+unit_test = []
+component_test = []
+holdout_test = []
+lint = []

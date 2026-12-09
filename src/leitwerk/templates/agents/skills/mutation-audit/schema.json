@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "required": ["role", "status", "summary", "survivors"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "role-auditor" },
+    "status": { "enum": ["ok", "changes_requested"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "survivors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["mutant_id", "location", "classification", "req_id", "proposed_test"],
+        "additionalProperties": false,
+        "properties": {
+          "mutant_id": { "type": "string" },
+          "location": { "type": "string" },
+          "classification": { "enum": ["real-gap", "missing-boundary", "equivalent"] },
+          "req_id": { "type": "string" },
+          "target_suite": { "enum": ["unit", "component", "none"] },
+          "proposed_test": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+---
+role: reviewer
+trigger: Pull request created or updated
+mount_ro: [specs, product, tests/component]
+mount_rw: []
+hidden: [holdout]
+network: unrestricted
+skills: [review-pr, token-efficiency]
+---
+
+# Role: PR Reviewer (Second Model)
+
+- **Purpose:** Independently review the PR diff against DoD, ADRs, glossary, requirement coverage, and test quality.
+- **Output:** Structured review JSON (`ok` for approval or `changes_requested` with exact findings).
+- **Forbidden:** Review own code; modify files; emit findings without file, line, and rule or req reference.

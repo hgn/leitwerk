@@ -1,0 +1,3 @@
+# High-level requirements (HLR-NNNN), maintained by humans only.
+# Populate only after the factory passes `leitwerk selftest`.
+hlr: []
