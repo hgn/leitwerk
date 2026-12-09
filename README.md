@@ -1,17 +1,17 @@
 # Leitwerk
 
-**Leitwerk** is a reusable, language-agnostic **software factory harness** that turns human-approved specifications into independently verified vertical slices, sequentially (`manual` / `queue`) or in parallel (`fleet`).
+**Leitwerk** turns written requirements into tested, independently reviewed software with AI coding agents, working on one task at a time or several independent tasks in parallel.
 
 ### What Problem Does Leitwerk Solve?
-Autonomous coding agents fail in predictable ways as a codebase grows: they grade their own homework, edit tests or specs to make failing checks pass, accumulate context rot across long chats, and drift away from architectural decisions.
+AI coding agents perform well on small prompts, but break down as a project grows: they grade their own work, edit tests or requirements to make checks pass, lose focus across long chats, and drift away from agreed design decisions.
 
-Leitwerk replaces ad-hoc agent prompting with **deterministic engineering boundaries**:
-- **Contract before code:** Specifications (`specs/`) are frozen with a SHA-256 baseline lock and stay strictly read-only for coding agents.
-- **Author != Verifier != Merger:** One model family plans and implements; a different model family audits specs, writes blind tests, and reviews every PR.
-- **Hidden acceptance tests:** End-to-end holdout tests live on an isolated orphan branch (`holdout/main`) that coding agents never see.
-- **Pluggable isolation and autonomy:** Pick the execution runtime (`podman`, `bwrap`, or `unboxed`) and Flight Level (`manual`, `queue`, or `fleet`) that match your risk tolerance and machine.
-- **Single-command visibility (Mission Control):** Terminal compass, pinned GitHub Mermaid graph, local HTML dashboard, and central KPIs without running any server or committing logs to Git.
-- **Zero engine duplication:** Install `leitwerk` once via `uv`. Product repos hold only their own specs, code, toolchain layer, and thin GitHub Reusable Workflow wrappers, and pull factory updates via `leitwerk upgrade`.
+Leitwerk replaces ad-hoc prompting with clear, automated engineering rules:
+- **Locked requirements:** You approve the specifications; coding agents can read them, never rewrite them.
+- **Independent checks:** One AI model writes the code; a different AI model audits the requirements, writes blind tests, and reviews every pull request.
+- **Hidden acceptance tests:** Final end-to-end tests stay completely hidden from the coding agent until release checks run.
+- **Flexible safety and automation:** Choose how strictly agents are isolated (container, lightweight Linux sandbox, or direct local run) and whether you run one task manually, work through a list automatically, or run independent tasks in parallel.
+- **Instant progress overview:** See what is done, what is blocked, and which single command comes next in your terminal, on GitHub, or in a local HTML report, without running any server.
+- **Install once, reuse across projects:** Install `leitwerk` once via `uv`. Your product repositories keep only their own requirements, code, and build setup, and receive updates via `leitwerk upgrade`.
 
 ## Getting Started: Two Entry Paths
 
