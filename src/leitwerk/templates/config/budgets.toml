@@ -8,7 +8,7 @@ max_tokens_per_ticket = 250000
 
 [container]
 # Execution backend: podman (rootless container), bwrap (Linux kernel sandbox), unboxed (unsafe host).
-runtime = "podman"
+runtime = "{{runtime}}"
 image_agent = "localhost/{{project_slug}}-agent:latest"
 image_verify = "localhost/{{project_slug}}-verify:latest"
 memory_limit = "4g"

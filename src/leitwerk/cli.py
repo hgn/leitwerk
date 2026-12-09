@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import time
 import webbrowser
 from contextlib import AbstractContextManager, nullcontext
@@ -53,7 +54,7 @@ from leitwerk.metrics import (
     load_ticket_metrics,
     record_ticket_metric,
 )
-from leitwerk.models import RuntimeBackend
+from leitwerk.models import PLANNED_FORGES, SUPPORTED_FORGES, ForgeBackend, RuntimeBackend
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
     FACTORY_CLAUDE_HOME,
@@ -108,6 +109,10 @@ def _root(repo_root: Path | None) -> Path:
     return repo_root.resolve() if repo_root is not None else find_repo_root()
 
 
+def _is_interactive() -> bool:
+    return sys.stdin.isatty()
+
+
 @app.command()
 def init(
     target_dir: Annotated[
@@ -118,10 +123,46 @@ def init(
         str | None,
         typer.Option("--project-name", help="Project name (default: directory name)"),
     ] = None,
-    codeowner: Annotated[
-        str,
-        typer.Option("--codeowner", help="GitHub CODEOWNERS handle (e.g. @hgn)"),
-    ] = "@owner",
+    runtime: Annotated[
+        str | None,
+        typer.Option(
+            "--runtime",
+            help="Execution runtime: podman, bwrap, or unboxed (prompted interactively if omitted)",
+        ),
+    ] = None,
+    unsafe: Annotated[
+        bool,
+        typer.Option("--unsafe", help="Confirm unsandboxed execution when --runtime unboxed"),
+    ] = False,
+    forge: Annotated[
+        str | None,
+        typer.Option(
+            "--forge",
+            help="Control plane / forge: github, none (planned: gitlab, gitea, jira)",
+        ),
+    ] = None,
+    owner: Annotated[
+        str | None,
+        typer.Option(
+            "--owner",
+            "--codeowner",
+            help="Project owner / CODEOWNERS handle (e.g. @hgn)",
+        ),
+    ] = None,
+    setup_forge: Annotated[
+        bool | None,
+        typer.Option(
+            "--setup-forge/--no-setup-forge",
+            help="Configure remote forge labels immediately (e.g. 15 GitHub labels)",
+        ),
+    ] = None,
+    build_containers: Annotated[
+        bool | None,
+        typer.Option(
+            "--build-containers/--no-build-containers",
+            help="Build layered containers (default: true for podman, false for bwrap/unboxed)",
+        ),
+    ] = None,
     leitwerk_repo: Annotated[
         str,
         typer.Option("--leitwerk-repo", help="GitHub repo hosting reusable Leitwerk workflows"),
@@ -130,28 +171,110 @@ def init(
         str,
         typer.Option("--leitwerk-ref", help="Pinned Leitwerk tag or branch for CI workflows"),
     ] = DEFAULT_LEITWERK_REF,
-    with_github: Annotated[
-        bool,
-        typer.Option("--with-github", help="Configure all 15 GitHub labels immediately"),
-    ] = False,
-    build_containers: Annotated[
-        bool,
-        typer.Option("--build-containers", help="Build localhost/leitwerk-{agent,verify} images"),
-    ] = False,
 ) -> None:
     """Bootstrap the complete Leitwerk shell inside a project repository (pure Python)."""
+    interactive = _is_interactive()
     target = (target_dir or Path.cwd()).resolve()
+
+    resolved_runtime_raw = runtime
+    if resolved_runtime_raw is None:
+        if not interactive:
+            typer.echo(
+                "ERROR: --runtime is required in non-interactive mode "
+                "(choose: podman, bwrap, or unboxed --unsafe).",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        resolved_runtime_raw = str(
+            typer.prompt("Execution runtime [podman/bwrap/unboxed]", default="podman")
+        )
+    resolved_runtime = resolved_runtime_raw.strip().lower()
+    if resolved_runtime not in {"podman", "bwrap", "unboxed"}:
+        typer.echo("ERROR: --runtime must be one of: podman, bwrap, unboxed.", err=True)
+        raise typer.Exit(code=2)
+
+    if resolved_runtime == "unboxed" and not unsafe:
+        if interactive:
+            confirmed = typer.confirm(
+                "Enable unsandboxed 'unboxed' mode (no container or kernel sandbox)?",
+                default=False,
+            )
+            if not confirmed:
+                typer.echo("Aborted.", err=True)
+                raise typer.Exit(code=2)
+        else:
+            typer.echo(
+                "ERROR: --runtime unboxed disables sandboxing. Pass --unsafe to confirm.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+
+    resolved_forge_raw = forge
+    if resolved_forge_raw is None:
+        if interactive:
+            resolved_forge_raw = str(
+                typer.prompt(
+                    "Control plane / forge [github/none] (planned: gitlab, gitea, jira)",
+                    default="github",
+                )
+            )
+        else:
+            resolved_forge_raw = "github"
+    resolved_forge = resolved_forge_raw.strip().lower()
+    if resolved_forge in PLANNED_FORGES:
+        typer.echo(
+            f"ERROR: forge '{resolved_forge}' is not yet implemented "
+            f"(supported today: {', '.join(SUPPORTED_FORGES)}).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if resolved_forge not in SUPPORTED_FORGES:
+        typer.echo(
+            f"ERROR: unknown --forge '{resolved_forge}'. "
+            f"Supported: {', '.join(SUPPORTED_FORGES)} (planned: {', '.join(PLANNED_FORGES)}).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    resolved_owner = owner
+    if resolved_owner is None:
+        if interactive and resolved_forge != "none":
+            resolved_owner = str(
+                typer.prompt("Project owner / handle (e.g. @hgn)", default="@owner")
+            )
+        else:
+            resolved_owner = "@owner"
+
+    effective_setup_forge = setup_forge
+    if effective_setup_forge is None:
+        if interactive and resolved_forge == "github":
+            effective_setup_forge = typer.confirm(
+                "Configure all 15 Leitwerk GitHub labels on origin now?",
+                default=False,
+            )
+        else:
+            effective_setup_forge = False
+
+    # Podman implicitly builds layered containers unless --no-build-containers is set.
+    effective_build = (
+        (resolved_runtime == "podman") if build_containers is None else build_containers
+    )
+
+    rt_typed: RuntimeBackend = resolved_runtime  # type: ignore[assignment]
+    forge_typed: ForgeBackend = resolved_forge  # type: ignore[assignment]
     try:
         report = init_project(
             target,
             project_name=project_name,
-            codeowner=codeowner,
+            owner=resolved_owner,
+            runtime=rt_typed,
+            forge=forge_typed,
             leitwerk_repo=leitwerk_repo,
             leitwerk_ref=leitwerk_ref,
-            with_github=with_github,
-            build_containers=build_containers,
+            setup_forge=effective_setup_forge,
+            build_containers=effective_build,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
 

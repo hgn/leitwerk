@@ -97,6 +97,9 @@ class LoopBudget(StrictModel):
 
 
 RuntimeBackend = Literal["podman", "bwrap", "unboxed"]
+ForgeBackend = Literal["github", "gitlab", "gitea", "jira", "none"]
+SUPPORTED_FORGES: tuple[str, ...] = ("github", "none")
+PLANNED_FORGES: tuple[str, ...] = ("gitlab", "gitea", "jira")
 
 
 class ContainerBudget(StrictModel):

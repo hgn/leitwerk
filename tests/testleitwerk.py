@@ -199,7 +199,11 @@ def test_cli_init_and_upgrade_commands(tmp_path: Path) -> None:
             str(proj),
             "--project-name",
             "cli-demo",
-            "--codeowner",
+            "--runtime",
+            "bwrap",
+            "--forge",
+            "github",
+            "--owner",
             "@tester",
             "--leitwerk-ref",
             "v0.1.0",
@@ -208,6 +212,7 @@ def test_cli_init_and_upgrade_commands(tmp_path: Path) -> None:
     assert res_init.exit_code == 0, res_init.stdout
     assert "OK: initialized Leitwerk in" in res_init.stdout
     assert (proj / ".leitwerk/version.toml").is_file()
+    assert load_budgets_config(proj).container.runtime == "bwrap"
 
     res_up = runner.invoke(
         cli_app,
@@ -1285,3 +1290,107 @@ def test_unboxed_workspace_soft_guards_and_live_selftest(
     failures = [c for c in checks if c.status == "FAIL"]
     assert not failures, f"unboxed selftest failed: {failures}"
     assert any("unboxed soft-guard probe" in c.name and c.status == "PASS" for c in checks)
+
+
+def test_init_runtime_forge_implicit_podman_and_interactive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setattr("leitwerk.cli._is_interactive", lambda: False)
+
+    # 1. Missing --runtime non-interactively must fail with exit 2
+    proj_missing = tmp_path / "missing-rt"
+    res_missing = runner.invoke(cli_app, ["init", "--target-dir", str(proj_missing)])
+    assert res_missing.exit_code == 2
+
+    # 2. Planned forge (gitlab / jira) must fail clearly
+    proj_gl = tmp_path / "gitlab-demo"
+    res_gl = runner.invoke(
+        cli_app,
+        ["init", "--target-dir", str(proj_gl), "--runtime", "bwrap", "--forge", "gitlab"],
+    )
+    assert res_gl.exit_code == 2
+
+    # 3. --runtime unboxed without --unsafe must fail; with --unsafe succeeds
+    proj_unb = tmp_path / "unboxed-demo"
+    res_unb_fail = runner.invoke(
+        cli_app, ["init", "--target-dir", str(proj_unb), "--runtime", "unboxed"]
+    )
+    assert res_unb_fail.exit_code == 2
+    res_unb_ok = runner.invoke(
+        cli_app,
+        [
+            "init",
+            "--target-dir",
+            str(proj_unb),
+            "--runtime",
+            "unboxed",
+            "--unsafe",
+            "--forge",
+            "none",
+            "--owner",
+            "alice",
+        ],
+    )
+    assert res_unb_ok.exit_code == 0, res_unb_ok.stdout
+    assert load_budgets_config(proj_unb).container.runtime == "unboxed"
+
+    # 4. --runtime podman triggers implicit container build unless --no-build-containers is passed
+    built_targets: list[Path] = []
+
+    def fake_build(target: Path) -> list[str]:
+        built_targets.append(target)
+        return ["Built fake podman images."]
+
+    monkeypatch.setattr("leitwerk.scaffold.build_project_containers", fake_build)
+    proj_pod = tmp_path / "podman-demo"
+    res_pod = runner.invoke(
+        cli_app,
+        [
+            "init",
+            "--target-dir",
+            str(proj_pod),
+            "--runtime",
+            "podman",
+            "--forge",
+            "github",
+            "--owner",
+            "hgn",
+        ],
+    )
+    assert res_pod.exit_code == 0, res_pod.stdout
+    assert len(built_targets) == 1
+    assert "@hgn" in (proj_pod / ".github/CODEOWNERS").read_text(encoding="utf-8")
+
+    # --no-build-containers suppresses implicit podman build
+    proj_pod_skip = tmp_path / "podman-skip"
+    res_pod_skip = runner.invoke(
+        cli_app,
+        [
+            "init",
+            "--target-dir",
+            str(proj_pod_skip),
+            "--runtime",
+            "podman",
+            "--no-build-containers",
+            "--forge",
+            "github",
+            "--owner",
+            "@hgn",
+        ],
+    )
+    assert res_pod_skip.exit_code == 0, res_pod_skip.stdout
+    assert len(built_targets) == 1
+
+    # 5. Interactive TTY wizard prompts for runtime, forge, owner, and forge setup
+    monkeypatch.setattr("leitwerk.cli._is_interactive", lambda: True)
+    proj_tty = tmp_path / "tty-demo"
+    res_tty = runner.invoke(
+        cli_app,
+        ["init", "--target-dir", str(proj_tty)],
+        input="bwrap\ngithub\nhgn\nn\n",
+    )
+    assert res_tty.exit_code == 0, res_tty.stdout
+    assert load_budgets_config(proj_tty).container.runtime == "bwrap"
+    assert "@hgn" in (proj_tty / ".github/CODEOWNERS").read_text(encoding="utf-8")
+    assert 'forge = "github"' in (proj_tty / ".leitwerk/version.toml").read_text(encoding="utf-8")

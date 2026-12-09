@@ -1,6 +1,6 @@
 # Leitwerk
 
-**Leitwerk** is a reusable, language-agnostic **software factory harness** that turns human-approved specifications into independently verified software, one small vertical slice at a time.
+**Leitwerk** is a reusable, language-agnostic **software factory harness** that turns human-approved specifications into independently verified vertical slices, sequentially (`manual` / `queue`) or in parallel (`fleet`).
 
 ### What Problem Does Leitwerk Solve?
 Autonomous coding agents fail in predictable ways as a codebase grows: they grade their own homework, edit tests or specs to make failing checks pass, accumulate context rot across long chats, and drift away from architectural decisions.
@@ -21,18 +21,28 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.4.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.5.0
 
 # 2. Initialize a new repository and bootstrap the factory shell (pure Python, no shell scripts)
 mkdir my-project && cd my-project
 git init -b main
-leitwerk init --codeowner @your-github-handle --with-github --build-containers
 
-# 3. Choose your runtime (default is 'podman'; alternatives: 'bwrap' or 'unboxed --unsafe')
+# Interactive wizard (asks for runtime, forge, owner, and forge label setup):
+leitwerk init
+
+# Or explicit non-interactive setup (choose your isolation level upfront):
+#   Podman (full container isolation; builds layered containers automatically):
+leitwerk init --runtime podman --forge github --owner @your-handle --setup-forge
+#   Bubblewrap (fast Linux kernel sandbox, no container image build):
+leitwerk init --runtime bwrap --forge github --owner @your-handle --setup-forge
+#   Unboxed (zero-setup host execution, uses existing CLI logins directly, no sandbox):
+leitwerk init --runtime unboxed --unsafe --forge github --owner @your-handle --setup-forge
+
+# 3. Verify your selected runtime and isolation locks
 leitwerk doctor
 leitwerk selftest
 
-# 4. Complete one-time isolated OAuth logins (skip if using 'leitwerk runtime unboxed --unsafe')
+# 4. Complete one-time isolated OAuth logins (skip if using '--runtime unboxed --unsafe')
 leitwerk auth-agy
 leitwerk auth-claude
 
@@ -40,6 +50,9 @@ leitwerk auth-claude
 leitwerk status
 leitwerk dashboard --open
 ```
+
+> [!TIP]
+> `--runtime podman` automatically builds the layered project containers (`--no-build-containers` skips the build). `--forge` accepts `github` or `none` today and reserves `gitlab`, `gitea`, and `jira` for future forge adapters. You can change the isolation backend later at any time with `leitwerk runtime`.
 
 ### Path B (Secondary): Onboarding an Existing Repository (Brownfield)
 

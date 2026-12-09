@@ -12,7 +12,14 @@ from pathlib import Path
 
 from leitwerk import __version__
 from leitwerk.github import init_github_labels
+from leitwerk.models import (
+    PLANNED_FORGES,
+    SUPPORTED_FORGES,
+    ForgeBackend,
+    RuntimeBackend,
+)
 from leitwerk.product import build_layered_images
+from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_LEITWERK_REPO = "hgn/leitwerk"
@@ -126,6 +133,8 @@ def _write_version_toml(
     leitwerk_repo: str,
     leitwerk_ref: str,
     git_hash: str,
+    runtime: str = "podman",
+    forge: str = "github",
 ) -> None:
     content = (
         "# Managed by leitwerk init / upgrade.\n"
@@ -135,6 +144,8 @@ def _write_version_toml(
         f'git_hash = "{git_hash}"\n'
         f'project_name = "{project_name}"\n'
         f'codeowner = "{codeowner}"\n'
+        f'runtime = "{runtime}"\n'
+        f'forge = "{forge}"\n'
     )
     path = target_dir / ".leitwerk/version.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,26 +222,52 @@ def build_project_containers(target_dir: Path) -> list[str]:
     return build_layered_images(target_dir, runtime="podman", target="all")
 
 
+def _normalize_owner(owner: str, forge: str) -> str:
+    cleaned = owner.strip()
+    if not cleaned:
+        return "@owner"
+    if forge == "github" and not cleaned.startswith("@"):
+        return f"@{cleaned}"
+    return cleaned
+
+
 def init_project(
     target_dir: Path,
     *,
     project_name: str | None = None,
+    owner: str | None = None,
     codeowner: str = "@owner",
+    runtime: RuntimeBackend = "podman",
+    forge: ForgeBackend = "github",
     leitwerk_repo: str = DEFAULT_LEITWERK_REPO,
     leitwerk_ref: str = DEFAULT_LEITWERK_REF,
     git_hash: str | None = None,
+    setup_forge: bool = False,
     with_github: bool = False,
     build_containers: bool = False,
 ) -> ScaffoldReport:
     """Bootstrap a complete Leitwerk factory shell inside target_dir (pure Python)."""
+    if forge in PLANNED_FORGES:
+        msg = (
+            f"Forge '{forge}' is not yet implemented "
+            f"(supported today: {', '.join(SUPPORTED_FORGES)})."
+        )
+        raise ValueError(msg)
+    if forge not in SUPPORTED_FORGES:
+        msg = f"Unknown forge '{forge}'. Supported: {', '.join(SUPPORTED_FORGES)}."
+        raise ValueError(msg)
+
     root = target_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     resolved_name = project_name or root.name
+    resolved_owner = _normalize_owner(owner if owner is not None else codeowner, forge)
     resolved_hash = git_hash or _detect_git_hash(root)
     tokens = {
         "project_name": resolved_name,
         "project_slug": _slugify_image_name(resolved_name),
-        "codeowner": codeowner,
+        "codeowner": resolved_owner,
+        "runtime": runtime,
+        "forge": forge,
         "leitwerk_repo": leitwerk_repo,
         "leitwerk_ref": leitwerk_ref,
         "leitwerk_version": __version__,
@@ -263,6 +300,10 @@ def init_project(
         dst.write_bytes(_render_template(src, tokens))
         report.created.append(rel_dst)
 
+    # Ensure budgets.toml reflects the requested runtime even when re-running init.
+    if ".leitwerk/config/budgets.toml" in report.skipped_existing:
+        update_runtime_config(root, runtime=runtime)
+
     # Seed project-owned Containerfile.toolchain for repos upgraded from v0.1.0.
     toolchain_dst = root / ".leitwerk/containers/Containerfile.toolchain"
     toolchain_src = TEMPLATES_DIR / "containers/Containerfile.toolchain"
@@ -274,15 +315,18 @@ def init_project(
     _write_version_toml(
         root,
         project_name=resolved_name,
-        codeowner=codeowner,
+        codeowner=resolved_owner,
         leitwerk_repo=leitwerk_repo,
         leitwerk_ref=leitwerk_ref,
         git_hash=resolved_hash,
+        runtime=runtime,
+        forge=forge,
     )
     _write_managed_manifest(root, managed_hashes)
+    report.notes.append(f"Execution runtime: {runtime} | Control plane forge: {forge}.")
     report.notes.append(ensure_holdout_branch(root))
 
-    if with_github:
+    if (setup_forge or with_github) and forge == "github":
         gh_errors = init_github_labels(root)
         if gh_errors:
             report.notes.append("GitHub labels had errors: " + "; ".join(gh_errors))
@@ -315,6 +359,8 @@ def upgrade_project(
     leitwerk_repo = str(meta.get("leitwerk_repo", DEFAULT_LEITWERK_REPO))
     resolved_ref = leitwerk_ref or DEFAULT_LEITWERK_REF
     git_hash = str(meta.get("git_hash", _detect_git_hash(root)))
+    saved_runtime = str(meta.get("runtime", "podman"))
+    saved_forge = str(meta.get("forge", "github"))
 
     prev_hashes: dict[str, str] = {}
     if manifest_path.is_file():
@@ -326,6 +372,8 @@ def upgrade_project(
         "project_name": project_name,
         "project_slug": _slugify_image_name(project_name),
         "codeowner": codeowner,
+        "runtime": saved_runtime,
+        "forge": saved_forge,
         "leitwerk_repo": leitwerk_repo,
         "leitwerk_ref": resolved_ref,
         "leitwerk_version": __version__,
@@ -380,6 +428,8 @@ def upgrade_project(
         leitwerk_repo=leitwerk_repo,
         leitwerk_ref=resolved_ref,
         git_hash=git_hash,
+        runtime=saved_runtime,
+        forge=saved_forge,
     )
     _write_managed_manifest(root, new_hashes)
     return report
