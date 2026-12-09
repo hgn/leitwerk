@@ -203,8 +203,10 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     readme = (LEITWERK_ROOT / "README.md").read_text(encoding="utf-8")
     assert "\u2014" not in readme
     assert "\u2013" not in readme
-    assert "- [x] **GitHub**" in readme
-    assert "- [ ] \u274c **GitLab" in readme
+    assert "| \u2705 | **GitHub** |" in readme
+    assert "| \u274c | **GitLab** |" in readme
+    assert "| \u274c | **Gitea / Forgejo** |" in readme
+    assert "| \u274c | **Jira** |" in readme
     assert "Containerfile.toolchain" in readme
     for img in (
         "assets/repo-and-isolation.png",

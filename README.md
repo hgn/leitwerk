@@ -195,29 +195,46 @@ Updated core skills, rules, base containerfiles, and reusable workflow version p
 
 ## 7. Current Platform Support and Limitations
 
-Legend: `[x]` implemented today, `[ ] ❌` not yet implemented (planned roadmap).
+Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 
 ### Control Plane and Git Forge
-- [x] **GitHub** (`gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned Mission Control issue)
-- [ ] ❌ **GitLab / Gitea / Forgejo / Jira** (not yet implemented; currently bound to GitHub and `gh` CLI)
+| Status | Target | Details |
+| :---: | --- | --- |
+| ✅ | **GitHub** | `gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned Mission Control issue |
+| ❌ | **GitLab** | Not yet implemented |
+| ❌ | **Gitea / Forgejo** | Not yet implemented |
+| ❌ | **Jira** | Not yet implemented |
 
 ### Container Runtime
-- [x] **Rootless Podman** (`podman run --userns=keep-id`) for isolated agent loops and `leitwerk selftest`
-- [x] **Docker** for `leitwerk build-containers` and `leitwerk product-check --in-container` (including GitHub Actions CI)
-- [ ] ❌ **Docker / Lima / Colima / host-only mode** for the local agent loop (`planner` / `implementer` / `reviewer`)
+| Status | Target | Details |
+| :---: | --- | --- |
+| ✅ | **Rootless Podman** | Isolated agent loops (`--userns=keep-id`), `leitwerk selftest`, `build-containers`, `product-check` |
+| ✅ | **Docker (Build and CI)** | `leitwerk build-containers` and `leitwerk product-check --in-container` (including GitHub Actions CI) |
+| ❌ | **Docker (Agent Loop)** | Local `planner`, `implementer`, and `reviewer` loop currently requires Rootless Podman |
+| ❌ | **Lima / Colima** | Not yet implemented |
+| ❌ | **Host-only Mode (No Container)** | Not yet implemented for agent loops |
 
 ### Host Operating System
-- [x] **Linux host** (host CLI binaries `agy` and `claude` are bind-mounted `:ro` into Debian containers)
-- [ ] ❌ **macOS / Windows host** (Linux ELF bind-mounts into Debian containers are Linux-only today)
+| Status | Target | Details |
+| :---: | --- | --- |
+| ✅ | **Linux** | Host CLI binaries (`agy`, `claude`) bind-mounted `:ro` into Debian containers |
+| ❌ | **macOS** | Not yet implemented (Linux ELF bind-mounts into Debian containers are Linux-only today) |
+| ❌ | **Windows** | Not yet implemented |
 
 ### LLM Providers and Agent CLIs
-- [x] **Google Gemini 4 (`agy` CLI)** with isolated persistent OAuth keyring
-- [x] **Anthropic Claude Code (`claude` CLI)** with isolated persistent OAuth credentials and strict JSON schema enforcement
-- [ ] ❌ **Generic OpenAI-compatible HTTP / Ollama / OpenRouter / local model adapters** (only a legacy `codex` stub exists; no provider-agnostic HTTP/local adapter yet)
+| Status | Target | Details |
+| :---: | --- | --- |
+| ✅ | **Google Gemini 4 (`agy` CLI)** | Isolated persistent OAuth keyring |
+| ✅ | **Anthropic Claude Code (`claude` CLI)** | Isolated persistent OAuth credentials and strict JSON schema enforcement |
+| ❌ | **OpenAI / OpenAI-compatible HTTP API** | Not yet implemented (only a legacy `codex` CLI stub exists) |
+| ❌ | **Ollama / Local Models** | Not yet implemented |
+| ❌ | **OpenRouter** | Not yet implemented |
 
 ### Polyglot Toolchains, Security, and Scaling
-- [x] **Polyglot project toolchains** via layered `Containerfile.toolchain`, multi-command `product.toml`, automatic CI `product-check`, and build/cache staging exclusions
-- [ ] ❌ **Strict network egress allowlist (`network: llm-only` proxy)** (only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network)
-- [ ] ❌ **Built-in secret scanner on agent diffs** (`gitleaks` / `trufflehog` gate before push)
-- [ ] ❌ **Parallel DAG slice execution** across multiple `git worktrees`
-- [ ] ❌ **Fine-grained per-REQ baseline lock** (currently one global SHA-256 lock across `specs/`)
+| Status | Capability | Details |
+| :---: | --- | --- |
+| ✅ | **Polyglot project toolchains** | Layered `Containerfile.toolchain`, multi-command `product.toml`, CI `product-check`, build-cache staging excludes |
+| ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
+| ❌ | **Built-in secret scanner on agent diffs** | `gitleaks` / `trufflehog` gate before push |
+| ❌ | **Parallel DAG slice execution** | Running independent slices simultaneously via `git worktrees` |
+| ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |
