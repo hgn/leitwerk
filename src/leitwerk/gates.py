@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 
+from leitwerk.config import factory_state_dir, load_product_profile
+from leitwerk.fitness import run_fitness_checks
 from leitwerk.models import BaselineLock, HoldoutFeedback, HoldoutManifest
+from leitwerk.podman import FORBIDDEN_ENV_KEYS
+from leitwerk.product import run_product_checks
 from leitwerk.ratchet import evaluate_ratchet
 from leitwerk.validate import sha256_file, validate_repo
 
@@ -102,25 +108,115 @@ def run_ticket_gate(repo_root: Path) -> GateResult:
 
 def filter_holdout_results(
     manifest: HoldoutManifest,
-    raw_outcomes: dict[str, tuple[bool, str]],
+    raw_outcomes: dict[str, tuple[bool, str]] | dict[str, tuple[str, str]],
 ) -> list[HoldoutFeedback]:
     feedback: list[HoldoutFeedback] = []
     for entry in manifest.tests:
-        passed, observed = raw_outcomes.get(
-            entry.test_id,
-            (False, "Test did not run at Exit Gate."),
-        )
+        raw = raw_outcomes.get(entry.test_id)
+        if raw is None:
+            status_str: str = "failed"
+            observed = "Test did not run at Exit Gate."
+        else:
+            flag, observed = raw
+            if isinstance(flag, bool):
+                status_str = "passed" if flag else "failed"
+            elif flag in {"passed", "failed", "skipped"}:
+                status_str = flag
+            else:
+                status_str = "failed"
+
         # Emit only the first sanitized behavior line so holdout source never leaks.
         sanitized = observed.splitlines()[0][:240] if observed else ""
         feedback.append(
             HoldoutFeedback(
                 test_id=entry.test_id,
                 req_ids=entry.req_ids,
-                status="passed" if passed else "failed",
-                observed_behavior="Passed." if passed else sanitized,
+                status=status_str,  # type: ignore[arg-type]
+                observed_behavior="Passed." if status_str == "passed" else sanitized,
             )
         )
     return feedback
+
+
+def _resolve_commit_sha(repo_root: Path) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return "uncommitted"
+
+
+def _looks_skipped(returncode: int, output: str) -> bool:
+    if returncode == 5:
+        return True
+    low = output.lower()
+    if re.search(r"\bskipped\b", low) and not re.search(r"\b[1-9]\d*\s+passed\b", low):
+        return True
+    return "skipped:" in low
+
+
+def execute_holdout_manifest(
+    repo_root: Path,
+    holdout_root: Path,
+    manifest: HoldoutManifest,
+    *,
+    artifact_path: Path | None = None,
+) -> dict[str, tuple[str, str]]:
+    """Execute every declared holdout acceptance test against the concrete release candidate."""
+    fallback_cmds: list[list[str]] = []
+    if (factory_state_dir(repo_root) / "config/product.toml").is_file():
+        fallback_cmds = load_product_profile(repo_root).commands.steps("holdout_test")
+
+    env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV_KEYS}
+    env["LEITWERK_PRODUCT_ROOT"] = str(repo_root.resolve())
+    env["LEITWERK_HOLDOUT_ROOT"] = str(holdout_root.resolve())
+    env["LC_ALL"] = "C"
+    if artifact_path is not None and artifact_path.exists():
+        env["LEITWERK_ARTIFACT"] = str(artifact_path.resolve())
+
+    outcomes: dict[str, tuple[str, str]] = {}
+    for entry in manifest.tests:
+        argv = (
+            list(entry.command)
+            if entry.command
+            else (list(fallback_cmds[0]) if fallback_cmds else [])
+        )
+        if not argv:
+            outcomes[entry.test_id] = (
+                "failed",
+                f"No execution command configured for holdout test '{entry.test_id}'.",
+            )
+            continue
+        env_with_id = dict(env)
+        env_with_id["LEITWERK_TEST_ID"] = entry.test_id
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(holdout_root),
+                env=env_with_id,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as exc:
+            outcomes[entry.test_id] = ("failed", f"Failed to execute holdout command: {exc}")
+            continue
+
+        combined = "\n".join(part for part in (proc.stderr, proc.stdout) if part).strip()
+        if _looks_skipped(proc.returncode, combined):
+            outcomes[entry.test_id] = ("skipped", combined or "Holdout test was skipped.")
+        elif proc.returncode == 0:
+            outcomes[entry.test_id] = ("passed", "Passed.")
+        else:
+            outcomes[entry.test_id] = (
+                "failed",
+                combined or f"Holdout test failed with exit code {proc.returncode}.",
+            )
+    return outcomes
 
 
 def run_exit_gate(
@@ -130,54 +226,135 @@ def run_exit_gate(
     milestone: str,
     out_dir: Path,
     raw_holdout_outcomes: dict[str, tuple[bool, str]] | None = None,
+    allow_empty_manifest: bool = False,
+    in_container_build: bool = False,
 ) -> GateResult:
     messages: list[str] = []
     report = validate_repo(repo_root)
     if not report.ok:
         return GateResult(gate="exit", ok=False, messages=report.errors)
 
+    fit_report = run_fitness_checks(repo_root, run_commands=False)
+    if not fit_report.ok:
+        return GateResult(
+            gate="exit",
+            ok=False,
+            messages=[v.format_line() for v in fit_report.violations],
+        )
+
     ratchet_res = evaluate_ratchet(repo_root, {"factory_validate_errors": 0.0})
     if not ratchet_res.ok:
         return GateResult(gate="exit", ok=False, messages=ratchet_res.regressions)
 
-    feedback: list[HoldoutFeedback] = []
-    if holdout_root is not None:
-        manifest_path = holdout_root / "manifest.yaml"
-        if not manifest_path.is_file():
-            return GateResult(
-                gate="exit",
-                ok=False,
-                messages=[f"Holdout manifest missing: {manifest_path}"],
-            )
-        manifest = HoldoutManifest.model_validate(
-            yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    if holdout_root is None:
+        return GateResult(
+            gate="exit",
+            ok=False,
+            messages=["holdout_root is required for Exit Gate release approval."],
         )
-        if manifest.tests:
-            feedback = filter_holdout_results(manifest, raw_holdout_outcomes or {})
-            failed = [item for item in feedback if item.status == "failed"]
-            if failed:
-                messages.extend(
-                    f"Holdout {item.test_id} ({','.join(item.req_ids)}): {item.observed_behavior}"
-                    for item in failed
-                )
+
+    manifest_path = holdout_root / "manifest.yaml"
+    if not manifest_path.is_file():
+        return GateResult(
+            gate="exit",
+            ok=False,
+            messages=[f"Holdout manifest missing: {manifest_path}"],
+        )
+    manifest = HoldoutManifest.model_validate(
+        yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+    )
+    if not manifest.tests and not allow_empty_manifest:
+        return GateResult(
+            gate="exit",
+            ok=False,
+            messages=[
+                "Holdout manifest has no acceptance tests; product release is blocked. "
+                "Add executed acceptance tests to holdout/main:manifest.yaml first."
+            ],
+        )
+
+    commit_sha = _resolve_commit_sha(repo_root)
+    artifact_rel = ""
+    artifact_sha: str | None = None
+    artifact_path: Path | None = None
+
+    if (factory_state_dir(repo_root) / "config/product.toml").is_file():
+        profile = load_product_profile(repo_root)
+        if raw_holdout_outcomes is None and profile.commands.steps("build"):
+            build_rep = run_product_checks(
+                repo_root,
+                stages=("build",),
+                in_container=in_container_build,
+            )
+            if not build_rep.ok:
                 return GateResult(
                     gate="exit",
                     ok=False,
-                    messages=messages,
-                    holdout_feedback=feedback,
+                    messages=["Release candidate build failed before holdout execution."],
                 )
+        artifact_rel = profile.product.artifact.strip()
+        if artifact_rel:
+            artifact_path = repo_root / artifact_rel
+            if raw_holdout_outcomes is None and not artifact_path.exists():
+                return GateResult(
+                    gate="exit",
+                    ok=False,
+                    messages=[f"Configured release artifact missing: {artifact_rel}"],
+                )
+            if artifact_path.is_file():
+                artifact_sha = sha256_file(artifact_path)
+
+    outcomes: dict[str, tuple[bool, str]] | dict[str, tuple[str, str]]
+    if raw_holdout_outcomes is not None:
+        outcomes = raw_holdout_outcomes
+    elif manifest.tests:
+        outcomes = execute_holdout_manifest(
+            repo_root,
+            holdout_root,
+            manifest,
+            artifact_path=artifact_path,
+        )
+    else:
+        outcomes = {}
+
+    feedback = filter_holdout_results(manifest, outcomes) if manifest.tests else []
+    non_passing = [item for item in feedback if item.status != "passed"]
+    if non_passing:
+        messages.extend(
+            f"Holdout {item.test_id} [{item.status}] ({','.join(item.req_ids)}): "
+            f"{item.observed_behavior}"
+            for item in non_passing
+        )
+        return GateResult(
+            gate="exit",
+            ok=False,
+            messages=messages,
+            holdout_feedback=feedback,
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     evidence = {
         "milestone": milestone,
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "candidate": {
+            "commit_sha": commit_sha,
+            "artifact": artifact_rel,
+            "artifact_sha256": artifact_sha,
+        },
         "validation_ok": True,
+        "fitness_ok": True,
         "ratchet_ok": True,
+        "expected_test_ids": [entry.test_id for entry in manifest.tests],
+        "executed_count": len(feedback),
         "holdout_feedback": [item.model_dump(mode="json") for item in feedback],
     }
     (out_dir / "evidence.json").write_text(
         json.dumps(evidence, indent=2) + "\n",
         encoding="utf-8",
     )
-    messages.append(f"Exit gate passed; evidence written to {out_dir / 'evidence.json'}.")
+    messages.append(
+        f"Exit gate passed for candidate {commit_sha[:12]} "
+        f"({len(feedback)}/{len(manifest.tests)} holdout tests passed); "
+        f"evidence written to {out_dir / 'evidence.json'}."
+    )
     return GateResult(gate="exit", ok=True, messages=messages, holdout_feedback=feedback)

@@ -328,6 +328,7 @@ class HoldoutTestEntry(StrictModel):
     req_ids: list[str] = Field(min_length=1)
     hlr_only: bool = False
     description: str = Field(min_length=3)
+    command: list[str] = Field(default_factory=list)
 
 
 class HoldoutManifest(StrictModel):
@@ -337,7 +338,7 @@ class HoldoutManifest(StrictModel):
 class HoldoutFeedback(StrictModel):
     test_id: str
     req_ids: list[str]
-    status: Literal["passed", "failed"]
+    status: Literal["passed", "failed", "skipped"]
     observed_behavior: str
 
 

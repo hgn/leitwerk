@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from leitwerk.config import factory_state_dir
 from leitwerk.metrics import format_cost, format_duration, format_tokens
 
 KPI_DASHBOARD_TITLE = "[DASHBOARD] Factory Mission Control"
@@ -256,6 +258,66 @@ def set_issue_status(repo_root: Path, issue_number: str, target_status: str) -> 
     _run_gh(args, cwd=repo_root)
 
 
+def resolve_decision_assignee(repo_root: Path, decision_type: str = "product") -> str:
+    """Resolve the GitHub login responsible for product or architecture clarifications."""
+    version_path = factory_state_dir(repo_root) / "version.toml"
+    if not version_path.is_file():
+        return ""
+    meta = tomllib.loads(version_path.read_text(encoding="utf-8"))
+    key = "architect" if decision_type == "architecture" else "product_owner"
+    raw = str(meta.get(key) or meta.get("codeowner") or "").strip().lstrip("@")
+    return "" if raw in {"", "owner"} else raw
+
+
+def open_clarification_issue(
+    repo_root: Path,
+    *,
+    title: str,
+    question: str,
+    affected_refs: list[str],
+    recommendation: str,
+    decision_type: str = "product",
+    assignee: str | None = None,
+) -> str:
+    """Create a structured clarification issue assigned to the responsible decision owner."""
+    resolved_assignee = (assignee or resolve_decision_assignee(repo_root, decision_type)).lstrip(
+        "@"
+    )
+    category_label = (
+        "Software architecture / design (write or supersede ADR in specs/adr/)"
+        if decision_type == "architecture"
+        else "Product commitment (update specs/hlr.yaml or specs/requirements.yaml)"
+    )
+    refs_str = ", ".join(affected_refs) if affected_refs else "unspecified"
+    body = (
+        f"### Decision Category\n{category_label}\n\n"
+        f"### Affected Requirements and Files\n{refs_str}\n\n"
+        f"### Concrete Question\n{question}\n\n"
+        f"### Agent Recommendation\n{recommendation}\n\n"
+        "### Decision Protocol\n"
+        "- Document the binding decision in a comment below.\n"
+        "- If this decision changes the product contract or architecture, commit the update in "
+        "`specs/` or `specs/adr/` before resuming the blocked ticket.\n"
+    )
+    args = [
+        "issue",
+        "create",
+        "--title",
+        f"[CLARIFY] {title}",
+        "--label",
+        "type:clarification,gate:human-decision,status:blocked",
+        "--body",
+        body,
+    ]
+    if resolved_assignee:
+        args.extend(["--assignee", resolved_assignee])
+    res = _run_gh(args, cwd=repo_root)
+    if not res.ok:
+        msg = f"Failed to open clarification issue: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    return res.stdout.strip()
+
+
 def mark_issue_halt(
     repo_root: Path,
     issue_number: str,
@@ -263,24 +325,33 @@ def mark_issue_halt(
     reason: str,
     *,
     journal_md: str | None = None,
+    decision_type: str = "product",
+    assignee: str | None = None,
 ) -> None:
-    _run_gh(
-        [
-            "issue",
-            "edit",
-            str(issue_number),
-            "--add-label",
-            "gate:halt,status:blocked",
-            "--remove-label",
-            "status:in-progress,status:in-review",
-        ],
-        cwd=repo_root,
+    resolved_assignee = (assignee or resolve_decision_assignee(repo_root, decision_type)).lstrip(
+        "@"
     )
+    edit_args = [
+        "issue",
+        "edit",
+        str(issue_number),
+        "--add-label",
+        "gate:halt,status:blocked",
+        "--remove-label",
+        "status:in-progress,status:in-review",
+    ]
+    if resolved_assignee:
+        edit_args.extend(["--add-assignee", resolved_assignee])
+    _run_gh(edit_args, cwd=repo_root)
+    owner_line = f"- **Decision owner:** @{resolved_assignee}\n" if resolved_assignee else ""
     comment = (
         f"{sender} to Human Operator: Halt #{issue_number}\n\n"
         f"- **Status:** `halt`\n"
+        f"{owner_line}"
         f"- **Reason:** {reason}\n"
-        f"- **Action:** Resolve in issue, remove `gate:halt`, restore `status:open`, and re-run.\n"
+        "- **Action:** Record the decision in this issue (and update `specs/` or `specs/adr/` "
+        "first if the decision changes the product contract or architecture), then remove "
+        "`gate:halt`, restore `status:open`, and re-run.\n"
     )
     if journal_md:
         comment += f"\n{journal_md}"

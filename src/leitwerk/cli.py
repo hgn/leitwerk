@@ -1410,6 +1410,13 @@ def task(
         str | None,
         typer.Option("--issue", help="Optional existing GitHub issue number (e.g. bug report)"),
     ] = None,
+    bugfix: Annotated[
+        bool,
+        typer.Option(
+            "--bugfix",
+            help="Run independent fail-to-pass regression probe (base vs. fix) for bugfixes",
+        ),
+    ] = False,
     local_only: Annotated[
         bool,
         typer.Option("--local", help="Keep changes on a local task/* branch without pushing a PR"),
@@ -1442,6 +1449,7 @@ def task(
             prompt=prompt,
             issue_number=issue,
             execute_role_fn=_exec,
+            bugfix=bugfix,
             local_only=local_only,
             dry_run=dry_run,
             max_files_override=max_files,

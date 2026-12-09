@@ -35,7 +35,7 @@ from leitwerk.config import (
 )
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
-from leitwerk.gates import GateResult, has_open_questions, run_entry_gate
+from leitwerk.gates import GateResult, has_open_questions, run_entry_gate, run_exit_gate
 from leitwerk.github import (
     GhResult,
     JournalStep,
@@ -44,6 +44,8 @@ from leitwerk.github import (
     enable_pr_auto_merge,
     format_execution_journal,
     format_slice_issue_body,
+    open_clarification_issue,
+    resolve_decision_assignee,
     validate_slices_dag,
 )
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
@@ -68,6 +70,7 @@ from leitwerk.product import (
     build_product_check_container_cmd,
     run_product_checks,
 )
+from leitwerk.regression import run_fail_to_pass_probe
 from leitwerk.runtime import (
     UNBOXED_WARNING,
     build_bwrap_command,
@@ -1566,3 +1569,235 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
         ],
     )
     assert r_chk.exit_code == 0, r_chk.stdout
+
+
+def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_fixed(
+    demo_project: Path, tmp_path: Path
+) -> None:
+    holdout_dir = tmp_path / "holdout-rc"
+    (holdout_dir / "tests").mkdir(parents=True)
+    out_dir = tmp_path / "evidence"
+
+    # 1. Empty manifest is allowed on init, but BLOCKS product release at Exit Gate
+    (holdout_dir / "manifest.yaml").write_text("tests: []\n", encoding="utf-8")
+    empty_res = run_exit_gate(
+        demo_project, holdout_root=holdout_dir, milestone="v1.0", out_dir=out_dir
+    )
+    assert not empty_res.ok
+    assert any("no acceptance tests" in m for m in empty_res.messages)
+
+    # Create a real executable holdout acceptance test checking product/app.py output
+    (holdout_dir / "tests/test_release.py").write_text(
+        "import os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "app = Path(os.environ['LEITWERK_PRODUCT_ROOT']) / 'product/app.py'\n"
+        "out = subprocess.check_output([sys.executable, str(app)], text=True).strip()\n"
+        "assert out == 'expected-ok', f'got {out!r}'\n",
+        encoding="utf-8",
+    )
+    (holdout_dir / "manifest.yaml").write_text(
+        "tests:\n"
+        "  - test_id: E2E-001\n"
+        "    req_ids: [HLR-0001]\n"
+        "    hlr_only: true\n"
+        "    description: Verify CLI prints expected-ok\n"
+        "    command: [python3, tests/test_release.py]\n",
+        encoding="utf-8",
+    )
+
+    # 2. Defective candidate fails holdout test and blocks release
+    (demo_project / "product/app.py").write_text("print('broken-defect')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: defective rc"],
+        check=True,
+        capture_output=True,
+    )
+    bad_res = run_exit_gate(
+        demo_project, holdout_root=holdout_dir, milestone="v1.0", out_dir=out_dir
+    )
+    assert not bad_res.ok
+    assert bad_res.holdout_feedback[0].status == "failed"
+    assert not (out_dir / "evidence.json").exists()
+
+    # 3. Skipped holdout test blocks release
+    (holdout_dir / "tests/test_skip.py").write_text(
+        "print('SKIPPED: intentionally skipped')\n", encoding="utf-8"
+    )
+    (holdout_dir / "manifest.yaml").write_text(
+        "tests:\n"
+        "  - test_id: E2E-001\n"
+        "    req_ids: [HLR-0001]\n"
+        "    hlr_only: true\n"
+        "    description: Skipped check\n"
+        "    command: [python3, tests/test_skip.py]\n",
+        encoding="utf-8",
+    )
+    skip_res = run_exit_gate(
+        demo_project, holdout_root=holdout_dir, milestone="v1.0", out_dir=out_dir
+    )
+    assert not skip_res.ok
+    assert skip_res.holdout_feedback[0].status == "skipped"
+
+    # 4. Fixed candidate passes the exact same holdout test and records auditable evidence
+    (holdout_dir / "manifest.yaml").write_text(
+        "tests:\n"
+        "  - test_id: E2E-001\n"
+        "    req_ids: [HLR-0001]\n"
+        "    hlr_only: true\n"
+        "    description: Verify CLI prints expected-ok\n"
+        "    command: [python3, tests/test_release.py]\n",
+        encoding="utf-8",
+    )
+    (demo_project / "product/app.py").write_text("print('expected-ok')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: fixed rc"],
+        check=True,
+        capture_output=True,
+    )
+    good_res = run_exit_gate(
+        demo_project, holdout_root=holdout_dir, milestone="v1.0", out_dir=out_dir
+    )
+    assert good_res.ok, good_res.messages
+    ev = json.loads((out_dir / "evidence.json").read_text(encoding="utf-8"))
+    assert ev["expected_test_ids"] == ["E2E-001"]
+    assert ev["executed_count"] == 1
+    assert len(ev["candidate"]["commit_sha"]) >= 40
+    assert ev["holdout_feedback"][0]["status"] == "passed"
+
+
+def test_bugfix_fail_to_pass_regression_probe_acceptance(demo_project: Path) -> None:
+    (demo_project / "product/calc.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b + 1  # bug\n",
+        encoding="utf-8",
+    )
+    (demo_project / ".leitwerk/config/product.toml").write_text(
+        '[product]\nname = "demo-project"\nlanguages = ["python"]\n\n'
+        '[commands]\nunit_test = ["python3", "-m", "unittest", "product/test_calc.py"]\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: buggy base"],
+        check=True,
+        capture_output=True,
+    )
+
+    # Apply the fix in the working tree
+    (demo_project / "product/calc.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        encoding="utf-8",
+    )
+
+    # 1. Tautological test passes on BOTH base and fix -> NOT verified
+    (demo_project / "product/test_calc.py").write_text(
+        "import unittest\nclass T(unittest.TestCase):\n"
+        "    def test_tautology(self): self.assertEqual(1, 1)\n",
+        encoding="utf-8",
+    )
+    taut = run_fail_to_pass_probe(
+        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+    )
+    assert taut.verdict == "base_passed_unexpectedly"
+    assert taut.reproduction_verified is False
+
+    # 2. Import/build error on base (symbol only exists after fix) is NOT valid reproduction proof
+    (demo_project / "product/calc.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+        "def new_helper() -> bool:\n    return True\n",
+        encoding="utf-8",
+    )
+    (demo_project / "product/test_calc.py").write_text(
+        "import unittest\nfrom product.calc import new_helper\n"
+        "class T(unittest.TestCase):\n    def test_x(self): self.assertTrue(new_helper())\n",
+        encoding="utf-8",
+    )
+    broken = run_fail_to_pass_probe(
+        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+    )
+    assert broken.verdict == "base_build_or_setup_error"
+    assert broken.reproduction_verified is False
+
+    # 3. Genuine regression test fails behaviorally on base and passes on fix
+    (demo_project / "product/test_calc.py").write_text(
+        "import unittest\nfrom product.calc import add\n"
+        "class T(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(2, 3), 5)\n",
+        encoding="utf-8",
+    )
+    good = run_fail_to_pass_probe(
+        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+    )
+    assert good.verdict == "verified_fail_to_pass"
+    assert good.reproduction_verified is True
+    assert good.base_class == "behavioral_failure"
+    assert good.fix_class == "passed"
+
+    # 4. Bugfix mode passes both runs to reviewer; refactoring mode (bugfix=False) skips probe
+    seen_prompts: dict[str, str] = {}
+
+    def spy_exec(
+        _r: Path, role: str, role_prompt: str, _issue: str | None
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        seen_prompts[role] = role_prompt
+        if role == "implementer":
+            return (
+                {"status": "ok", "summary": "fixed"},
+                ["product/calc.py", "product/test_calc.py"],
+                UsageMetrics(),
+            )
+        return {"status": "ok", "summary": "Spec/ADR impact: none"}, [], UsageMetrics()
+
+    res_bug = run_fast_track_task(
+        demo_project,
+        prompt="Fix off-by-one in add",
+        issue_number=None,
+        execute_role_fn=spy_exec,
+        bugfix=True,
+        local_only=True,
+    )
+    assert res_bug.exit_code == 0, res_bug.summary
+    assert "verified_fail_to_pass" in seen_prompts["reviewer"]
+    assert "Run 1 (Base / defective commit)" in seen_prompts["reviewer"]
+
+    seen_prompts.clear()
+    res_ref = run_fast_track_task(
+        demo_project,
+        prompt="Rename internal variable",
+        issue_number=None,
+        execute_role_fn=spy_exec,
+        bugfix=False,
+        local_only=True,
+    )
+    assert res_ref.exit_code == 0
+    assert "Independent Bugfix Regression Probe" not in seen_prompts["reviewer"]
+
+
+def test_clarification_template_and_decision_assignee(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmpl = (demo_project / ".github/ISSUE_TEMPLATE/clarification.yml").read_text(encoding="utf-8")
+    assert 'assignees: ["dev"]' in tmpl
+    assert "Product commitment" in tmpl
+    assert "Software architecture / design" in tmpl
+    assert resolve_decision_assignee(demo_project, "product") == "dev"
+
+    captured_args: list[list[str]] = []
+
+    def fake_gh(args: list[str], cwd: Path) -> GhResult:
+        del cwd
+        captured_args.append(args)
+        return GhResult(ok=True, stdout="https://github.com/hgn/demo/issues/99\n", stderr="")
+
+    monkeypatch.setattr("leitwerk.github._run_gh", fake_gh)
+    url = open_clarification_issue(
+        demo_project,
+        title="Legacy file compatibility",
+        question="Must older project files remain readable?",
+        affected_refs=["HLR-0002", "REQ-0005"],
+        recommendation="Keep read-only backward compatibility for v1 files.",
+        decision_type="product",
+    )
+    assert url.endswith("/issues/99")
+    assert "--assignee" in captured_args[0]
+    assert captured_args[0][captured_args[0].index("--assignee") + 1] == "dev"

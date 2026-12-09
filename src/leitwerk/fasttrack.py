@@ -19,6 +19,7 @@ from leitwerk.github import (
     format_execution_journal,
     update_pr_body,
 )
+from leitwerk.regression import run_fail_to_pass_probe
 
 RoleExecutorFn = Callable[
     [Path, str, str, str | None],
@@ -121,13 +122,13 @@ def commit_fast_track_pr(
             capture_output=True,
             text=True,
         )
-    status = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain"],
-        check=True,
+    staged_diff = subprocess.run(
+        ["git", "-C", str(repo_root), "diff", "--cached", "--quiet"],
         capture_output=True,
         text=True,
+        check=False,
     )
-    if status.stdout.strip():
+    if staged_diff.returncode != 0:
         subject = f"product: {title.strip().lower()}"[:72].rstrip(".")
         commit_cmd = ["git", "-C", str(repo_root), "commit", "-s", "-m", subject]
         if issue_number:
@@ -191,10 +192,12 @@ def run_fast_track_task(
     prompt: str | None,
     issue_number: str | None,
     execute_role_fn: RoleExecutorFn,
+    bugfix: bool = False,
     local_only: bool = False,
     dry_run: bool = False,
     max_files_override: int | None = None,
     max_lines_override: int | None = None,
+    test_command_override: list[str] | None = None,
 ) -> FastTrackResult:
     """Run a bounded one-shot maintenance/bugfix loop (implementer -> fitness -> reviewer)."""
     budgets = load_budgets_config(repo_root).fast_track
@@ -204,11 +207,14 @@ def run_fast_track_task(
 
     task_title = (prompt or "").strip()
     task_context = task_title
+    is_bugfix = bugfix
     if issue_number:
         if not local_only and not dry_run:
             gh_issue = fetch_issue(repo_root, issue_number)
             task_title = task_title or gh_issue.title
             task_context = f"Issue #{issue_number}: {gh_issue.title}\n\n{gh_issue.body}"
+            if "type:defect" in gh_issue.labels or gh_issue.title.upper().startswith("[DEFECT]"):
+                is_bugfix = True
         else:
             task_title = task_title or f"Issue #{issue_number}"
             task_context = f"Issue #{issue_number}: {task_title}"
@@ -313,6 +319,23 @@ def run_fast_track_task(
                 )
             continue
 
+        # Independent fail-to-pass regression probe for bugfixes (not pure refactorings)
+        repro_block = ""
+        if is_bugfix:
+            probe = run_fail_to_pass_probe(
+                repo_root,
+                changed_files=tracked,
+                test_command=test_command_override,
+            )
+            repro_block = (
+                "\n\n"
+                + probe.format_for_reviewer()
+                + "\nBugfix review rule: Verify Run 1 failed on the reported defect behavior "
+                "(not a build or setup error) and Run 2 passed. If the new test passed on BOTH "
+                "base and fix, or if Run 1 had a build/setup error, you MUST return "
+                "status='changes_requested'."
+            )
+
         # Independent cross-vendor second-model review
         t_rev = time.monotonic()
         rev_prompt = (
@@ -322,6 +345,7 @@ def run_fast_track_task(
             "maintenance/bugfix scope. Explicitly state in your summary whether any Spec/ADR "
             "follow-up is needed ('Spec/ADR impact: none' or concrete follow-up).\n"
             "Stage 2: Verify code quality, regression test coverage, and zero regressions."
+            + repro_block
         )
         try:
             rev_payload, _, rev_usage = execute_role_fn(

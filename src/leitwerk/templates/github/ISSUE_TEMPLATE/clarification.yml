@@ -1,19 +1,30 @@
-name: Clarification / Conflict
-description: Escalate a contradiction or spec gap to the human operator.
+name: Clarification / Decision Needed
+description: Escalate a product or architecture question to a decision owner.
 title: "[CLARIFY] "
 labels: ["type:clarification", "gate:human-decision", "status:blocked"]
+assignees: ["{{forge_owner_login}}"]
 body:
+  - type: dropdown
+    id: decision-category
+    attributes:
+      label: Decision category
+      description: Product commitments belong in specs/; software design decisions belong in specs/adr/.
+      options:
+        - "Product commitment (update specs/hlr.yaml or specs/requirements.yaml)"
+        - "Software architecture / design (write or supersede ADR in specs/adr/)"
+    validations:
+      required: true
   - type: input
     id: references
     attributes:
-      label: Affected files and IDs
-      placeholder: specs/hlr.yaml (HLR-0002), specs/adr/0001-....md
+      label: Affected requirements and files
+      placeholder: HLR-0002, REQ-0005, specs/adr/0001-....md
     validations:
       required: true
   - type: textarea
-    id: conflict
+    id: question
     attributes:
-      label: Exact contradiction or ambiguity
+      label: Concrete question, contradiction, or ambiguity
     validations:
       required: true
   - type: textarea
@@ -25,4 +36,5 @@ body:
   - type: textarea
     id: decision
     attributes:
-      label: Human decision (filled by operator)
+      label: Recorded decision (filled by assigned decision owner)
+      description: If this decision changes the product contract or architecture, commit the update in specs/ or specs/adr/ before resuming the blocked ticket.

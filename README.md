@@ -1,8 +1,8 @@
 # Leitwerk
 
-> **Stop babysitting AI coding chats. Ship software from an automated factory.**
+> **Specification-driven software engineering with autonomous AI agents.**
 
-**Leitwerk** is a ready-to-run, open-source implementation of an **automated agentic software factory** for any programming language. You define what the software must do and set the engineering guardrails; Leitwerk orchestrates independent AI agents to plan, build, test, review, and deliver verified pull requests, one task at a time or in parallel.
+**Leitwerk** is an open-source implementation of an **automated agentic software factory** for any programming language. You define what the software must do and set the engineering guardrails; Leitwerk orchestrates independent AI agents to plan, build, test, review, and deliver verified pull requests, one task at a time or in parallel.
 
 ### Why Leitwerk Exists
 
@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.6.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.0
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -108,10 +108,10 @@ Not every change needs a full specification freeze. Leitwerk gives you two disci
 Fix a bug or run a small refactor in a single command without running `ticket-slicer`, without re-freezing `baseline.lock.json`, and without a separate planner step:
 
 ```bash
-# Run from a short prompt (opens a [FAST-TRACK] PR for human review)
-leitwerk task "Fix crash on empty CSV input and add regression test"
+# Run a bugfix with independent fail-to-pass regression verification (base vs. fix)
+leitwerk task --bugfix "Fix crash on empty CSV input and add regression test"
 
-# Run directly from an existing GitHub bug report issue
+# Run directly from an existing GitHub bug report issue (auto-enables fail-to-pass for type:defect)
 leitwerk task --issue 14
 
 # Preview scope caps or keep changes on a local task/* branch only
@@ -122,6 +122,7 @@ leitwerk task "Clean up parser error messages" --local
 Fast-track is **never** an unguarded backdoor:
 - `specs/` and `specs/adr/` remain strictly read-only. If a task requires changing requirements or architecture, the agent or reviewer halts and points you to the full spec workflow.
 - Hard deterministic limits in `.leitwerk/config/budgets.toml` (`[fast_track]`: `max_changed_files = 8`, `max_diff_lines = 300`, `max_iterations = 2`) halt oversized changes **before** spending review tokens.
+- **Independent bugfix regression probe (`--bugfix` / `type:defect`):** For bugfixes (not pure refactorings), Leitwerk runs the new regression test twice: once against the unfixed base commit in a temporary worktree and once against the fix. Both outputs go to the second-model reviewer; a build or setup error does not count as reproduction, and a test that passes on both versions triggers a revision request.
 - Deterministic fitness checks and secret scanning run before any push or review, and a different AI model family explicitly reports `Spec/ADR impact` in the review summary. Every `[FAST-TRACK]` PR includes a human merge checklist to catch subtle spec or ADR follow-ups before merging.
 
 ### Which Path Should I Use? (Typical Everyday Patterns)
@@ -366,9 +367,12 @@ leitwerk task --issue 14
 6. Build manually (`leitwerk ticket --issue <nr>`) or via autopilot (`leitwerk fly --milestone baseline-1`).
 
 ### Handle a Stopped Run (`HALT` vs `PAUSED`)
-- **Exit code `2` (`gate:halt`):** Spec conflict, scope cap, fitness violation, 3 identical findings, or timeout. Read the Halt comment / PR Run Summary, decide in the issue, remove `gate:halt`, restore `status:open`, and re-run.
+- **Exit code `2` (`gate:halt`):** Spec conflict, scope cap, fitness violation, 3 identical findings, or timeout. Halted issues and `[CLARIFY]` requests are assigned to the responsible decision owner (product commitment vs. software architecture). Document the decision in the issue (and update `specs/` or `specs/adr/` first if the product contract changed), remove `gate:halt`, restore `status:open`, and re-run.
 - **Exit code `3` (`PAUSED`, quota/rate limit):** Wait for provider reset and re-run (no strikes burned).
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
+
+### Verify a Release Candidate (`leitwerk gate exit`)
+`leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes.
 
 ---
 
