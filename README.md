@@ -1,6 +1,8 @@
 # Leitwerk
 
-**Leitwerk** turns your repository into an **automated software factory**: you write what the software should do and set the engineering rules; AI agents plan, implement, test, review, and open pull requests for you, either one task at a time or several independent tasks in parallel.
+> **Stop babysitting AI coding chats. Ship software from an automated factory.**
+
+**Leitwerk** is a ready-to-run, open-source implementation of an **automated agentic software factory** for any programming language. You define what the software must do and set the engineering guardrails; Leitwerk orchestrates independent AI agents to plan, build, test, review, and deliver verified pull requests, one task at a time or in parallel.
 
 ### Why Leitwerk Exists
 
