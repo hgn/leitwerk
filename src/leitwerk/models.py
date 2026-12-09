@@ -133,11 +133,60 @@ class FlightConfig(StrictModel):
     poll_interval_seconds: int = Field(default=30, ge=5, le=600)
 
 
+class FastTrackBudget(StrictModel):
+    max_changed_files: int = Field(default=8, ge=1, le=50)
+    max_diff_lines: int = Field(default=300, ge=20, le=5000)
+    max_iterations: int = Field(default=2, ge=1, le=5)
+    require_human_merge: bool = True
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
     line_limits: LineLimits
     flight: FlightConfig = Field(default_factory=FlightConfig)
+    fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
+
+
+class SizeLimitsConfig(StrictModel):
+    max_file_lines: int = Field(default=600, ge=50)
+    exclude_globs: list[str] = Field(
+        default_factory=lambda: ["*.lock", "*.min.js", "*.svg", "*.json"]
+    )
+
+
+class SecurityFitnessConfig(StrictModel):
+    block_secrets: bool = True
+
+
+class BoundaryRule(StrictModel):
+    id: str = Field(min_length=1)
+    description: str = ""
+    paths: list[str] = Field(min_length=1)
+    exclude_paths: list[str] = Field(default_factory=list)
+    forbid_patterns: list[str] = Field(min_length=1)
+
+
+class PatternRule(StrictModel):
+    id: str = Field(min_length=1)
+    description: str = ""
+    paths: list[str] = Field(min_length=1)
+    exclude_paths: list[str] = Field(default_factory=list)
+    forbid_patterns: list[str] = Field(min_length=1)
+
+
+class CommandCheckRule(StrictModel):
+    id: str = Field(min_length=1)
+    description: str = ""
+    command: list[str] = Field(min_length=1)
+
+
+class FitnessConfig(StrictModel):
+    size_limits: SizeLimitsConfig = Field(default_factory=SizeLimitsConfig)
+    security: SecurityFitnessConfig = Field(default_factory=SecurityFitnessConfig)
+    boundary_rules: list[BoundaryRule] = Field(default_factory=list)
+    pattern_rules: list[PatternRule] = Field(default_factory=list)
+    command_checks: list[CommandCheckRule] = Field(default_factory=list)
 
 
 DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (

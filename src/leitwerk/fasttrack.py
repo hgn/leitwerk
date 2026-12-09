@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
+from leitwerk.config import load_budgets_config, load_roles_config
+from leitwerk.fitness import run_fitness_checks
+from leitwerk.github import (
+    JournalStep,
+    _run_gh,
+    fetch_issue,
+    format_execution_journal,
+    update_pr_body,
+)
+
+RoleExecutorFn = Callable[
+    [Path, str, str, str | None],
+    tuple[dict[str, object], list[str], UsageMetrics],
+]
+
+
+@dataclass
+class FastTrackResult:
+    exit_code: int
+    branch: str
+    attempts: int
+    changed_files: list[str] = field(default_factory=list)
+    pr_url: str = ""
+    summary: str = ""
+    notes: list[str] = field(default_factory=list)
+
+
+def slugify_task(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return (slug[:36].rstrip("-") or "quick-task")
+
+
+def measure_changed_diff_lines(repo_root: Path, changed_files: list[str]) -> int:
+    """Count total added and deleted lines across tracked and untracked changed files."""
+    if not changed_files:
+        return 0
+    total = 0
+    tracked_seen: set[str] = set()
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "diff", "--numstat", "HEAD", "--", *changed_files],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            added, deleted, path = parts[0], parts[1], parts[2]
+            tracked_seen.add(path)
+            if added.isdigit():
+                total += int(added)
+            if deleted.isdigit():
+                total += int(deleted)
+
+    for rel in changed_files:
+        if rel in tracked_seen:
+            continue
+        fp = repo_root / rel
+        if fp.is_file():
+            with contextlib.suppress(OSError):
+                total += len(fp.read_text(encoding="utf-8", errors="ignore").splitlines())
+    return total
+
+
+def check_fast_track_scope(
+    repo_root: Path,
+    changed_files: list[str],
+    *,
+    max_files: int,
+    max_diff_lines: int,
+) -> list[str]:
+    violations: list[str] = []
+    if len(changed_files) > max_files:
+        violations.append(
+            f"Changed {len(changed_files)} files (fast-track limit: {max_files}). "
+            "Use the full spec + slice workflow for larger changes."
+        )
+    diff_lines = measure_changed_diff_lines(repo_root, changed_files)
+    if diff_lines > max_diff_lines:
+        violations.append(
+            f"Changed {diff_lines} lines (fast-track limit: {max_diff_lines}). "
+            "Use the full spec + slice workflow for larger changes."
+        )
+    return violations
+
+
+def commit_fast_track_pr(
+    repo_root: Path,
+    *,
+    branch: str,
+    title: str,
+    changed_files: list[str],
+    journal_md: str,
+    issue_number: str | None = None,
+    push_and_pr: bool = True,
+) -> str:
+    subprocess.run(
+        ["git", "-C", str(repo_root), "checkout", "-B", branch],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for rel in changed_files:
+        subprocess.run(
+            ["git", "-C", str(repo_root), "add", "--", rel],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    status = subprocess.run(
+        ["git", "-C", str(repo_root), "status", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if status.stdout.strip():
+        subject = f"product: {title.strip().lower()}"[:72].rstrip(".")
+        commit_cmd = ["git", "-C", str(repo_root), "commit", "-s", "-m", subject]
+        if issue_number:
+            commit_cmd.extend(["-m", f"Closes #{issue_number}"])
+        subprocess.run(commit_cmd, check=True, capture_output=True, text=True)
+
+    if not push_and_pr:
+        return ""
+
+    subprocess.run(
+        ["git", "-C", str(repo_root), "push", "-u", "origin", branch],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    close_line = f"Closes #{issue_number}\n\n" if issue_number else ""
+    pr_body = f"{close_line}{journal_md}"
+    existing = _run_gh(
+        ["pr", "list", "--head", branch, "--state", "open", "--json", "url"],
+        cwd=repo_root,
+    )
+    if existing.ok and existing.stdout.strip():
+        prs: list[dict[str, object]] = json.loads(existing.stdout)
+        if prs:
+            pr_url = str(prs[0]["url"])
+            update_pr_body(repo_root, pr_url, pr_body)
+            return pr_url
+
+    pr_title = f"[FAST-TRACK] {title}"
+    created = _run_gh(
+        [
+            "pr",
+            "create",
+            "--head",
+            branch,
+            "--base",
+            "main",
+            "--title",
+            pr_title,
+            "--body",
+            pr_body,
+            "--label",
+            "role:implementer",
+        ],
+        cwd=repo_root,
+    )
+    if not created.ok:
+        msg = f"gh pr create failed: {created.stderr.strip()}"
+        raise RuntimeError(msg)
+    return created.stdout.strip()
+
+
+def run_fast_track_task(
+    repo_root: Path,
+    *,
+    prompt: str | None,
+    issue_number: str | None,
+    execute_role_fn: RoleExecutorFn,
+    local_only: bool = False,
+    dry_run: bool = False,
+    max_files_override: int | None = None,
+    max_lines_override: int | None = None,
+) -> FastTrackResult:
+    """Run a bounded one-shot maintenance/bugfix loop (implementer -> fitness -> reviewer)."""
+    budgets = load_budgets_config(repo_root).fast_track
+    roles_cfg = load_roles_config(repo_root)
+    max_files = max_files_override or budgets.max_changed_files
+    max_lines = max_lines_override or budgets.max_diff_lines
+
+    task_title = (prompt or "").strip()
+    task_context = task_title
+    if issue_number:
+        if not local_only and not dry_run:
+            gh_issue = fetch_issue(repo_root, issue_number)
+            task_title = task_title or gh_issue.title
+            task_context = f"Issue #{issue_number}: {gh_issue.title}\n\n{gh_issue.body}"
+        else:
+            task_title = task_title or f"Issue #{issue_number}"
+            task_context = f"Issue #{issue_number}: {task_title}"
+
+    if not task_title:
+        msg = "Provide a task prompt or --issue <nr>."
+        raise ValueError(msg)
+
+    branch = f"task/gh-{issue_number}" if issue_number else f"task/{slugify_task(task_title)}"
+    if dry_run:
+        return FastTrackResult(
+            exit_code=0,
+            branch=branch,
+            attempts=0,
+            summary=f"DRY-RUN fast-track '{task_title}' on {branch} "
+            f"(max_files={max_files}, max_lines={max_lines}, "
+            f"max_iterations={budgets.max_iterations}, human_merge={budgets.require_human_merge})",
+        )
+
+    journal_steps: list[JournalStep] = []
+    all_changed: set[str] = set()
+    feedback = ""
+    impl_cfg = roles_cfg.roles["implementer"]
+    rev_cfg = roles_cfg.roles["reviewer"]
+    label_id = issue_number or "task"
+
+    for attempt in range(1, budgets.max_iterations + 1):
+        t_impl = time.monotonic()
+        impl_prompt = (
+            f"Fast-track maintenance/bugfix task (stay within <= {max_files} files and "
+            f"<= {max_lines} diff lines).\n"
+            "Rules:\n"
+            "- Read specs/ and specs/adr/ read-only; if this task requires changing requirements "
+            "or architecture, return status='halt' immediately.\n"
+            "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
+            f"Task:\n{task_context}"
+            + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
+        )
+        try:
+            impl_payload, changed, impl_usage = execute_role_fn(
+                repo_root, "implementer", impl_prompt, issue_number
+            )
+        except AuthExpiredError as exc:
+            return FastTrackResult(4, branch, attempt, sorted(all_changed), summary=str(exc))
+        except QuotaExceededError as exc:
+            return FastTrackResult(3, branch, attempt, sorted(all_changed), summary=str(exc))
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            return FastTrackResult(2, branch, attempt, sorted(all_changed), summary=str(exc))
+
+        all_changed.update(changed)
+        tracked = sorted(all_changed)
+        journal_steps.append(
+            JournalStep(
+                role="implementer",
+                adapter=impl_cfg.adapter,
+                model=impl_cfg.model,
+                status=str(impl_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t_impl,
+                detail=(
+                    f"Fast-track attempt {attempt}: "
+                    f"{str(impl_payload.get('summary', ''))[:320]}"
+                ),
+                usage=impl_usage.format_compact(),
+                input_tokens=impl_usage.input_tokens or 0,
+                output_tokens=impl_usage.output_tokens or 0,
+                cost_usd=impl_usage.cost_usd or 0.0,
+            )
+        )
+        if impl_payload.get("status") == "halt":
+            return FastTrackResult(
+                2,
+                branch,
+                attempt,
+                tracked,
+                summary=str(impl_payload.get("summary", "implementer halted")),
+            )
+
+        # Deterministic scope guard before spending any reviewer tokens
+        scope_errors = check_fast_track_scope(
+            repo_root, tracked, max_files=max_files, max_diff_lines=max_lines
+        )
+        if scope_errors:
+            return FastTrackResult(
+                2,
+                branch,
+                attempt,
+                tracked,
+                summary="Fast-track scope guard halted: " + " ".join(scope_errors),
+            )
+
+        # Deterministic architectural fitness & secret scan before reviewer tokens
+        fit_report = run_fitness_checks(repo_root)
+        if not fit_report.ok:
+            feedback = "Deterministic fitness/security violations:\n" + fit_report.format_feedback()
+            if attempt >= budgets.max_iterations:
+                return FastTrackResult(
+                    2,
+                    branch,
+                    attempt,
+                    tracked,
+                    summary=f"Fitness checks failed after {attempt} attempts:\n{feedback}",
+                )
+            continue
+
+        # Independent cross-vendor second-model review
+        t_rev = time.monotonic()
+        rev_prompt = (
+            f"Fast-track review for task:\n{task_context}\n\n"
+            f"Changed files: {', '.join(tracked)}\n"
+            "Stage 1: Verify the diff does not contradict specs/ or specs/adr/ and fits a small "
+            "maintenance/bugfix scope.\n"
+            "Stage 2: Verify code quality, regression test coverage, and zero regressions."
+        )
+        try:
+            rev_payload, _, rev_usage = execute_role_fn(
+                repo_root, "reviewer", rev_prompt, issue_number
+            )
+        except AuthExpiredError as exc:
+            return FastTrackResult(4, branch, attempt, tracked, summary=str(exc))
+        except QuotaExceededError as exc:
+            return FastTrackResult(3, branch, attempt, tracked, summary=str(exc))
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            return FastTrackResult(2, branch, attempt, tracked, summary=str(exc))
+
+        rev_status = str(rev_payload.get("status", "changes_requested"))
+        journal_steps.append(
+            JournalStep(
+                role="reviewer",
+                adapter=rev_cfg.adapter,
+                model=rev_cfg.model,
+                status=rev_status,
+                elapsed_seconds=time.monotonic() - t_rev,
+                detail=f"Fast-track attempt {attempt}: {str(rev_payload.get('summary', ''))[:320]}",
+                usage=rev_usage.format_compact(),
+                input_tokens=rev_usage.input_tokens or 0,
+                output_tokens=rev_usage.output_tokens or 0,
+                cost_usd=rev_usage.cost_usd or 0.0,
+            )
+        )
+        if rev_status == "ok":
+            journal_md = format_execution_journal(
+                label_id,
+                branch,
+                attempt,
+                tracked,
+                journal_steps,
+                reviewer_verdict="approved",
+                auto_merge_status="human-merge-required (fast-track)",
+            )
+            pr_url = ""
+            if tracked:
+                pr_url = commit_fast_track_pr(
+                    repo_root,
+                    branch=branch,
+                    title=task_title,
+                    changed_files=tracked,
+                    journal_md=journal_md,
+                    issue_number=issue_number,
+                    push_and_pr=not local_only,
+                )
+            return FastTrackResult(
+                exit_code=0,
+                branch=branch,
+                attempts=attempt,
+                changed_files=tracked,
+                pr_url=pr_url,
+                summary=str(rev_payload.get("summary", "Approved")),
+            )
+
+        if rev_status == "halt":
+            return FastTrackResult(
+                2,
+                branch,
+                attempt,
+                tracked,
+                summary=str(rev_payload.get("summary", "reviewer halted")),
+            )
+
+        feedback = json.dumps(rev_payload.get("findings", []), indent=2)
+
+    return FastTrackResult(
+        exit_code=2,
+        branch=branch,
+        attempts=budgets.max_iterations,
+        changed_files=sorted(all_changed),
+        summary=f"Fast-track reached max_iterations ({budgets.max_iterations}) without approval.",
+    )

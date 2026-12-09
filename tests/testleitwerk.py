@@ -33,6 +33,8 @@ from leitwerk.config import (
     load_role_cards,
     load_roles_config,
 )
+from leitwerk.fasttrack import run_fast_track_task
+from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import GateResult, has_open_questions, run_entry_gate
 from leitwerk.github import (
     GhResult,
@@ -234,6 +236,8 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     assert "| \u2705 | **Parallel DAG slice execution** |" in readme
     assert "| \u2705 | **Bubblewrap (`bwrap`)** |" in readme
     assert "| \u2705 | **Unboxed Mode (`unboxed`)** |" in readme
+    assert "| \u2705 | **Fast-track one-shot maintenance mode** |" in readme
+    assert "| \u2705 | **Deterministic architectural fitness functions** |" in readme
     assert "Flight Levels and Autopilot" in readme
     assert "Containerfile.toolchain" in readme
     for img in (
@@ -1394,3 +1398,171 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
     assert load_budgets_config(proj_tty).container.runtime == "bwrap"
     assert "@hgn" in (proj_tty / ".github/CODEOWNERS").read_text(encoding="utf-8")
     assert 'forge = "github"' in (proj_tty / ".leitwerk/version.toml").read_text(encoding="utf-8")
+
+
+def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
+    demo_project: Path,
+) -> None:
+    fit_path = demo_project / ".leitwerk/config/fitness.toml"
+    assert fit_path.is_file()
+    fit_path.write_text(
+        "[size_limits]\nmax_file_lines = 50\nexclude_globs = [\"*.lock\"]\n\n"
+        "[security]\nblock_secrets = true\n\n"
+        "[[boundary_rules]]\n"
+        'id = "ADR-0002-core-no-ui"\n'
+        'description = "Core must not import UI."\n'
+        'paths = ["product/src/core/**"]\n'
+        'forbid_patterns = ["\\\\b(from|import|use|require)\\\\b.*\\\\bui\\\\b"]\n\n'
+        "[[pattern_rules]]\n"
+        'id = "no-rust-unwrap"\n'
+        'description = "Avoid unwrap in production Rust."\n'
+        'paths = ["product/src/**/*.rs"]\n'
+        'exclude_paths = ["product/src/**/*_test.rs"]\n'
+        'forbid_patterns = ["\\\\.unwrap\\\\("]\n\n'
+        "[[command_checks]]\n"
+        'id = "custom-ok"\n'
+        'command = ["python3", "-c", "print(\'fit-cmd-ok\')"]\n',
+        encoding="utf-8",
+    )
+
+    # Clean files pass (including unwrap inside excluded *_test.rs)
+    (demo_project / "product/src/core").mkdir(parents=True, exist_ok=True)
+    (demo_project / "product/src/core/engine.rs").write_text("pub fn run() {}\n", encoding="utf-8")
+    (demo_project / "product/src/core/engine_test.rs").write_text(
+        "fn t() { Some(1).unwrap(); }\n", encoding="utf-8"
+    )
+    runner = CliRunner()
+    res_clean = runner.invoke(cli_app, ["fitness", "--json", "--repo-root", str(demo_project)])
+    assert res_clean.exit_code == 0, res_clean.stdout
+    assert json.loads(res_clean.stdout)["ok"] is True
+
+    # Inject size, boundary, pattern, and secret violations
+    (demo_project / "product/src/big.py").write_text("x = 1\n" * 60, encoding="utf-8")
+    (demo_project / "product/src/core/engine.rs").write_text(
+        "use crate::ui::panel;\npub fn run() { Some(1).unwrap(); }\n", encoding="utf-8"
+    )
+    fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    (demo_project / "product/src/cfg.py").write_text(
+        f'KEY = "{fake_aws}"\n', encoding="utf-8"
+    )
+    bad = run_fitness_checks(demo_project)
+    assert not bad.ok
+    cats = {v.category for v in bad.violations}
+    assert {"size", "boundary", "pattern", "secret"} <= cats
+
+    # Upgrade never overwrites project-owned fitness.toml, and seeds it if missing
+    upgrade_project(demo_project, leitwerk_ref="v0.6.0", force=True)
+    assert "ADR-0002-core-no-ui" in fit_path.read_text(encoding="utf-8")
+    fit_path.unlink()
+    up = upgrade_project(demo_project, leitwerk_ref="v0.6.0")
+    assert ".leitwerk/config/fitness.toml" in up.created
+    assert fit_path.is_file()
+
+
+def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
+    demo_project: Path, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "chore: seed"],
+        check=True,
+        capture_output=True,
+    )
+
+    runner = CliRunner()
+    res_dry = runner.invoke(
+        cli_app,
+        ["task", "Fix empty CSV crash", "--dry-run", "--repo-root", str(demo_project)],
+    )
+    assert res_dry.exit_code == 0
+    assert "DRY-RUN fast-track" in res_dry.stdout
+    assert "human_merge=True" in res_dry.stdout
+
+    # 1. Scope guard halts oversized diff BEFORE calling reviewer
+    calls: list[str] = []
+
+    def oversized_exec(
+        r: Path, role: str, _prompt: str, _issue: str | None
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        calls.append(role)
+        files = []
+        for idx in range(10):
+            rel = f"product/f{idx}.py"
+            (r / rel).write_text("x = 1\n", encoding="utf-8")
+            files.append(rel)
+        return {"status": "ok", "summary": "too big"}, files, UsageMetrics()
+
+    res_big = run_fast_track_task(
+        demo_project,
+        prompt="Huge rewrite",
+        issue_number=None,
+        execute_role_fn=oversized_exec,
+        local_only=True,
+    )
+    assert res_big.exit_code == 2
+    assert "scope guard halted" in res_big.summary
+    assert calls == ["implementer"]
+
+    # Clean up oversized files before testing fitness feedback + approval
+    for idx in range(10):
+        (demo_project / f"product/f{idx}.py").unlink(missing_ok=True)
+
+    # 2. Fitness violation on attempt 1 loops back without calling reviewer, passes on attempt 2
+    seen_roles: list[str] = []
+    impl_attempts = 0
+    fake_tok = "AKIA" + "IOSFODNN7EXAMPLE"
+
+    def feedback_exec(
+        r: Path, role: str, role_prompt: str, _issue: str | None
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        nonlocal impl_attempts
+        seen_roles.append(role)
+        if role == "implementer":
+            impl_attempts += 1
+            if impl_attempts == 1:
+                (r / "product/fix.py").write_text(f'BAD = "{fake_tok}"\n', encoding="utf-8")
+                return {"status": "ok", "summary": "first try"}, ["product/fix.py"], UsageMetrics()
+            assert "aws-access-key" in role_prompt
+            (r / "product/fix.py").write_text("SAFE = True\n", encoding="utf-8")
+            return {"status": "ok", "summary": "fixed secret"}, ["product/fix.py"], UsageMetrics()
+        return {"status": "ok", "summary": "LGTM"}, [], UsageMetrics()
+
+    res_ok = run_fast_track_task(
+        demo_project,
+        prompt="Fix parser crash",
+        issue_number=None,
+        execute_role_fn=feedback_exec,
+        local_only=True,
+    )
+    assert res_ok.exit_code == 0, res_ok.summary
+    assert res_ok.attempts == 2
+    assert seen_roles == ["implementer", "implementer", "reviewer"]
+    assert res_ok.branch == "task/fix-parser-crash"
+
+    # 3. Ratchet accepts --metrics-file cleanly
+    metrics_json = tmp_path / "cov.json"
+    metrics_json.write_text('{"coverage_line_pct": 85.0}\n', encoding="utf-8")
+    r_upd = runner.invoke(
+        cli_app,
+        [
+            "ratchet",
+            "update",
+            "--metrics-file",
+            str(metrics_json),
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert r_upd.exit_code == 0, r_upd.stdout
+    r_chk = runner.invoke(
+        cli_app,
+        [
+            "ratchet",
+            "check",
+            "--metrics-file",
+            str(metrics_json),
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert r_chk.exit_code == 0, r_chk.stdout

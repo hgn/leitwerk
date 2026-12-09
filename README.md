@@ -1,29 +1,34 @@
 # Leitwerk
 
-**Leitwerk** turns written requirements into tested, independently reviewed software with AI coding agents, working on one task at a time or several independent tasks in parallel.
+**Leitwerk** turns your repository into an **automated software factory**: you write what the software should do and set the engineering rules; AI agents plan, implement, test, review, and open pull requests for you, either one task at a time or several independent tasks in parallel.
 
-### What Problem Does Leitwerk Solve?
-AI coding agents perform well on small prompts, but break down as a project grows: they grade their own work, edit tests or requirements to make checks pass, lose focus across long chats, and drift away from agreed design decisions.
+### Why Leitwerk Exists
 
-Leitwerk replaces ad-hoc prompting with clear, automated engineering rules:
-- **Locked requirements:** You approve the specifications; coding agents can read them, never rewrite them.
-- **Independent checks:** One AI model writes the code; a different AI model audits the requirements, writes blind tests, and reviews every pull request.
-- **Hidden acceptance tests:** Final end-to-end tests stay completely hidden from the coding agent until release checks run.
-- **Flexible safety and automation:** Choose how strictly agents are isolated (container, lightweight Linux sandbox, or direct local run) and whether you run one task manually, work through a list automatically, or run independent tasks in parallel.
-- **Instant progress overview:** See what is done, what is blocked, and which single command comes next in your terminal, on GitHub, or in a local HTML report, without running any server.
-- **Install once, reuse across projects:** Install `leitwerk` once via `uv`. Your product repositories keep only their own requirements, code, and build setup, and receive updates via `leitwerk upgrade`.
+Standard AI coding assistants (chat windows, autocomplete, interactive IDE prompts) still leave **you** as the bottleneck: you prompt every step, watch the output, run checks, and stitch pull requests together by hand. Leitwerk shifts your role from writing boilerplate line by line to **owning requirements, architecture, and final release decisions**.
 
-## Getting Started: Two Entry Paths
+At the same time, simply letting coding agents run unattended fails in predictable ways: agents grade their own homework, edit tests to make checks pass, burn tokens in endless retry loops, leak secrets, or let architecture rot over time. Leitwerk combines **automated delivery** with **deterministic engineering guardrails**:
 
-Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adopting an existing repository (Path B) is possible, but requires upfront structural and specification work before the automated loop can run cleanly.
+- **Locked requirements:** You write and approve the specifications. Coding agents can read them, never rewrite them.
+- **Independent second-model review:** One AI model family writes the code; a different AI model family audits requirements, writes blind tests, and reviews every change.
+- **Hidden acceptance tests:** Final end-to-end tests stay completely out of the coding agent's sight until release checks run.
+- **Automated architecture and secret checks:** Fast, deterministic rules check file sizes, module boundaries, anti-patterns, and leaked secrets before any code is pushed or reviewed.
+- **Right-sized workflows:** Use the full spec-driven pipeline for new features, or a single one-shot command (`leitwerk task`) for small bugfixes and maintenance tasks.
+- **Configurable safety and speed:** Pick your isolation runtime (`podman`, `bwrap`, or `unboxed`) and automation level (manual, sequential queue, or parallel worktrees).
+- **Install once, reuse across projects:** Keep the engine in one central `uv` CLI (`leitwerk`). Product repositories hold only their own specs, code, and toolchain, and pull updates with `leitwerk upgrade`.
+
+---
+
+## 1. Getting Started: Two Entry Paths
+
+Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adopting an existing repository (Path B) is supported, but requires upfront structural and specification preparation before automated tasks run cleanly.
 
 ### Path A (Primary, Recommended): Starting a New Project (Greenfield)
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.5.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.6.0
 
-# 2. Initialize a new repository and bootstrap the factory shell (pure Python, no shell scripts)
+# 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
 git init -b main
 
@@ -35,7 +40,7 @@ leitwerk init
 leitwerk init --runtime podman --forge github --forge-owner @your-handle --setup-forge
 #   Bubblewrap (fast Linux kernel sandbox, no container image build):
 leitwerk init --runtime bwrap --forge github --forge-owner @your-handle --setup-forge
-#   Unboxed (zero-setup host execution, uses existing CLI logins directly, no sandbox):
+#   Unboxed (zero-setup host run, uses existing CLI logins directly, no sandbox):
 leitwerk init --runtime unboxed --unsafe --forge github --forge-owner @your-handle --setup-forge
 
 # 3. Verify your selected runtime and isolation locks
@@ -46,47 +51,80 @@ leitwerk selftest
 leitwerk auth-agy
 leitwerk auth-claude
 
-# 5. Check your status and follow the single next command to author Baseline 1
+# 5. See where the project stands and follow the exact next command
 leitwerk status
 leitwerk dashboard --open
 ```
 
 > [!TIP]
-> `--runtime podman` automatically builds the layered project containers (`--no-build-containers` skips the build). `--forge` accepts `github` or `none` today and reserves `gitlab`, `gitea`, and `jira` for future forge adapters. You can change the isolation backend later at any time with `leitwerk runtime`.
+> `--runtime podman` automatically builds the layered project containers (`--no-build-containers` skips the build). `--forge` accepts `github` or `none` today and reserves `gitlab`, `gitea`, and `jira` for future forge adapters. You can switch runtimes at any time with `leitwerk runtime`.
 
 ### Path B (Secondary): Onboarding an Existing Repository (Brownfield)
 
 > [!NOTE]
-> Existing repositories are **not** Leitwerk's primary optimization target. Because Leitwerk enforces strict path boundaries, frozen specifications, and isolated build/test seams, you must prepare an existing codebase before running automated slices.
+> Existing repositories are **not** Leitwerk's primary optimization target. Because Leitwerk enforces strict path boundaries, frozen specifications, and isolated build/test seams, prepare an existing codebase before running automated tasks.
 
-Complete these manual preparation steps after installing `leitwerk` and running `leitwerk init` inside a branch of your existing repository:
+Complete these manual preparation steps after installing `leitwerk` and running `leitwerk init` on a branch of your existing repository:
 
 1. **Align directory boundaries (`product/` and `tests/component/`):**
    - Leitwerk's mount matrix and host path guards assume application code and unit tests live under `product/` and black-box component tests live under `tests/component/`.
-   - Move existing source trees into `product/` (or plan a clean migration PR) so implementer agents only ever receive write access to `product/`.
+   - Move existing source trees into `product/` (or plan a clean migration PR) so coding agents only ever receive write access to `product/`.
 2. **Backfill the binding contract (`specs/`):**
-   - Capture the existing system's core goals and non-goals in `specs/hlr.yaml`.
-   - Document already-settled tech stack and interface choices as `accepted` ADRs in `specs/adr/` so agents respect existing architecture instead of rewriting it.
+   - Capture the existing product's core goals and non-goals in `specs/hlr.yaml`.
+   - Record settled tech-stack and architecture choices as `accepted` ADRs in `specs/adr/`, and turn key layer boundaries into deterministic rules in `.leitwerk/config/fitness.toml`.
    - Define domain terms in `specs/glossary.yaml`, derive requirements for upcoming work, and freeze Baseline 1 with `leitwerk gate entry --baseline baseline-1`.
 3. **Wire your existing runtime and build environment:**
-   - **If you want full container isolation (`podman`, default):** Port the language compilers and SDKs from your existing `Dockerfile`, devcontainer, or CI setup into the project-owned `.leitwerk/containers/Containerfile.toolchain`, then run `leitwerk build-containers`.
-   - **If you want to start immediately with your host toolchain:** Switch to `leitwerk runtime bwrap` (Linux kernel sandbox, no container image build) or `leitwerk runtime unboxed --unsafe` (uses your host toolchain and existing CLI logins directly, no sandbox).
-   - Map your existing lint, build, and test commands into `.leitwerk/config/product.toml` and verify them end-to-end with `leitwerk product-check --in-container --build` (or `leitwerk product-check` on host).
+   - **Full container isolation (`podman`):** Port compilers and SDKs from your existing `Dockerfile`, devcontainer, or CI setup into the project-owned `.leitwerk/containers/Containerfile.toolchain`, then run `leitwerk build-containers`.
+   - **Reuse your host toolchain immediately:** Switch to `leitwerk runtime bwrap` (Linux kernel sandbox, no image build) or `leitwerk runtime unboxed --unsafe` (direct host execution, no sandbox).
+   - Map your existing lint, build, and test commands into `.leitwerk/config/product.toml` and verify with `leitwerk product-check --in-container --build` (or `leitwerk product-check` on host).
 4. **Reconcile existing GitHub Actions workflows:**
-   - `leitwerk init` adds thin reusable workflow wrappers (`pr-gate.yml`, `ci.yml`, `nightly.yml`, `release.yml`, `dispatch.yml`). Review your pre-existing `.github/workflows/` files to avoid duplicate CI jobs or conflicting branch-protection check names.
-   - Confirm the isolated orphan branch `holdout/main` was created and push it (`git push origin holdout/main`).
-5. **Start conservatively at Flight Level `manual`:**
-   - Keep Flight Level at `manual` and run your first slices with `leitwerk ticket --issue <nr> --no-auto-merge` until the contract, toolchain, and review loop are proven against your existing code.
+   - `leitwerk init` installs thin reusable workflow wrappers (`pr-gate.yml`, `ci.yml`, `nightly.yml`, `release.yml`, `dispatch.yml`). Review your pre-existing `.github/workflows/` files to avoid duplicate CI jobs or conflicting required check names.
+   - Push the isolated orphan branch `holdout/main` (`git push origin holdout/main`).
+5. **Start conservatively:**
+   - Start with small maintenance PRs via `leitwerk task` or manual slices (`leitwerk ticket --issue <nr> --no-auto-merge`) until the contract, toolchain, and review loop are proven on your codebase.
 
 ### Upgrading Leitwerk in Any Project
-To pull future improvements from a new Leitwerk release without touching your `specs/`, `product/`, `Containerfile.toolchain`, `product.toml`, `ratchet.json`, or project-specific skills:
+Pull future factory improvements without touching `specs/`, `product/`, `Containerfile.toolchain`, `product.toml`, `fitness.toml`, `ratchet.json`, or custom skills:
 
 ```bash
 uv tool upgrade leitwerk
 leitwerk upgrade
 ```
 
-## 1. Repository Layout and Container Isolation
+---
+
+## 2. Two Daily Working Modes: Full Spec Flow vs. Fast-Track
+
+Not every change needs a full specification freeze. Leitwerk gives you two disciplined paths so you never feel forced to bypass the factory for a small fix:
+
+| Mode | Command | Best For | Pipeline | Merge Policy |
+| :--- | :--- | :--- | :--- | :--- |
+| **Fast-Track (One-Shot)** | `leitwerk task "..."` or `leitwerk task --issue <nr>` | Small bugfixes, chores, refactors (`<= 8` files, `<= 300` diff lines) | `implementer` -> scope guard -> `fitness` & secret scan -> second-model `reviewer` (max 2 attempts) | **Always human merge** (`require_human_merge = true`) |
+| **Full Spec Workflow** | `leitwerk ticket --issue <nr>` or `leitwerk fly` | New features, baselines, multi-slice architecture work | Frozen `specs/` -> `planner` -> `implementer` -> `fitness` & secret scan -> second-model `reviewer` -> hidden `holdout/main` at release | Manual (`--no-auto-merge`) or auto-merge on approval |
+
+### Fast-Track One-Shot Tasks (`leitwerk task`)
+Fix a bug or run a small refactor in a single command without running `ticket-slicer`, without re-freezing `baseline.lock.json`, and without a separate planner step:
+
+```bash
+# Run from a short prompt (opens a [FAST-TRACK] PR for human review)
+leitwerk task "Fix crash on empty CSV input and add regression test"
+
+# Run directly from an existing GitHub bug report issue
+leitwerk task --issue 14
+
+# Preview scope caps or keep changes on a local task/* branch only
+leitwerk task "Clean up parser error messages" --dry-run
+leitwerk task "Clean up parser error messages" --local
+```
+
+Fast-track is **never** an unguarded backdoor:
+- `specs/` and `specs/adr/` remain strictly read-only. If a task requires changing requirements or architecture, the agent or reviewer halts and points you to the full spec workflow.
+- Hard deterministic limits in `.leitwerk/config/budgets.toml` (`[fast_track]`: `max_changed_files = 8`, `max_diff_lines = 300`, `max_iterations = 2`) halt oversized changes **before** spending review tokens.
+- Deterministic fitness checks and secret scanning run before any push or review, and a different AI model family still reviews the final diff.
+
+---
+
+## 3. Repository Layout and Pluggable Isolation Runtimes
 
 ![Repository layout and Rootless Podman container isolation](assets/repo-and-isolation.png)
 
@@ -101,9 +139,9 @@ your-project/                       # Branch: main
 │   ├── roles/                      # 11 role cards (YAML mounts + skills, <= 40 lines)
 │   └── skills/<name>/SKILL.md      # 23 core skills + project stack/security/testing skills
 ├── .github/                        # Issue forms, CODEOWNERS, thin reusable workflow wrappers
-├── .leitwerk/                      # Project config (product.toml, roles.toml, budgets.toml, ratchet.json),
-│                                   # registries, Containerfiles, version.toml, managed-files.json
-├── specs/                          # Single read-only contract (HLR, reqs, glossary, ADRs, spec, lock)
+├── .leitwerk/                      # Project config (product.toml, fitness.toml, roles.toml,
+│                                   # budgets.toml, ratchet.json), registries, Containerfiles
+├── specs/                          # Read-only contract (HLR, reqs, glossary, ADRs, spec, lock)
 ├── product/                        # Application code + unit tests (writable for implementer only)
 └── tests/component/                # Independent black-box component tests (read-only for implementer)
 
@@ -112,18 +150,12 @@ Branch holdout/main                 # Isolated orphan branch (zero shared Git hi
 └── tests/                          # Locked E2E acceptance tests (mounted at Exit Gate only)
 ```
 
-### Core Isolation Guarantees
-- **Host holds Git and secrets:** Agent containers never receive `.git`, `GH_TOKEN`, or `~/.ssh`.
-- **Hardened Rootless Podman:** Every role runs with `--read-only --cap-drop=ALL --security-opt=no-new-privileges --userns=keep-id` on a `.git`-free snapshot with strict `:ro` and `:rw` mounts.
-- **Persistent isolated OAuth:** `leitwerk auth-agy` and `leitwerk auth-claude` store credentials under `~/.local/share/leitwerk/` outside any Git repo and persist rotated refresh tokens cleanly after each run.
-- **Honest network boundary:** Verification containers run with `--network=none`. Agent containers run with `network: unrestricted` so CLIs reach LLM endpoints.
-
 ### Pluggable Execution Runtimes (`podman`, `bwrap`, `unboxed`)
-Leitwerk separates workspace staging and host path guards from the execution backend. Select the isolation tier that fits your machine in `.leitwerk/config/budgets.toml` (`[container].runtime`) or via CLI:
+Leitwerk separates workspace staging and host path guards from the execution backend. Select the isolation tier that fits your machine during `leitwerk init --runtime ...` or switch later in `.leitwerk/config/budgets.toml` (`[container].runtime`):
 
 | Runtime | Isolation Level | Setup Required | Key Behavior |
 | :--- | :--- | :--- | :--- |
-| **`podman`** *(default)* | **High** (Rootless OCI container + cgroups + kernel `EROFS`) | `leitwerk build-containers` + `auth-agy` / `auth-claude` | Reproducible `Containerfile.toolchain`, `--read-only`, `--cap-drop=ALL`, `--network=none` on verify, RAM/CPU/PID limits |
+| **`podman`** *(default)* | **High** (Rootless OCI container + cgroups + kernel `EROFS`) | Automatic on `leitwerk init --runtime podman` + one-time `auth-agy` / `auth-claude` | Reproducible `Containerfile.toolchain`, `--read-only`, `--cap-drop=ALL`, `--network=none` on verify, RAM/CPU/PID limits |
 | **`bwrap`** | **Medium-High** (Linux Bubblewrap kernel namespaces + `EROFS`) | Install `bubblewrap`; **no container image build** | Starts in ~15 ms, uses host toolchain directly, kernel `--ro-bind` on OS and `specs/`, `--unshare-net` on verify, isolated `agent_home` |
 | **`unboxed`** *(unsafe)* | **Low** (no container or kernel sandbox) | **Zero setup** (uses existing host `agy` / `claude` logins and toolchain directly) | Runs in `.git`-free staged `workspace/` with `chmod a-w` soft-guard on `:ro` trees, strips `GH_TOKEN`/`SSH_AUTH_SOCK`, still enforces host `apply_verified_changes()` path guard; requires `--unsafe` |
 
@@ -134,61 +166,71 @@ leitwerk runtime bwrap            # fast Linux Bubblewrap kernel sandbox (no ima
 leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints warning)
 ```
 
-## 2. Roles, Cross-Vendor Independence, and Handoffs
+---
+
+## 4. Independent AI Roles and Handoffs
 
 ![Factory roles, model independence, gates, and feedback loops](assets/roles-and-loops.png)
 
-Hard rule: **Author != Verifier != Merger**, and **builder model family != verifier and test-author model family** (enforced by `leitwerk validate` from `.leitwerk/config/roles.toml`). Model Family A (`agy` / Gemini) handles specs, planning, and implementation; Model Family B (`claude` / Sonnet) handles independent audits, blind tests, and PR reviews.
+Hard rule: **Author != Verifier != Merger**, and **builder model family != verifier and test-author model family** (enforced deterministically by `leitwerk validate` from `.leitwerk/config/roles.toml`). Model Family A (`agy` / Gemini) handles specs, planning, and implementation; Model Family B (`claude` / Sonnet) handles independent audits, blind tests, and PR reviews.
 
 ![Inner ticket loop handoff across trigger, host orchestrator, ephemeral Podman containers, and GitHub outcomes](assets/inner-loop-handoff.png)
 
 Agents never share a chat session and never poll GitHub:
-1. **Trigger:** Run `leitwerk ticket --issue <nr>` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted Podman runner).
-2. **Host-mediated loop (`planner` -> `implementer` -> `reviewer`):** Each role runs in a fresh ephemeral container layered with your project's `Containerfile.toolchain`, returning JSON validated directly against its skill `schema.json`.
-3. **Structured guards:** On `changes_requested`, findings loop back to a fresh `implementer` container up to `max_iterations_per_ticket` or `max_runtime_seconds_per_run`, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
+1. **Trigger:** Run `leitwerk ticket --issue <nr>`, `leitwerk task "..."`, or `leitwerk fly` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted runner).
+2. **Host-mediated loop:** Each role runs in a fresh isolated workspace with its own strict `:ro` / `:rw` mounts and returns JSON validated directly against its skill `schema.json`.
+3. **Structured guards:** Deterministic fitness and secret checks run before any PR push or review. On `changes_requested`, findings loop back to a fresh `implementer` run up to the iteration/runtime budget, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
 
-## 3. Visibility, Mission Control, and Central KPIs
+---
 
-Every operator sees in 3 seconds where the project stands, what is done, what is blocked, and which single command comes next, with zero running servers and zero log bloat in Git:
+## 5. Stopping Long-Term Tech Debt (`leitwerk fitness`)
 
-| View | Command | What It Shows |
-| --- | --- | --- |
-| **Terminal compass** | `leitwerk status` | Current phase (1 to 5), slice progress bar, HLR/REQ/ticket tree, KPIs, and the single next command |
-| **GitHub Mission Control** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Factory Mission Control`) updated in-place with a colored Mermaid traceability graph (`HLR -> REQ -> Slice / PR`), ticket table, and KPIs |
-| **Local HTML Mission Control** | `leitwerk dashboard --open` | Self-contained single-file HTML dashboard (`~/.local/share/leitwerk/dashboards/`) with 5-phase stepper, KPI cards, slice Kanban board, and traceability matrix |
-| **Central KPI report** | `leitwerk kpi` | First-pass yield, HALT rate, average duration, token usage, and tracked cost from `~/.local/share/leitwerk/metrics/<repo>.jsonl` |
+High agent throughput creates a well-known risk: over months of PRs, coding agents silently erode module boundaries, bloat files into 2,000-line monoliths, introduce anti-patterns, or leak credentials.
 
-![Local HTML Mission Control dashboard showing next action, 5-phase stepper, KPI cards, slice Kanban board, and requirements traceability](assets/mission-control-dashboard.png)
+Leitwerk enforces **project-owned, polyglot architectural fitness functions** in `.leitwerk/config/fitness.toml` (never overwritten by `leitwerk upgrade`):
 
-Every PR opened by `leitwerk ticket` updates its PR body **in-place** (zero comment spam) with a status alert banner, 4-column KPI bar, pipeline timeline, changed files, and collapsible full step notes:
+```toml
+[size_limits]
+max_file_lines = 600
+exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
 
-![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
+[security]
+block_secrets = true  # blocks AWS keys, GitHub PATs, private keys, API keys
 
-## 4. Guided Stack and Domain Skill Onboarding
+[[boundary_rules]]
+id = "ADR-0002-core-no-ui"
+description = "Core domain must never import UI or CLI modules."
+paths = ["product/src/core/**"]
+forbid_patterns = ["\\b(from|import|use|require)\\b.*\\b(ui|cli)\\b"]
 
-Leitwerk ships with **23 core skills** (`.agents/skills/`), including **`token-efficiency`** (active on `planner`, `implementer`, and `reviewer`) and **`bootstrap-skills`**. Once your first architecture ADR picks the product language and stack, run:
+[[pattern_rules]]
+id = "no-rust-unwrap-in-src"
+description = "Handle errors explicitly in production code."
+paths = ["product/src/**/*.rs"]
+exclude_paths = ["product/src/**/*_test.rs"]
+forbid_patterns = ["\\.unwrap\\("]
 
-```bash
-leitwerk bootstrap-skills
+[[command_checks]]
+id = "native-linter"
+command = ["lint-imports"]
 ```
 
-This starts a guided 5-branch `/grill-me` interview (one question at a time) to add only the minimal project-specific skills you actually need:
-1. Language and framework idioms (`<lang>-idioms` + `.leitwerk/config/product.toml` + optional container toolchain)
-2. OWASP / ASVS security review tailored to your real attack surface
-3. Domain and data-format invariants (at most 1 concise skill)
-4. Verification tactics beyond unit tests (property-based testing, fuzzing, golden files)
-5. Token budget and compact test output flags
+Where `leitwerk fitness` runs automatically:
+- **Locally on demand:** `leitwerk fitness` (or `leitwerk fitness --json`)
+- **Inside every agent loop (`leitwerk ticket` and `leitwerk task`):** Runs deterministically right after `implementer` finishes and **before** pushing code or spending Claude review tokens. Violations bounce straight back to `implementer`.
+- **In GitHub Actions (`reusable-pr-gate.yml` and `reusable-ci.yml`):** Blocks every PR that leaks secrets, exceeds file limits, or breaks an ADR boundary with zero AI cost.
+- **With real coverage/mutation ratchets:** Feed JSON metrics from any language's coverage or mutation tool into `leitwerk ratchet check --metrics-file coverage.json` and `leitwerk ratchet update --metrics-file coverage.json`.
 
-`leitwerk validate` enforces **OWASP AST10** safety checks across all skills (blocking pipe-to-shell installers, SSH key reads, token exfiltration, and credential reads) plus zero orphan skills and hard line caps.
+---
 
-## 5. Polyglot Toolchains, CI Product Checks, and Staging Excludes
+## 6. Polyglot Toolchains, CI Product Checks, and Staging Excludes
 
 Leitwerk itself is written in Python, but product repositories have zero Python requirement and can mix any number of languages (for example Rust backend + TypeScript frontend + C++ library).
 
 ### Two-Layer Container Architecture (Zero Upgrade Conflicts)
-- **Base layer (Leitwerk-managed, auto-updated by `leitwerk upgrade`):** `.leitwerk/containers/Containerfile.agent` and `.leitwerk/containers/Containerfile.verify` install only the harness dependencies (Debian slim, `dbus`, `gnome-keyring`, `ripgrep`, `jq`, `python3`, `entrypoint.sh`).
+- **Base layer (Leitwerk-managed, auto-updated by `leitwerk upgrade`):** `.leitwerk/containers/Containerfile.agent` and `.leitwerk/containers/Containerfile.verify` install only harness dependencies.
 - **Project toolchain layer (Project-owned, never overwritten):** `.leitwerk/containers/Containerfile.toolchain` starts with `ARG BASE_IMAGE=...` / `FROM ${BASE_IMAGE}`. Add all compilers and SDKs your product needs in this one file.
-- Run `leitwerk build-containers` to build both per-project images (`localhost/<project>-agent:latest` and `localhost/<project>-verify:latest`) cleanly without colliding with other Leitwerk projects on the same host.
+- Run `leitwerk build-containers` to build per-project images (`localhost/<project>-agent:latest` and `localhost/<project>-verify:latest`) cleanly without colliding with other Leitwerk projects on the same host.
 
 ### Polyglot `product.toml` and Automatic CI Parity
 Configure one or multiple languages and single-step or multi-step commands in `.leitwerk/config/product.toml`:
@@ -212,87 +254,88 @@ component_test = [["cargo", "test", "--test", "component"]]
 ```
 
 - Run checks locally on host or inside the project toolchain container: `leitwerk product-check --in-container --build`.
-- GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips cleanly in < 1 second while `[commands]` is still empty).
-- Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during container staging, change hashing, host apply, and `leitwerk validate`.
+- GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips in < 1 second while `[commands]` is still empty).
+- Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during staging, change hashing, host apply, `leitwerk fitness`, and `leitwerk validate`.
 
-## 6. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
+---
+
+## 7. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
 
 ### How Leitwerk Works by Default
 Out of the box, Leitwerk starts at Flight Level **`manual`**. Nothing runs on its own and nothing executes in parallel:
-- You explicitly trigger one vertical slice at a time with `leitwerk ticket --issue <nr>` (or by adding the `run:agent` label on GitHub).
-- That single ticket runs its isolated `planner -> implementer -> reviewer` loop, opens or updates one Pull Request, and stops.
+- You explicitly trigger one task at a time with `leitwerk ticket --issue <nr>` or `leitwerk task "..."`.
 - `leitwerk fly` intentionally refuses to start while Flight Level is `manual`, so you can never launch an automated batch by accident.
 
 ### Available Flight Levels
 
 | Flight Level | Execution Model | Parallelism | Default Auto-Merge | Best Used For |
 | :--- | :--- | :---: | :---: | :--- |
-| **`manual`** *(default)* | Explicit single ticket (`leitwerk ticket --issue <nr>`) | `1` | Off | First 5 slices of a project, risky architecture slices, learning the workflow |
-| **`queue`** | Sequential autopilot (`leitwerk fly`): works through all open, unblocked DAG slices one after another | `1` | Off | Hands-off overnight runs with zero parallel merge-conflict risk |
-| **`fleet`** | Parallel autopilot (`leitwerk fly`): runs independent DAG slices concurrently in isolated `git worktrees` | `max_parallel` (default `2`, up to `8`) | On | Larger baselines with multiple independent modules |
+| **`manual`** *(default)* | Explicit single ticket (`leitwerk ticket --issue <nr>`) | `1` | Off | First 5 slices of a project, risky architecture tasks, learning the workflow |
+| **`queue`** | Sequential autopilot (`leitwerk fly`): works through all open, unblocked dependency-graph tickets one after another | `1` | Off | Hands-off overnight runs with zero parallel merge-conflict risk |
+| **`fleet`** | Parallel autopilot (`leitwerk fly`): runs independent tickets concurrently in isolated `git worktrees` | `max_parallel` (default `2`, up to `8`) | On | Larger baselines with multiple independent modules |
 
 ### Operational Effects and Built-in Safety Guardrails
-Switching to `queue` or `fleet` changes how slices are scheduled and protected:
-- **Isolated `git worktrees`:** Each worker launched by `leitwerk fly` runs inside its own detached temporary `git worktree` and cleans it up on exit. Your main working directory is never modified or left dirty.
-- **DAG dependency ordering:** A slice is only eligible once every slice listed under `### Dependencies` is closed.
-- **Automatic `allowed_paths` disjointness (`check_path_disjoint = true`):** In `fleet` mode, two open slices without a dependency edge still run sequentially if their `### Allowed Write Paths` overlap (or if either slice leaves paths unspecified). Only slices with strictly disjoint write paths run at the same time, preventing merge conflicts.
-- **Cross-process OAuth lock and serialized reviews:** All parallel workers coordinate OAuth reads and refresh-token persistence via `fcntl.flock` under `~/.local/share/leitwerk/locks/`. By default (`max_concurrent_reviews = 1`), Claude `reviewer` calls serialize cleanly while Gemini `planner` and `implementer` containers run in parallel, protecting your Claude quota and refresh tokens.
-- **Deterministic stop rules:**
-  - **Exit code `3` (quota/rate limit)** or **Exit code `4` (expired OAuth):** `leitwerk fly` pauses immediately without starting more tickets.
-  - **Exit code `2` (`gate:halt`):** The failing slice is halted and its dependent slices stay blocked. Independent slices finish unless `--stop-on-halt` is passed.
-  - **Auto-merge wait loop:** When `auto_merge = true`, `leitwerk fly` waits between waves (`poll_interval_seconds`) for GitHub to merge approved PRs before launching dependent waves.
+- **Isolated `git worktrees`:** Each worker runs inside its own detached temporary `git worktree` and cleans it up on exit. Your main working directory is never left dirty.
+- **Dependency ordering:** A ticket is only eligible once every dependency listed under `### Dependencies` is closed.
+- **Automatic `allowed_paths` disjointness (`check_path_disjoint = true`):** In `fleet` mode, two independent tickets still run sequentially if their write paths overlap (or if either ticket leaves paths unspecified), preventing merge conflicts.
+- **Cross-process OAuth lock and serialized reviews:** Parallel workers coordinate OAuth credential persistence via `fcntl.flock` under `~/.local/share/leitwerk/locks/`. By default (`max_concurrent_reviews = 1`), Claude `reviewer` calls serialize cleanly while Gemini `planner` and `implementer` runs execute in parallel.
+- **Deterministic stop rules:** Exit `3` (quota) or `4` (expired OAuth) pauses `leitwerk fly` immediately. Exit `2` (`gate:halt`) blocks dependent tickets and stops immediately if `--stop-on-halt` is set.
 
 ### How to Configure and Run Flight Levels
-Flight Level settings are stored in your project-owned `.leitwerk/config/budgets.toml` under `[flight]` (never overwritten by `leitwerk upgrade`):
-
-```toml
-[flight]
-level = "manual"            # manual | queue | fleet
-max_parallel = 1            # 1 for manual/queue, 2..8 for fleet
-auto_merge = false          # default false in manual/queue, true in fleet
-check_path_disjoint = true  # serialize overlapping allowed_paths
-max_concurrent_reviews = 1  # serialize reviewer runs across fleet workers
-poll_interval_seconds = 30  # wait interval between waves for GitHub auto-merge
-```
-
-Use the CLI to inspect, switch, dry-run, or run the autopilot:
+Stored in `.leitwerk/config/budgets.toml` under `[flight]` (never overwritten by `leitwerk upgrade`):
 
 ```bash
-# Inspect current flight level (also shown in 'leitwerk status')
-leitwerk flight-level
-
-# Switch to sequential autopilot (1 slice at a time, manual PR merge)
-leitwerk flight-level queue
-
-# Switch to parallel fleet autopilot (up to 3 disjoint worktrees, auto-merge on)
-leitwerk flight-level fleet --max-parallel 3
-
-# Preview planned execution waves and blocked slices (0 LLM tokens!)
-leitwerk fly --milestone baseline-1 --dry-run
-
-# Run one wave only, or run the full baseline queue/fleet
-leitwerk fly --milestone baseline-1 --once
+leitwerk flight-level                           # inspect current level (also in 'leitwerk status')
+leitwerk flight-level queue                     # sequential autopilot (manual PR merge)
+leitwerk flight-level fleet --max-parallel 3    # parallel disjoint worktrees (auto-merge on)
+leitwerk fly --milestone baseline-1 --dry-run   # preview planned execution waves (0 LLM tokens!)
+leitwerk fly --milestone baseline-1 --once      # run one wave only
 leitwerk fly --milestone baseline-1 --stop-on-halt
-
-# Return to safe single-ticket manual mode at any time
-leitwerk flight-level manual
+leitwerk flight-level manual                    # return to safe single-ticket manual mode
 ```
 
-## 7. Day-to-Day Operations (Common Tasks)
+---
 
-### Check Progress and Next Command
+## 8. Visibility, Mission Control, and Central KPIs
+
+See in 3 seconds where the project stands, what is done, what is blocked, and which single command comes next, with zero running servers and zero log bloat in Git:
+
+| View | Command | What It Shows |
+| :--- | :--- | :--- |
+| **Terminal compass** | `leitwerk status` | Current phase (1 to 5), active runtime & Flight Level, progress bar, HLR/REQ/ticket tree, KPIs, and the single next command |
+| **GitHub Mission Control** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Factory Mission Control`) updated in-place with a colored Mermaid traceability graph, ticket table, and KPIs |
+| **Local HTML Mission Control** | `leitwerk dashboard --open` | Self-contained single-file HTML dashboard (`~/.local/share/leitwerk/dashboards/`) with 5-phase stepper, KPI cards, Kanban board, and traceability matrix |
+| **Central KPI report** | `leitwerk kpi` | First-pass yield, HALT rate, average duration, token usage, and tracked cost from `~/.local/share/leitwerk/metrics/<repo>.jsonl` |
+
+![Local HTML Mission Control dashboard showing next action, 5-phase stepper, KPI cards, slice Kanban board, and requirements traceability](assets/mission-control-dashboard.png)
+
+Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in-place** (zero comment spam) with a status alert banner, KPI bar, pipeline timeline, changed files, and collapsible step notes:
+
+![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
+
+---
+
+## 9. Guided Stack and Domain Skill Onboarding
+
+Leitwerk ships with **23 core skills** (`.agents/skills/`), including **`token-efficiency`** and **`bootstrap-skills`**. Once your first architecture ADR chooses the product language and stack, run:
+
 ```bash
-leitwerk status
-leitwerk dashboard --open
+leitwerk bootstrap-skills
 ```
 
-### Build the Next Open Ticket
+This runs a guided 5-branch interview (one question at a time) to add only the minimal project-specific skills you actually need (language idioms, OWASP/ASVS security review, domain invariants, verification tactics, and token budget). `leitwerk validate` enforces **OWASP AST10** safety checks across all skills plus zero orphan skills and strict line caps.
+
+---
+
+## 10. Day-to-Day Quick Reference
+
+### Quick Bugfix or Maintenance Task (Fast-Track)
 ```bash
-leitwerk ticket --issue 1 --no-auto-merge   # inspect and merge first 5 slices manually
-leitwerk ticket --issue 2                   # enables GitHub auto-merge once approved
+leitwerk task "Fix crash on empty input and add regression test"
+leitwerk task --issue 14
 ```
 
-### Add a New Feature or Change a Requirement
+### Add a New Feature or Change a Requirement (Full Spec Flow)
 1. Edit `specs/hlr.yaml` (by hand or via `agy -i "Help me draft specs/hlr.yaml using /grill-me."`).
 2. Run `leitwerk grill` to update glossary, ADRs, derived requirements, and `specs/spec.md`.
 3. Cross-check and freeze the baseline:
@@ -300,7 +343,7 @@ leitwerk ticket --issue 2                   # enables GitHub auto-merge once app
    leitwerk run spec-auditor --skill consistency-check --prompt "Cross-check specs/ before baseline freeze."
    leitwerk gate entry --baseline baseline-1
    ```
-4. For Baseline 1 (or stack changes), run `leitwerk bootstrap-skills`.
+4. For Baseline 1 (or stack changes), run `leitwerk bootstrap-skills` and codify ADR boundaries in `.leitwerk/config/fitness.toml`.
 5. Turn the frozen spec into GitHub issues and blind tests:
    ```bash
    leitwerk run ticket-slicer --skill slice-tickets --prompt "Split frozen specs/ into small vertical feature tickets." > /tmp/slices.json
@@ -308,25 +351,16 @@ leitwerk ticket --issue 2                   # enables GitHub auto-merge once app
    leitwerk run component-test-author --skill write-component-tests --prompt "Write black-box component tests for component-level REQ-IDs."
    leitwerk run holdout-test-author --skill write-holdout-tests --prompt "Write locked E2E acceptance tests (>= 30% HLR-only) and update manifest.yaml."
    ```
-6. Build each open ticket with `leitwerk ticket --issue <nr>`.
-
-### Report and Fix a Bug
-1. Open a GitHub Issue using `.github/ISSUE_TEMPLATE/defect.yml`.
-2. Triage with `defect-analyst` (`triage-defect`), build the fix + regression test via `leitwerk ticket --issue <nr>`, and run `escape-analysis` (change shared factory rules only on a proven shared process or harness gap).
+6. Build manually (`leitwerk ticket --issue <nr>`) or via autopilot (`leitwerk fly --milestone baseline-1`).
 
 ### Handle a Stopped Run (`HALT` vs `PAUSED`)
-- **Exit code `2` (`gate:halt`):** Spec conflict, 3 identical structured findings, timeout, or error. Read the Halt comment and PR Run Summary, decide in the issue, remove `gate:halt`, restore `status:open`, and re-run.
+- **Exit code `2` (`gate:halt`):** Spec conflict, scope cap, fitness violation, 3 identical findings, or timeout. Read the Halt comment / PR Run Summary, decide in the issue, remove `gate:halt`, restore `status:open`, and re-run.
 - **Exit code `3` (`PAUSED`, quota/rate limit):** Wait for provider reset and re-run (no strikes burned).
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
 
-### Upgrade Leitwerk in an Existing Project
-```bash
-uv tool upgrade leitwerk
-leitwerk upgrade
-```
-Updated core skills, rules, base containerfiles, and reusable workflow version pins land cleanly while project-owned files (`Containerfile.toolchain`, `product.toml`, `specs/`, `product/`, custom skills) and locally modified files are preserved (`SKIPPED` unless `--force`).
+---
 
-## 8. Current Platform Support and Limitations
+## 11. Current Platform Support and Limitations
 
 Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 
@@ -334,9 +368,9 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | Status | Target | Details |
 | :---: | --- | --- |
 | ✅ | **GitHub** | `gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned Mission Control issue |
-| ❌ | **GitLab** | Not yet implemented |
-| ❌ | **Gitea / Forgejo** | Not yet implemented |
-| ❌ | **Jira** | Not yet implemented |
+| ❌ | **GitLab** | Not yet implemented (`--forge gitlab` reserved) |
+| ❌ | **Gitea / Forgejo** | Not yet implemented (`--forge gitea` reserved) |
+| ❌ | **Jira** | Not yet implemented (`--forge jira` reserved) |
 
 ### Container and Execution Runtime
 | Status | Target | Details |
@@ -345,14 +379,14 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Bubblewrap (`bwrap`)** | Lightweight Linux kernel sandbox (`--ro-bind`, `--unshare-pid`, `--unshare-net`), zero image build, uses host toolchain directly |
 | ✅ | **Unboxed Mode (`unboxed`)** | Zero-setup direct execution using existing host CLI logins and toolchains (`--unsafe`, staged `cwd` + `chmod` soft-guard + stripped secrets + host path guard) |
 | ✅ | **Docker (Build and CI)** | `leitwerk build-containers` and `leitwerk product-check --in-container` (including GitHub Actions CI) |
-| ❌ | **Docker (Agent Loop)** | Local `planner`, `implementer`, and `reviewer` container loop currently uses Podman or `bwrap` |
+| ❌ | **Docker (Agent Loop)** | Local `planner`, `implementer`, and `reviewer` loop currently uses Podman, `bwrap`, or `unboxed` |
 | ❌ | **Lima / Colima** | Not yet implemented |
 
 ### Host Operating System
 | Status | Target | Details |
 | :---: | --- | --- |
-| ✅ | **Linux** | Host CLI binaries (`agy`, `claude`) bind-mounted `:ro` into Debian containers |
-| ❌ | **macOS** | Not yet implemented (Linux ELF bind-mounts into Debian containers are Linux-only today) |
+| ✅ | **Linux** | Full support for `podman`, `bwrap`, and `unboxed` |
+| ❌ | **macOS** | Sandboxed `podman`/`bwrap` ELF bind-mounts are Linux-only today (`unboxed` can run host CLIs without sandbox) |
 | ❌ | **Windows** | Not yet implemented |
 
 ### LLM Providers and Agent CLIs
@@ -364,11 +398,14 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ❌ | **Ollama / Local Models** | Not yet implemented |
 | ❌ | **OpenRouter** | Not yet implemented |
 
-### Polyglot Toolchains, Security, and Scaling
+### Polyglot Toolchains, Quality, Security, and Scaling
 | Status | Capability | Details |
 | :---: | --- | --- |
 | ✅ | **Polyglot project toolchains** | Layered `Containerfile.toolchain`, multi-command `product.toml`, CI `product-check`, build-cache staging excludes |
-| ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
-| ❌ | **Built-in secret scanner on agent diffs** | `gitleaks` / `trufflehog` gate before push |
+| ✅ | **Fast-track one-shot maintenance mode** | `leitwerk task` for small bugfixes/chores with scope caps, fitness checks, second-model review, and human merge |
+| ✅ | **Deterministic architectural fitness functions** | `leitwerk fitness` + project-owned `fitness.toml` (file size limits, polyglot ADR boundary rules, anti-patterns, native tool hooks, `--metrics-file` ratchet) |
+| ✅ | **Built-in secret scanner on `product/` and `tests/`** | Deterministic pre-push and PR CI scan for AWS keys, GitHub tokens, private keys, and API keys |
 | ✅ | **Parallel DAG slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
+| ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
+| ❌ | **Service sidecars / Digital Twins** | No built-in multi-container database, browser, or mock-API sidecar runner yet |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |

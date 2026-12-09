@@ -13,6 +13,7 @@ import yaml
 from leitwerk.config import (
     factory_state_dir,
     load_budgets_config,
+    load_fitness_config,
     load_product_profile,
     load_role_cards,
     load_roles_config,
@@ -313,6 +314,14 @@ def validate_registries(repo_root: Path, report: ValidationReport) -> None:
             load_product_profile(repo_root)
         except Exception as exc:
             report.errors.append(f"Invalid product.toml: {exc}")
+
+    fitness_path = state_dir / "config/fitness.toml"
+    if fitness_path.is_file():
+        report.checked_files += 1
+        try:
+            load_fitness_config(repo_root)
+        except Exception as exc:
+            report.errors.append(f"Invalid fitness.toml: {exc}")
 
     palette_path = state_dir / "config/diagram-palette.yaml"
     if palette_path.is_file():

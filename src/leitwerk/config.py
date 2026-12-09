@@ -9,6 +9,7 @@ import yaml
 
 from leitwerk.models import (
     BudgetsConfig,
+    FitnessConfig,
     ProductProfile,
     RatchetBaseline,
     RoleCard,
@@ -78,6 +79,14 @@ def load_product_profile(repo_root: Path) -> ProductProfile:
     path = factory_state_dir(repo_root) / "config/product.toml"
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     return ProductProfile.model_validate(raw)
+
+
+def load_fitness_config(repo_root: Path) -> FitnessConfig:
+    path = factory_state_dir(repo_root) / "config/fitness.toml"
+    if not path.is_file():
+        return FitnessConfig()
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    return FitnessConfig.model_validate(raw)
 
 
 def load_ratchet_baseline(repo_root: Path) -> RatchetBaseline:

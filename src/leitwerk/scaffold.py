@@ -115,7 +115,7 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
             ".leitwerk/containers/Containerfile.toolchain",
         ),
     ]
-    for cfg in ("roles.toml", "budgets.toml", "product.toml", "ratchet.json"):
+    for cfg in ("roles.toml", "budgets.toml", "product.toml", "fitness.toml", "ratchet.json"):
         pairs.append((TEMPLATES_DIR / "config" / cfg, f".leitwerk/config/{cfg}"))
     specs_base = TEMPLATES_DIR / "specs"
     if specs_base.is_dir():
@@ -304,13 +304,17 @@ def init_project(
     if ".leitwerk/config/budgets.toml" in report.skipped_existing:
         update_runtime_config(root, runtime=runtime)
 
-    # Seed project-owned Containerfile.toolchain for repos upgraded from v0.1.0.
-    toolchain_dst = root / ".leitwerk/containers/Containerfile.toolchain"
-    toolchain_src = TEMPLATES_DIR / "containers/Containerfile.toolchain"
-    if not toolchain_dst.is_file() and toolchain_src.is_file():
-        toolchain_dst.parent.mkdir(parents=True, exist_ok=True)
-        toolchain_dst.write_bytes(_render_template(toolchain_src, tokens))
-        report.created.append(".leitwerk/containers/Containerfile.toolchain")
+    # Seed newly introduced project-owned templates for repos upgraded from earlier versions.
+    for src_rel, dst_rel in (
+        ("containers/Containerfile.toolchain", ".leitwerk/containers/Containerfile.toolchain"),
+        ("config/fitness.toml", ".leitwerk/config/fitness.toml"),
+    ):
+        seed_dst = root / dst_rel
+        seed_src = TEMPLATES_DIR / src_rel
+        if not seed_dst.is_file() and seed_src.is_file():
+            seed_dst.parent.mkdir(parents=True, exist_ok=True)
+            seed_dst.write_bytes(_render_template(seed_src, tokens))
+            report.created.append(dst_rel)
 
     _write_version_toml(
         root,
@@ -413,13 +417,17 @@ def upgrade_project(
         new_hashes[rel_dst] = new_sha
         report.updated.append(rel_dst)
 
-    # Seed project-owned Containerfile.toolchain for repos upgraded from v0.1.0.
-    toolchain_dst = root / ".leitwerk/containers/Containerfile.toolchain"
-    toolchain_src = TEMPLATES_DIR / "containers/Containerfile.toolchain"
-    if not toolchain_dst.is_file() and toolchain_src.is_file():
-        toolchain_dst.parent.mkdir(parents=True, exist_ok=True)
-        toolchain_dst.write_bytes(_render_template(toolchain_src, tokens))
-        report.created.append(".leitwerk/containers/Containerfile.toolchain")
+    # Seed newly introduced project-owned templates for repos upgraded from earlier versions.
+    for src_rel, dst_rel in (
+        ("containers/Containerfile.toolchain", ".leitwerk/containers/Containerfile.toolchain"),
+        ("config/fitness.toml", ".leitwerk/config/fitness.toml"),
+    ):
+        seed_dst = root / dst_rel
+        seed_src = TEMPLATES_DIR / src_rel
+        if not seed_dst.is_file() and seed_src.is_file():
+            seed_dst.parent.mkdir(parents=True, exist_ok=True)
+            seed_dst.write_bytes(_render_template(seed_src, tokens))
+            report.created.append(dst_rel)
 
     _write_version_toml(
         root,

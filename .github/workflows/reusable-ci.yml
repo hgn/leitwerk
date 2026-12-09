@@ -29,12 +29,13 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Run Leitwerk validate, selftest (host mode), and ratchet check
+      - name: Run Leitwerk validate, fitness, selftest (host mode), and ratchet check
         env:
           HAS_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'ratchet:human-override') }}
         run: |
           LEITWERK=(uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" leitwerk)
           "${LEITWERK[@]}" validate --repo-root "$GITHUB_WORKSPACE"
+          "${LEITWERK[@]}" fitness --no-commands --repo-root "$GITHUB_WORKSPACE"
           "${LEITWERK[@]}" selftest --repo-root "$GITHUB_WORKSPACE" --allow-no-podman
           if [ "$HAS_OVERRIDE" = "true" ]; then
             "${LEITWERK[@]}" ratchet check --metrics-json '{"factory_validate_errors": 0.0}' --repo-root "$GITHUB_WORKSPACE" --allow-override

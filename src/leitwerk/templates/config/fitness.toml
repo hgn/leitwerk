@@ -1,0 +1,32 @@
+# Project-owned architectural fitness functions (NEVER overwritten by 'leitwerk upgrade').
+# Codify accepted ADRs and anti-rot checks here so every PR and agent run enforces them
+# deterministically across any language (Python, Rust, Go, TypeScript, C++, Java).
+
+[size_limits]
+max_file_lines = 600
+exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
+
+[security]
+# Built-in deterministic secret scanner on product/ and tests/ before push and in PR CI.
+block_secrets = true
+
+# Example ADR layer boundary rule (polyglot path glob + regex):
+# [[boundary_rules]]
+# id = "ADR-0002-core-no-ui"
+# description = "Core domain must never import UI or CLI modules."
+# paths = ["product/src/core/**"]
+# forbid_patterns = ["\\b(from|import|use|require)\\b.*\\b(ui|cli)\\b"]
+
+# Example anti-pattern rule:
+# [[pattern_rules]]
+# id = "no-rust-unwrap-in-src"
+# description = "Handle errors explicitly in production code."
+# paths = ["product/src/**/*.rs"]
+# exclude_paths = ["product/src/**/*_test.rs"]
+# forbid_patterns = ["\\.unwrap\\("]
+
+# Example native tool check (runs in 'leitwerk fitness' when configured):
+# [[command_checks]]
+# id = "import-linter"
+# description = "Enforce Python module contracts."
+# command = ["lint-imports"]

@@ -34,6 +34,8 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
 - Build layered project containers: `leitwerk build-containers`
 - Run polyglot product checks: `leitwerk product-check --in-container`
+- Run fast-track bugfix/maintenance task: `leitwerk task "Short task description"`
+- Run architectural fitness and secret checks: `leitwerk fitness`
 - Validate repo: `leitwerk validate`
 - Run factory selftest: `leitwerk selftest`
 - Check host setup: `leitwerk doctor`

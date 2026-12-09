@@ -30,6 +30,8 @@ from leitwerk.config import (
     load_role_cards,
     load_roles_config,
 )
+from leitwerk.fasttrack import run_fast_track_task
+from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.github import (
     JournalStep,
@@ -392,12 +394,20 @@ def validate_diff(
 @ratchet_app.command("check")
 def ratchet_check(
     metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
+    metrics_file: Annotated[
+        Path | None,
+        typer.Option("--metrics-file", help="Optional JSON file with coverage/mutation metrics"),
+    ] = None,
     allow_override: Annotated[bool, typer.Option("--allow-override")] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
     report = validate_repo(root)
     observed: dict[str, float] = {"factory_validate_errors": float(len(report.errors))}
+    if metrics_file is not None and metrics_file.is_file():
+        observed.update(
+            {k: float(v) for k, v in json.loads(metrics_file.read_text(encoding="utf-8")).items()}
+        )
     if metrics_json:
         observed.update({k: float(v) for k, v in json.loads(metrics_json).items()})
     res = evaluate_ratchet(root, observed, allow_override=allow_override)
@@ -412,12 +422,25 @@ def ratchet_check(
 
 @ratchet_app.command("update")
 def ratchet_update(
-    metrics_json: Annotated[str, typer.Option("--metrics-json")],
+    metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
+    metrics_file: Annotated[
+        Path | None,
+        typer.Option("--metrics-file", help="Optional JSON file with coverage/mutation metrics"),
+    ] = None,
     allow_override: Annotated[bool, typer.Option("--allow-override")] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
-    observed = {k: float(v) for k, v in json.loads(metrics_json).items()}
+    observed: dict[str, float] = {}
+    if metrics_file is not None and metrics_file.is_file():
+        observed.update(
+            {k: float(v) for k, v in json.loads(metrics_file.read_text(encoding="utf-8")).items()}
+        )
+    if metrics_json:
+        observed.update({k: float(v) for k, v in json.loads(metrics_json).items()})
+    if not observed:
+        typer.echo("ERROR: provide --metrics-json or --metrics-file.", err=True)
+        raise typer.Exit(code=2)
     res = update_ratchet(root, observed, allow_override=allow_override)
     if not res.ok:
         for reg in res.regressions:
@@ -1099,6 +1122,29 @@ def ticket(
             typer.echo(f"HALT in implementer: {reason}", err=True)
             raise typer.Exit(code=2)
 
+        # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
+        fit_report = run_fitness_checks(root)
+        if not fit_report.ok:
+            fit_feedback = fit_report.format_feedback()
+            strikes, should_halt = tracker.record(issue, f"fitness:{fit_feedback}")
+            if should_halt or attempt >= loop_budget.max_iterations_per_ticket:
+                reason = f"fitness/security gate failed ({strikes} strikes):\n{fit_feedback}"
+                if not no_github:
+                    journal_md = format_execution_journal(
+                        issue,
+                        branch,
+                        attempt,
+                        tracked_files,
+                        journal_steps,
+                        auto_merge_status="halted",
+                    )
+                    mark_issue_halt(root, issue, "fitness", reason, journal_md=journal_md)
+                record_kpi("halt", attempt)
+                typer.echo(f"HALT in fitness gate: {reason}", err=True)
+                raise typer.Exit(code=2)
+            feedback = "Fix these deterministic fitness/security violations:\n" + fit_feedback
+            continue
+
         if not no_github:
             set_issue_status(root, issue, "status:in-review")
             journal_md = format_execution_journal(
@@ -1316,6 +1362,104 @@ def kpi(
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
         typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command()
+def fitness(
+    no_commands: Annotated[
+        bool,
+        typer.Option("--no-commands", help="Skip external [[command_checks]] from fitness.toml"),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print structured JSON summary"),
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run deterministic architectural fitness functions and secret scans."""
+    root = _root(repo_root)
+    report = run_fitness_checks(root, run_commands=not no_commands)
+    if json_output:
+        payload = {
+            "ok": report.ok,
+            "checked_files": report.checked_files,
+            "max_observed_lines": report.max_observed_lines,
+            "fitness_violations": len(report.violations),
+            "violations": [v.format_line() for v in report.violations],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+    else:
+        for v in report.violations:
+            typer.echo(f"VIOLATION: {v.format_line()}", err=True)
+        if report.ok:
+            typer.echo(
+                f"OK: fitness checks passed ({report.checked_files} files checked, "
+                f"max lines={report.max_observed_lines}, 0 violations)."
+            )
+    if not report.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def task(
+    prompt: Annotated[
+        str | None,
+        typer.Argument(help="Short description of a small bugfix, refactor, or maintenance task"),
+    ] = None,
+    issue: Annotated[
+        str | None,
+        typer.Option("--issue", help="Optional existing GitHub issue number (e.g. bug report)"),
+    ] = None,
+    local_only: Annotated[
+        bool,
+        typer.Option("--local", help="Keep changes on a local task/* branch without pushing a PR"),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show planned fast-track scope limits without running"),
+    ] = False,
+    max_files: Annotated[
+        int | None,
+        typer.Option("--max-files", help="Override fast_track.max_changed_files limit"),
+    ] = None,
+    max_lines: Annotated[
+        int | None,
+        typer.Option("--max-lines", help="Override fast_track.max_diff_lines limit"),
+    ] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run a fast-track one-shot bugfix or maintenance task (implement -> fitness -> review)."""
+    root = _root(repo_root)
+
+    def _exec(
+        r: Path, role: str, role_prompt: str, issue_nr: str | None
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        return _execute_role(r, role, role_prompt, issue=issue_nr)
+
+    try:
+        res = run_fast_track_task(
+            root,
+            prompt=prompt,
+            issue_number=issue,
+            execute_role_fn=_exec,
+            local_only=local_only,
+            dry_run=dry_run,
+            max_files_override=max_files,
+            max_lines_override=max_lines,
+        )
+    except (ValueError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+    if dry_run:
+        typer.echo(res.summary)
+        return
+    if res.exit_code == 0:
+        pr_note = f" -> PR: {res.pr_url}" if res.pr_url else f" (local branch: {res.branch})"
+        typer.echo(f"OK: fast-track approved in {res.attempts} attempt(s){pr_note}")
+        return
+    typer.echo(f"STOPPED (exit {res.exit_code}): {res.summary}", err=True)
+    raise typer.Exit(code=res.exit_code)
 
 
 @app.command()

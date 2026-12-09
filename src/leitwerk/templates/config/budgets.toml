@@ -31,3 +31,10 @@ auto_merge = false
 check_path_disjoint = true
 max_concurrent_reviews = 1
 poll_interval_seconds = 30
+
+[fast_track]
+# Guardrails for one-shot maintenance tasks ('leitwerk task').
+max_changed_files = 8
+max_diff_lines = 300
+max_iterations = 2
+require_human_merge = true
