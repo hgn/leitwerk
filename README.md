@@ -1,31 +1,72 @@
 # Leitwerk
 
-Reusable, language-agnostic **agentic software factory shell** (Python / `uv`, Rootless Podman, orphan `holdout/main` E2E tests, cross-vendor second-model review, and Mission Control).
+**Leitwerk** is a reusable, language-agnostic **software factory harness** that turns human-approved specifications into independently verified software, one small vertical slice at a time.
 
-**Leitwerk** wraps any software repository (Python, Go, Rust, TypeScript, C++) with deterministic guardrails (*Leitplanken*), live progress visibility (*Leitstand*), and an automated vertical-slice build loop (*Werk*) without duplicating engine code into product repositories.
+### What Problem Does Leitwerk Solve?
+Autonomous coding agents fail in predictable ways as a codebase grows: they grade their own homework, edit tests or specs to make failing checks pass, accumulate context rot across long chats, and drift away from architectural decisions.
 
-## Quick Start (Any New or Existing Project)
+Leitwerk replaces ad-hoc agent prompting with **deterministic engineering boundaries**:
+- **Contract before code:** Specifications (`specs/`) are frozen with a SHA-256 baseline lock and stay strictly read-only for coding agents.
+- **Author != Verifier != Merger:** One model family plans and implements; a different model family audits specs, writes blind tests, and reviews every PR.
+- **Hidden acceptance tests:** End-to-end holdout tests live on an isolated orphan branch (`holdout/main`) that coding agents never see.
+- **Pluggable isolation and autonomy:** Pick the execution runtime (`podman`, `bwrap`, or `unboxed`) and Flight Level (`manual`, `queue`, or `fleet`) that match your risk tolerance and machine.
+- **Single-command visibility (Mission Control):** Terminal compass, pinned GitHub Mermaid graph, local HTML dashboard, and central KPIs without running any server or committing logs to Git.
+- **Zero engine duplication:** Install `leitwerk` once via `uv`. Product repos hold only their own specs, code, toolchain layer, and thin GitHub Reusable Workflow wrappers, and pull factory updates via `leitwerk upgrade`.
+
+## Getting Started: Two Entry Paths
+
+Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adopting an existing repository (Path B) is possible, but requires upfront structural and specification work before the automated loop can run cleanly.
+
+### Path A (Primary, Recommended): Starting a New Project (Greenfield)
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
 uv tool install git+https://github.com/hgn/leitwerk@v0.4.0
 
-# 2. Bootstrap the complete factory shell inside your project repo (pure Python, no shell scripts)
-cd /path/to/your-project
+# 2. Initialize a new repository and bootstrap the factory shell (pure Python, no shell scripts)
+mkdir my-project && cd my-project
+git init -b main
 leitwerk init --codeowner @your-github-handle --with-github --build-containers
 
-# 3. Verify host setup, one-time isolated OAuth logins, and live Podman locks
+# 3. Choose your runtime (default is 'podman'; alternatives: 'bwrap' or 'unboxed --unsafe')
 leitwerk doctor
 leitwerk selftest
+
+# 4. Complete one-time isolated OAuth logins (skip if using 'leitwerk runtime unboxed --unsafe')
 leitwerk auth-agy
 leitwerk auth-claude
 
-# 4. See where the project stands and get the exact next command
+# 5. Check your status and follow the single next command to author Baseline 1
 leitwerk status
 leitwerk dashboard --open
 ```
 
-To pull future improvements from a new Leitwerk release without touching your `specs/`, `product/`, `product.toml`, `ratchet.json`, or project-specific skills:
+### Path B (Secondary): Onboarding an Existing Repository (Brownfield)
+
+> [!NOTE]
+> Existing repositories are **not** Leitwerk's primary optimization target. Because Leitwerk enforces strict path boundaries, frozen specifications, and isolated build/test seams, you must prepare an existing codebase before running automated slices.
+
+Complete these manual preparation steps after installing `leitwerk` and running `leitwerk init` inside a branch of your existing repository:
+
+1. **Align directory boundaries (`product/` and `tests/component/`):**
+   - Leitwerk's mount matrix and host path guards assume application code and unit tests live under `product/` and black-box component tests live under `tests/component/`.
+   - Move existing source trees into `product/` (or plan a clean migration PR) so implementer agents only ever receive write access to `product/`.
+2. **Backfill the binding contract (`specs/`):**
+   - Capture the existing system's core goals and non-goals in `specs/hlr.yaml`.
+   - Document already-settled tech stack and interface choices as `accepted` ADRs in `specs/adr/` so agents respect existing architecture instead of rewriting it.
+   - Define domain terms in `specs/glossary.yaml`, derive requirements for upcoming work, and freeze Baseline 1 with `leitwerk gate entry --baseline baseline-1`.
+3. **Wire your existing runtime and build environment:**
+   - **If you want full container isolation (`podman`, default):** Port the language compilers and SDKs from your existing `Dockerfile`, devcontainer, or CI setup into the project-owned `.leitwerk/containers/Containerfile.toolchain`, then run `leitwerk build-containers`.
+   - **If you want to start immediately with your host toolchain:** Switch to `leitwerk runtime bwrap` (Linux kernel sandbox, no container image build) or `leitwerk runtime unboxed --unsafe` (uses your host toolchain and existing CLI logins directly, no sandbox).
+   - Map your existing lint, build, and test commands into `.leitwerk/config/product.toml` and verify them end-to-end with `leitwerk product-check --in-container --build` (or `leitwerk product-check` on host).
+4. **Reconcile existing GitHub Actions workflows:**
+   - `leitwerk init` adds thin reusable workflow wrappers (`pr-gate.yml`, `ci.yml`, `nightly.yml`, `release.yml`, `dispatch.yml`). Review your pre-existing `.github/workflows/` files to avoid duplicate CI jobs or conflicting branch-protection check names.
+   - Confirm the isolated orphan branch `holdout/main` was created and push it (`git push origin holdout/main`).
+5. **Start conservatively at Flight Level `manual`:**
+   - Keep Flight Level at `manual` and run your first slices with `leitwerk ticket --issue <nr> --no-auto-merge` until the contract, toolchain, and review loop are proven against your existing code.
+
+### Upgrading Leitwerk in Any Project
+To pull future improvements from a new Leitwerk release without touching your `specs/`, `product/`, `Containerfile.toolchain`, `product.toml`, `ratchet.json`, or project-specific skills:
 
 ```bash
 uv tool upgrade leitwerk
