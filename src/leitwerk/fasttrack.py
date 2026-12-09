@@ -144,7 +144,12 @@ def commit_fast_track_pr(
         text=True,
     )
     close_line = f"Closes #{issue_number}\n\n" if issue_number else ""
-    pr_body = f"{close_line}{journal_md}"
+    human_check = (
+        "### Human Merge Checklist (Fast-Track)\n"
+        "- [ ] Confirmed no unrecorded requirement (`specs/`) or architecture (`specs/adr/`) "
+        "drift; opened follow-up ADR/spec update if needed.\n\n"
+    )
+    pr_body = f"{close_line}{human_check}{journal_md}"
     existing = _run_gh(
         ["pr", "list", "--head", branch, "--state", "open", "--json", "url"],
         cwd=repo_root,
@@ -314,7 +319,8 @@ def run_fast_track_task(
             f"Fast-track review for task:\n{task_context}\n\n"
             f"Changed files: {', '.join(tracked)}\n"
             "Stage 1: Verify the diff does not contradict specs/ or specs/adr/ and fits a small "
-            "maintenance/bugfix scope.\n"
+            "maintenance/bugfix scope. Explicitly state in your summary whether any Spec/ADR "
+            "follow-up is needed ('Spec/ADR impact: none' or concrete follow-up).\n"
             "Stage 2: Verify code quality, regression test coverage, and zero regressions."
         )
         try:

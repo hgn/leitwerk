@@ -120,7 +120,17 @@ leitwerk task "Clean up parser error messages" --local
 Fast-track is **never** an unguarded backdoor:
 - `specs/` and `specs/adr/` remain strictly read-only. If a task requires changing requirements or architecture, the agent or reviewer halts and points you to the full spec workflow.
 - Hard deterministic limits in `.leitwerk/config/budgets.toml` (`[fast_track]`: `max_changed_files = 8`, `max_diff_lines = 300`, `max_iterations = 2`) halt oversized changes **before** spending review tokens.
-- Deterministic fitness checks and secret scanning run before any push or review, and a different AI model family still reviews the final diff.
+- Deterministic fitness checks and secret scanning run before any push or review, and a different AI model family explicitly reports `Spec/ADR impact` in the review summary. Every `[FAST-TRACK]` PR includes a human merge checklist to catch subtle spec or ADR follow-ups before merging.
+
+### Which Path Should I Use? (Typical Everyday Patterns)
+
+| Situation | Path to Use | Concrete Examples | How Specs and ADRs Stay in Sync |
+| :--- | :--- | :--- | :--- |
+| **Below the specification threshold** (no change to external behavior, interfaces, or architecture) | **Fast-Track** (`leitwerk task`) | - Fix a crash on empty CSV input + regression test<br>- Fix an off-by-one bug against an existing requirement<br>- Split an oversized internal file or clean up helper functions<br>- Fix a flaky unit test or compiler warning | `specs/` stays `:ro`; second-model reviewer states `Spec/ADR impact`; human merge checklist confirms zero drift |
+| **New feature or changed external behavior** (CLI flags, APIs, file formats, user flows) | **Full Spec Workflow** (start at `specs/hlr.yaml`) | - Add a new `export --format reqif` command<br>- Change an existing API schema or error contract<br>- Add a new UI view or search filter | Update `specs/hlr.yaml` -> `leitwerk grill` -> `consistency-check` -> freeze next baseline (`baseline-2`) -> slice & blind tests -> `leitwerk ticket` / `leitwerk fly` |
+| **Architectural or dependency change** (new database, framework, library, or module boundary) | **Full Spec Workflow** (start with an ADR) | - Introduce SQLite or Postgres storage<br>- Add a major third-party library<br>- Split a monolith into `core/` and `ui/` layers | Write or supersede an ADR in `specs/adr/` -> add deterministic boundary rule in `.leitwerk/config/fitness.toml` -> freeze baseline -> run tickets |
+| **Large multi-module refactoring** (`> 8` files or `> 300` diff lines) | **Full Spec Workflow** (sliced tickets) | - Reorganize package layout across 20 files<br>- Migrate internal data structures across modules | Break into small dependency-ordered slice tickets so each PR stays reviewable and testable |
+| **Fast-track task unexpectedly grows into a spec/ADR change** | **Escalate to Full Spec Workflow** | - A "quick bugfix" reveals an undefined edge case or requires a new dependency | Agent/reviewer halts (or you spot it in the PR checklist) -> record the decision in `specs/` or `specs/adr/` first, then continue |
 
 ---
 
