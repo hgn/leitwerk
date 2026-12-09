@@ -53,11 +53,11 @@ from leitwerk.metrics import (
     load_ticket_metrics,
     record_ticket_metric,
 )
+from leitwerk.models import RuntimeBackend
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
     FACTORY_CLAUDE_HOME,
     apply_verified_changes,
-    build_podman_command,
     checkout_holdout_worktree,
     cleanup_holdout_worktree,
     persist_adapter_auth,
@@ -71,6 +71,13 @@ from leitwerk.product import (
     run_product_checks,
 )
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
+from leitwerk.runtime import (
+    build_runtime_plan,
+    bwrap_available,
+    make_writable_tree,
+    runtime_available,
+    update_runtime_config,
+)
 from leitwerk.scaffold import (
     DEFAULT_LEITWERK_REF,
     DEFAULT_LEITWERK_REPO,
@@ -191,13 +198,25 @@ def doctor(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
+    active_runtime = load_budgets_config(root).container.runtime
     checks: list[tuple[str, bool, str]] = [
         ("git", shutil.which("git") is not None, "required"),
         ("gh", shutil.which("gh") is not None, "required for GitHub control plane"),
         ("uv", shutil.which("uv") is not None, "required for Python engine"),
         ("agy", shutil.which("agy") is not None, "primary Gemini agent CLI"),
         ("claude", shutil.which("claude") is not None, "independent Claude Code verifier CLI"),
-        ("podman", podman_available(), "required for Rootless container isolation"),
+        (
+            "podman",
+            podman_available(),
+            "rootless container runtime"
+            + (" (ACTIVE)" if active_runtime == "podman" else " (optional)"),
+        ),
+        (
+            "bwrap",
+            bwrap_available(),
+            "bubblewrap Linux sandbox"
+            + (" (ACTIVE)" if active_runtime == "bwrap" else " (optional)"),
+        ),
     ]
     branch_proc = subprocess.run(
         ["git", "-C", str(root), "show-ref", "--verify", "--quiet", "refs/heads/holdout/main"],
@@ -206,10 +225,11 @@ def doctor(
     checks.append(("branch holdout/main", branch_proc.returncode == 0, "orphan holdout branch"))
 
     failed = False
+    typer.echo(f"Configured execution runtime: {active_runtime}")
     for name, ok, hint in checks:
         mark = "OK  " if ok else "MISS"
         typer.echo(f"[{mark}] {name:<20} {hint}")
-        if not ok:
+        if not ok and "(optional)" not in hint:
             failed = True
     if failed:
         raise typer.Exit(code=1)
@@ -538,6 +558,7 @@ def _execute_role(
     issue: str | None = None,
     holdout_root: Path | None = None,
     dry_run: bool = False,
+    runtime_override: RuntimeBackend | None = None,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
     cards = load_role_cards(root)
     roles_cfg = load_roles_config(root)
@@ -549,6 +570,9 @@ def _execute_role(
     if skill is not None and skill not in card.skills:
         msg = f"skill '{skill}' is not assigned to role '{role}'."
         raise ValueError(msg)
+
+    budgets_cfg = load_budgets_config(root)
+    backend: RuntimeBackend = runtime_override or budgets_cfg.container.runtime
 
     container_schema_path: Path | None = None
     host_schema_path: Path | None = None
@@ -574,12 +598,13 @@ def _execute_role(
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
     full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
+    effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
     inner_cmd = adapter.build_command(
         InvocationSpec(
             role=role,
             model_cfg=model_cfg,
             prompt=full_prompt,
-            schema_path=container_schema_path,
+            schema_path=effective_schema,
             schema_json=schema_json,
         )
     )
@@ -597,17 +622,24 @@ def _execute_role(
         root,
         card,
         holdout_root=effective_holdout,
-        adapter=model_cfg.adapter,
+        adapter=None if backend == "unboxed" else model_cfg.adapter,
     )
     commit_msg: str | None = None
+    plan_persist_auth = False
     try:
-        pod_cmd = build_podman_command(root, card, staged, inner_cmd)
+        plan = build_runtime_plan(root, card, staged, inner_cmd, backend=backend)
+        plan_persist_auth = plan.persist_auth
         if dry_run:
-            return {"dry_run_command": " ".join(pod_cmd)}, [], UsageMetrics()
-        if not podman_available():
-            msg = "podman is not installed locally."
+            return (
+                {"runtime": plan.backend, "dry_run_command": " ".join(plan.argv)},
+                [],
+                UsageMetrics(),
+            )
+        if not runtime_available(plan.backend):
+            msg = f"Configured runtime '{plan.backend}' is not installed locally."
             raise RuntimeError(msg)
-        budgets_cfg = load_budgets_config(root)
+        if plan.warning:
+            typer.echo(plan.warning, err=True)
         review_ctx: AbstractContextManager[None] = (
             review_execution_lock()
             if role == "reviewer" and budgets_cfg.flight.max_concurrent_reviews == 1
@@ -616,7 +648,9 @@ def _execute_role(
         try:
             with review_ctx:
                 proc = subprocess.run(
-                    pod_cmd,
+                    plan.argv,
+                    cwd=str(plan.cwd) if plan.cwd is not None else None,
+                    env=plan.env,
                     capture_output=True,
                     text=True,
                     check=False,
@@ -644,8 +678,9 @@ def _execute_role(
             commit_msg = f"holdout: update acceptance tests via {role}"
         return result.model_dump(mode="json"), changed, usage
     finally:
-        if not dry_run:
+        if not dry_run and plan_persist_auth:
             persist_adapter_auth(staged, model_cfg.adapter)
+        make_writable_tree(staged.root)
         shutil.rmtree(staged.root, ignore_errors=True)
         if auto_wt is not None:
             cleanup_holdout_worktree(root, auto_wt, commit_message=commit_msg)
@@ -1158,6 +1193,50 @@ def kpi(
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
         typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command()
+def runtime(
+    backend: Annotated[
+        str | None,
+        typer.Argument(help="Execution runtime: podman, bwrap, or unboxed (omit to inspect)"),
+    ] = None,
+    unsafe: Annotated[
+        bool,
+        typer.Option(
+            "--unsafe",
+            help="Required acknowledgement when enabling unsandboxed 'unboxed' mode",
+        ),
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Inspect or switch execution runtime backend (podman, bwrap, or unboxed)."""
+    root = _root(repo_root)
+    if backend is None:
+        cur = load_budgets_config(root).container.runtime
+        avail = "available" if runtime_available(cur) else "NOT installed"
+        typer.echo(f"Execution runtime: {cur} ({avail})")
+        return
+
+    normalized = backend.strip().lower()
+    if normalized not in {"podman", "bwrap", "unboxed"}:
+        typer.echo("ERROR: runtime must be one of: podman, bwrap, unboxed.", err=True)
+        raise typer.Exit(code=2)
+    if normalized == "unboxed" and not unsafe:
+        typer.echo(
+            "ERROR: 'unboxed' disables container and kernel sandboxing. "
+            "Pass --unsafe to confirm: leitwerk runtime unboxed --unsafe",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    saved = update_runtime_config(root, runtime=normalized)  # type: ignore[arg-type]
+    typer.echo(f"OK: execution runtime set to '{saved}'.")
+    if saved == "unboxed":
+        typer.echo(
+            "NOTE: 'unboxed' uses your existing host CLI logins and toolchains directly "
+            "(no container build or auth-agy/auth-claude needed, no kernel sandbox)."
+        )
 
 
 @app.command("flight-level")

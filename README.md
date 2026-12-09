@@ -8,7 +8,7 @@ Reusable, language-agnostic **agentic software factory shell** (Python / `uv`, R
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.3.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.4.0
 
 # 2. Bootstrap the complete factory shell inside your project repo (pure Python, no shell scripts)
 cd /path/to/your-project
@@ -63,6 +63,22 @@ Branch holdout/main                 # Isolated orphan branch (zero shared Git hi
 - **Hardened Rootless Podman:** Every role runs with `--read-only --cap-drop=ALL --security-opt=no-new-privileges --userns=keep-id` on a `.git`-free snapshot with strict `:ro` and `:rw` mounts.
 - **Persistent isolated OAuth:** `leitwerk auth-agy` and `leitwerk auth-claude` store credentials under `~/.local/share/leitwerk/` outside any Git repo and persist rotated refresh tokens cleanly after each run.
 - **Honest network boundary:** Verification containers run with `--network=none`. Agent containers run with `network: unrestricted` so CLIs reach LLM endpoints.
+
+### Pluggable Execution Runtimes (`podman`, `bwrap`, `unboxed`)
+Leitwerk separates workspace staging and host path guards from the execution backend. Select the isolation tier that fits your machine in `.leitwerk/config/budgets.toml` (`[container].runtime`) or via CLI:
+
+| Runtime | Isolation Level | Setup Required | Key Behavior |
+| :--- | :--- | :--- | :--- |
+| **`podman`** *(default)* | **High** (Rootless OCI container + cgroups + kernel `EROFS`) | `leitwerk build-containers` + `auth-agy` / `auth-claude` | Reproducible `Containerfile.toolchain`, `--read-only`, `--cap-drop=ALL`, `--network=none` on verify, RAM/CPU/PID limits |
+| **`bwrap`** | **Medium-High** (Linux Bubblewrap kernel namespaces + `EROFS`) | Install `bubblewrap`; **no container image build** | Starts in ~15 ms, uses host toolchain directly, kernel `--ro-bind` on OS and `specs/`, `--unshare-net` on verify, isolated `agent_home` |
+| **`unboxed`** *(unsafe)* | **Low** (no container or kernel sandbox) | **Zero setup** (uses existing host `agy` / `claude` logins and toolchain directly) | Runs in `.git`-free staged `workspace/` with `chmod a-w` soft-guard on `:ro` trees, strips `GH_TOKEN`/`SSH_AUTH_SOCK`, still enforces host `apply_verified_changes()` path guard; requires `--unsafe` |
+
+```bash
+leitwerk runtime                  # inspect active runtime and availability
+leitwerk runtime podman           # default: full Rootless Podman container isolation
+leitwerk runtime bwrap            # fast Linux Bubblewrap kernel sandbox (no image build)
+leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints warning)
+```
 
 ## 2. Roles, Cross-Vendor Independence, and Handoffs
 
@@ -268,14 +284,15 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ❌ | **Gitea / Forgejo** | Not yet implemented |
 | ❌ | **Jira** | Not yet implemented |
 
-### Container Runtime
+### Container and Execution Runtime
 | Status | Target | Details |
 | :---: | --- | --- |
-| ✅ | **Rootless Podman** | Isolated agent loops (`--userns=keep-id`), `leitwerk selftest`, `build-containers`, `product-check` |
+| ✅ | **Rootless Podman (`podman`)** | Default: full container isolation (`--userns=keep-id`, kernel `EROFS`, cgroups), `selftest`, `build-containers`, `product-check` |
+| ✅ | **Bubblewrap (`bwrap`)** | Lightweight Linux kernel sandbox (`--ro-bind`, `--unshare-pid`, `--unshare-net`), zero image build, uses host toolchain directly |
+| ✅ | **Unboxed Mode (`unboxed`)** | Zero-setup direct execution using existing host CLI logins and toolchains (`--unsafe`, staged `cwd` + `chmod` soft-guard + stripped secrets + host path guard) |
 | ✅ | **Docker (Build and CI)** | `leitwerk build-containers` and `leitwerk product-check --in-container` (including GitHub Actions CI) |
-| ❌ | **Docker (Agent Loop)** | Local `planner`, `implementer`, and `reviewer` loop currently requires Rootless Podman |
+| ❌ | **Docker (Agent Loop)** | Local `planner`, `implementer`, and `reviewer` container loop currently uses Podman or `bwrap` |
 | ❌ | **Lima / Colima** | Not yet implemented |
-| ❌ | **Host-only Mode (No Container)** | Not yet implemented for agent loops |
 
 ### Host Operating System
 | Status | Target | Details |

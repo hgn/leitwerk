@@ -96,7 +96,11 @@ class LoopBudget(StrictModel):
     max_tokens_per_ticket: int = Field(ge=1000)
 
 
+RuntimeBackend = Literal["podman", "bwrap", "unboxed"]
+
+
 class ContainerBudget(StrictModel):
+    runtime: RuntimeBackend = "podman"
     image_agent: str
     image_verify: str
     memory_limit: str

@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from leitwerk.config import factory_state_dir, load_role_cards
+from leitwerk.config import factory_state_dir, load_budgets_config, load_role_cards
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.podman import (
@@ -17,6 +17,12 @@ from leitwerk.podman import (
     stage_workspace,
 )
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
+from leitwerk.runtime import (
+    build_bwrap_command,
+    build_unboxed_plan,
+    bwrap_available,
+    make_writable_tree,
+)
 from leitwerk.validate import validate_changed_paths, validate_repo
 
 
@@ -118,46 +124,116 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
         )
     )
 
-    # 3. Live Rootless Podman EROFS and invisibility probe.
-    if podman_available():
+    # 3. Live runtime lock probe (adapts to configured backend: podman | bwrap | unboxed).
+    active_runtime = load_budgets_config(repo_root).container.runtime
+    if active_runtime == "podman":
+        if podman_available():
+            probe_stage = stage_workspace(repo_root, cards["implementer"])
+            try:
+                probe_cmd = build_podman_command(
+                    repo_root,
+                    cards["implementer"],
+                    probe_stage,
+                    [
+                        "sh",
+                        "-c",
+                        "(! touch /workspace/specs/hack 2>/dev/null) && "
+                        "(! touch /workspace/tests/component/hack 2>/dev/null) && "
+                        "[ ! -e /workspace/holdout ] && [ ! -e /workspace/.git ]",
+                    ],
+                    image="alpine:latest",
+                )
+                proc = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+                results.append(
+                    SelfTestCheck(
+                        name="3. Live Rootless Podman lock probe (EROFS, no holdout or .git)",
+                        status="PASS" if proc.returncode == 0 else "FAIL",
+                        detail="Kernel locks verified live."
+                        if proc.returncode == 0
+                        else proc.stderr.strip()[:160],
+                    )
+                )
+            finally:
+                shutil.rmtree(probe_stage.root, ignore_errors=True)
+        else:
+            results.append(
+                SelfTestCheck(
+                    name="3. Live Rootless Podman lock probe",
+                    status="SKIP" if allow_no_podman else "FAIL",
+                    detail=(
+                        "podman not installed (skipped with --allow-no-podman; "
+                        "run `sudo apt install podman uidmap slirp4netns` for full sign-off)."
+                    ),
+                )
+            )
+    elif active_runtime == "bwrap":
+        if bwrap_available():
+            probe_stage = stage_workspace(repo_root, cards["implementer"])
+            try:
+                probe_cmd = build_bwrap_command(
+                    cards["implementer"],
+                    probe_stage,
+                    [
+                        "sh",
+                        "-c",
+                        "(! touch /workspace/specs/hack 2>/dev/null) && "
+                        "(! touch /workspace/tests/component/hack 2>/dev/null) && "
+                        "[ ! -e /workspace/holdout ] && [ ! -e /workspace/.git ]",
+                    ],
+                )
+                proc = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+                results.append(
+                    SelfTestCheck(
+                        name="3. Live Bubblewrap lock probe (EROFS, no holdout or .git)",
+                        status="PASS" if proc.returncode == 0 else "FAIL",
+                        detail="Kernel locks verified live via bwrap."
+                        if proc.returncode == 0
+                        else proc.stderr.strip()[:160],
+                    )
+                )
+            finally:
+                shutil.rmtree(probe_stage.root, ignore_errors=True)
+        else:
+            results.append(
+                SelfTestCheck(
+                    name="3. Live Bubblewrap lock probe",
+                    status="SKIP" if allow_no_podman else "FAIL",
+                    detail="bwrap not installed (install bubblewrap for kernel sandbox).",
+                )
+            )
+    else:
         probe_stage = stage_workspace(repo_root, cards["implementer"])
         try:
-            probe_cmd = build_podman_command(
-                repo_root,
-                cards["implementer"],
+            plan = build_unboxed_plan(
                 probe_stage,
                 [
                     "sh",
                     "-c",
-                    "(! touch /workspace/specs/hack 2>/dev/null) && "
-                    "(! touch /workspace/tests/component/hack 2>/dev/null) && "
-                    "[ ! -e /workspace/holdout ] && [ ! -e /workspace/.git ]",
+                    "(! touch specs/hack 2>/dev/null) && "
+                    "(! touch tests/component/hack 2>/dev/null) && "
+                    "[ ! -e holdout ] && [ ! -e .git ] && [ -z \"${GH_TOKEN:-}\" ]",
                 ],
-                image="alpine:latest",
             )
-            proc = subprocess.run(probe_cmd, capture_output=True, text=True, check=False)
+            proc = subprocess.run(
+                plan.argv,
+                cwd=str(plan.cwd),
+                env=plan.env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             results.append(
                 SelfTestCheck(
-                    name="3. Live Rootless Podman lock probe (EROFS, no holdout or .git)",
+                    name="3. Live unboxed soft-guard probe (chmod RO, no holdout/.git/GH_TOKEN)",
                     status="PASS" if proc.returncode == 0 else "FAIL",
-                    detail="Kernel locks verified live."
+                    detail="Soft-guards verified (unboxed mode: no kernel sandbox)."
                     if proc.returncode == 0
                     else proc.stderr.strip()[:160],
                 )
             )
         finally:
+            make_writable_tree(probe_stage.root)
             shutil.rmtree(probe_stage.root, ignore_errors=True)
-    else:
-        results.append(
-            SelfTestCheck(
-                name="3. Live Rootless Podman lock probe",
-                status="SKIP" if allow_no_podman else "FAIL",
-                detail=(
-                    "podman not installed (skipped with --allow-no-podman; "
-                    "run `sudo apt install podman uidmap slirp4netns` for full sign-off)."
-                ),
-            )
-        )
 
     # 4. Host path guard.
     bad_paths = validate_changed_paths(

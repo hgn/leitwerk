@@ -66,6 +66,14 @@ from leitwerk.product import (
     build_product_check_container_cmd,
     run_product_checks,
 )
+from leitwerk.runtime import (
+    UNBOXED_WARNING,
+    build_bwrap_command,
+    build_unboxed_plan,
+    bwrap_available,
+    make_writable_tree,
+    update_runtime_config,
+)
 from leitwerk.scaffold import init_project, upgrade_project
 from leitwerk.selftest import run_selftest
 from leitwerk.status import (
@@ -219,6 +227,8 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     assert "| \u274c | **Gitea / Forgejo** |" in readme
     assert "| \u274c | **Jira** |" in readme
     assert "| \u2705 | **Parallel DAG slice execution** |" in readme
+    assert "| \u2705 | **Bubblewrap (`bwrap`)** |" in readme
+    assert "| \u2705 | **Unboxed Mode (`unboxed`)** |" in readme
     assert "Flight Levels and Autopilot" in readme
     assert "Containerfile.toolchain" in readme
     for img in (
@@ -1142,3 +1152,136 @@ def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: P
         use_worktrees=False,
     )
     assert rep_halt.exit_code == 2
+
+
+def test_runtime_cli_and_config_switching(demo_project: Path) -> None:
+    assert load_budgets_config(demo_project).container.runtime == "podman"
+    runner = CliRunner()
+
+    res_show = runner.invoke(cli_app, ["runtime", "--repo-root", str(demo_project)])
+    assert res_show.exit_code == 0
+    assert "Execution runtime: podman" in res_show.stdout
+
+    # Switching to unboxed without --unsafe must be rejected
+    res_refuse = runner.invoke(cli_app, ["runtime", "unboxed", "--repo-root", str(demo_project)])
+    assert res_refuse.exit_code == 2
+    assert load_budgets_config(demo_project).container.runtime == "podman"
+
+    res_unboxed = runner.invoke(
+        cli_app, ["runtime", "unboxed", "--unsafe", "--repo-root", str(demo_project)]
+    )
+    assert res_unboxed.exit_code == 0, res_unboxed.stdout
+    assert load_budgets_config(demo_project).container.runtime == "unboxed"
+    snap = collect_project_snapshot(demo_project, include_github=False)
+    assert "Runtime: unboxed" in format_status_text(snap)
+
+    res_bwrap = runner.invoke(cli_app, ["runtime", "bwrap", "--repo-root", str(demo_project)])
+    assert res_bwrap.exit_code == 0
+    assert load_budgets_config(demo_project).container.runtime == "bwrap"
+
+    res_podman = runner.invoke(cli_app, ["runtime", "podman", "--repo-root", str(demo_project)])
+    assert res_podman.exit_code == 0
+    assert load_budgets_config(demo_project).container.runtime == "podman"
+
+
+def test_bwrap_command_builder_and_live_kernel_isolation(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    try:
+        for secret_key in FORBIDDEN_ENV_KEYS:
+            with pytest.raises(PermissionError):
+                build_bwrap_command(card, staged, ["true"], extra_env={secret_key: "leak"})
+
+        cmd = build_bwrap_command(card, staged, ["sh", "-c", "true"])
+        assert cmd[0] == "bwrap"
+        assert "--unshare-pid" in cmd
+        assert "--unsetenv" in cmd
+        assert "GH_TOKEN" in cmd
+
+        offline_card = card.model_copy(update={"network": "none"})
+        offline_cmd = build_bwrap_command(offline_card, staged, ["true"])
+        assert "--unshare-net" in offline_cmd
+
+        if bwrap_available():
+            monkeypatch.setenv("GH_TOKEN", "should-not-leak")
+            live_cmd = build_bwrap_command(
+                card,
+                staged,
+                [
+                    "sh",
+                    "-c",
+                    "(! touch /workspace/specs/hack 2>/dev/null) && "
+                    "[ ! -e /workspace/.git ] && [ ! -e /workspace/holdout ] && "
+                    "[ -z \"${GH_TOKEN:-}\" ] && "
+                    "printf 'ok-bwrap\\n' > /workspace/product/from-bwrap.txt",
+                ],
+            )
+            proc = subprocess.run(live_cmd, capture_output=True, text=True, check=False)
+            assert proc.returncode == 0, proc.stderr
+            applied = apply_verified_changes(demo_project, card, staged)
+            assert applied == ["product/from-bwrap.txt"]
+            assert (demo_project / "product/from-bwrap.txt").read_text(encoding="utf-8") == (
+                "ok-bwrap\n"
+            )
+    finally:
+        shutil.rmtree(staged.root, ignore_errors=True)
+
+    if bwrap_available():
+        update_runtime_config(demo_project, runtime="bwrap")
+        checks = run_selftest(demo_project, allow_no_podman=True)
+        failures = [c for c in checks if c.status == "FAIL"]
+        assert not failures, f"bwrap selftest failed: {failures}"
+        assert any("Bubblewrap lock probe" in c.name and c.status == "PASS" for c in checks)
+
+
+def test_unboxed_workspace_soft_guards_and_live_selftest(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    try:
+        for secret_key in FORBIDDEN_ENV_KEYS:
+            with pytest.raises(PermissionError):
+                build_unboxed_plan(staged, ["true"], extra_env={secret_key: "leak"})
+
+        monkeypatch.setenv("GH_TOKEN", "host-secret-must-be-stripped")
+        plan = build_unboxed_plan(
+            staged,
+            [
+                "sh",
+                "-c",
+                "(! touch specs/hack 2>/dev/null) && "
+                "[ ! -e .git ] && [ ! -e holdout ] && [ -z \"${GH_TOKEN:-}\" ] && "
+                "printf 'ok-unboxed\\n' > product/from-unboxed.txt",
+            ],
+        )
+        assert plan.backend == "unboxed"
+        assert plan.persist_auth is False
+        assert plan.warning == UNBOXED_WARNING
+        assert plan.env is not None and "GH_TOKEN" not in plan.env
+
+        proc = subprocess.run(
+            plan.argv,
+            cwd=str(plan.cwd),
+            env=plan.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        applied = apply_verified_changes(demo_project, card, staged)
+        assert applied == ["product/from-unboxed.txt"]
+        assert (demo_project / "product/from-unboxed.txt").read_text(encoding="utf-8") == (
+            "ok-unboxed\n"
+        )
+    finally:
+        make_writable_tree(staged.root)
+        shutil.rmtree(staged.root, ignore_errors=True)
+
+    update_runtime_config(demo_project, runtime="unboxed")
+    checks = run_selftest(demo_project, allow_no_podman=True)
+    failures = [c for c in checks if c.status == "FAIL"]
+    assert not failures, f"unboxed selftest failed: {failures}"
+    assert any("unboxed soft-guard probe" in c.name and c.status == "PASS" for c in checks)

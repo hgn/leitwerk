@@ -29,6 +29,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Open HTML Mission Control: `leitwerk dashboard --open`
 - Show factory KPIs: `leitwerk kpi`
 - Bootstrap stack skills: `leitwerk bootstrap-skills`
+- Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
 - Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`
 - Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
 - Build layered project containers: `leitwerk build-containers`

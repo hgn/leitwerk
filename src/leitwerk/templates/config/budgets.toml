@@ -7,6 +7,8 @@ max_runtime_seconds_per_run = 1800
 max_tokens_per_ticket = 250000
 
 [container]
+# Execution backend: podman (rootless container), bwrap (Linux kernel sandbox), unboxed (unsafe host).
+runtime = "podman"
 image_agent = "localhost/{{project_slug}}-agent:latest"
 image_verify = "localhost/{{project_slug}}-verify:latest"
 memory_limit = "4g"

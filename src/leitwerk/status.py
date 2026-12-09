@@ -76,6 +76,7 @@ class ProjectSnapshot:
     tickets: tuple[TicketStatus, ...] = ()
     metrics: tuple[TicketRunMetric, ...] = field(default_factory=tuple)
     github_connected: bool = False
+    runtime_backend: str = "podman"
     flight_level: str = "manual"
     flight_max_parallel: int = 1
 
@@ -293,12 +294,14 @@ def collect_project_snapshot(
     if (factory_state_dir(repo_root) / "config/product.toml").is_file():
         language = load_product_profile(repo_root).product.display_languages
 
+    runtime_backend = "podman"
     flight_level = "manual"
     flight_parallel = 1
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
-        flight_cfg = load_budgets_config(repo_root).flight
-        flight_level = flight_cfg.level
-        flight_parallel = flight_cfg.max_parallel
+        b_cfg = load_budgets_config(repo_root)
+        runtime_backend = b_cfg.container.runtime
+        flight_level = b_cfg.flight.level
+        flight_parallel = b_cfg.flight.max_parallel
 
     comp_dir = repo_root / "tests/component"
     comp_files = (
@@ -399,6 +402,7 @@ def collect_project_snapshot(
         tickets=tuple(tickets),
         metrics=metrics,
         github_connected=gh_connected,
+        runtime_backend=runtime_backend,
         flight_level=flight_level,
         flight_max_parallel=flight_parallel,
     )
@@ -426,6 +430,7 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"REQs: {done_reqs}/{len(snap.reqs)} done",
         f"Blind tests: {snap.component_test_files} component file(s), "
         f"{snap.holdout_test_count} holdout test(s) | "
+        f"Runtime: {snap.runtime_backend} | "
         f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel})",
     ]
 
