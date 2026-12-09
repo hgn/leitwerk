@@ -372,7 +372,21 @@ leitwerk task --issue 14
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
 
 ### Verify a Release Candidate (`leitwerk gate exit`)
-`leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes.
+`leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes:
+
+```yaml
+# holdout/main:manifest.yaml
+tests:
+  - test_id: E2E-001
+    req_ids: [HLR-0001]
+    hlr_only: true
+    description: CLI converts valid input and exits 0
+    command: [pytest, -q, tests/test_e2e.py::test_cli_valid]
+```
+
+```bash
+leitwerk gate exit --milestone baseline-1 --holdout-root /path/to/holdout --out-dir /tmp/evidence
+```
 
 ---
 
@@ -419,6 +433,8 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | :---: | --- | --- |
 | ✅ | **Polyglot project toolchains** | Layered `Containerfile.toolchain`, multi-command `product.toml`, CI `product-check`, build-cache staging excludes |
 | ✅ | **Fast-track one-shot maintenance mode** | `leitwerk task` for small bugfixes/chores with scope caps, fitness checks, second-model review, and human merge |
+| ✅ | **Independent bugfix fail-to-pass verification** | `leitwerk task --bugfix` / `type:defect` runs new regression tests on both unfixed base commit and fixed workspace, separating behavioral failures from build/setup errors |
+| ✅ | **Executed Exit Gate holdouts** | `leitwerk gate exit` builds the release candidate, runs all `holdout/main:manifest.yaml` tests against it, blocks empty manifests/skipped tests, and writes auditable `evidence.json` |
 | ✅ | **Deterministic architectural fitness functions** | `leitwerk fitness` + project-owned `fitness.toml` (file size limits, polyglot ADR boundary rules, anti-patterns, native tool hooks, `--metrics-file` ratchet) |
 | ✅ | **Built-in secret scanner on `product/` and `tests/`** | Deterministic pre-push and PR CI scan for AWS keys, GitHub tokens, private keys, and API keys |
 | ✅ | **Parallel DAG slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
