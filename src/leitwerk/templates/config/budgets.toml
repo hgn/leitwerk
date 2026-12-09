@@ -20,3 +20,12 @@ rule_md = 50
 role_md = 40
 skill_md = 150
 adr_md = 60
+
+[flight]
+# Flight level: manual (1 ticket on demand), queue (sequential DAG runner), fleet (parallel worktrees).
+level = "manual"
+max_parallel = 1
+auto_merge = false
+check_path_disjoint = true
+max_concurrent_reviews = 1
+poll_interval_seconds = 30

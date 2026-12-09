@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import time
 import webbrowser
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Annotated
 
@@ -19,6 +20,7 @@ from leitwerk.adapters import (
     detect_quota_or_rate_limit,
     get_adapter,
 )
+from leitwerk.autopilot import run_autopilot, update_flight_config
 from leitwerk.config import (
     factory_state_dir,
     find_repo_root,
@@ -60,6 +62,7 @@ from leitwerk.podman import (
     cleanup_holdout_worktree,
     persist_adapter_auth,
     podman_available,
+    review_execution_lock,
     stage_workspace,
 )
 from leitwerk.product import (
@@ -604,14 +607,21 @@ def _execute_role(
         if not podman_available():
             msg = "podman is not installed locally."
             raise RuntimeError(msg)
+        budgets_cfg = load_budgets_config(root)
+        review_ctx: AbstractContextManager[None] = (
+            review_execution_lock()
+            if role == "reviewer" and budgets_cfg.flight.max_concurrent_reviews == 1
+            else nullcontext()
+        )
         try:
-            proc = subprocess.run(
-                pod_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=model_cfg.timeout_seconds,
-            )
+            with review_ctx:
+                proc = subprocess.run(
+                    pod_cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=model_cfg.timeout_seconds,
+                )
         except subprocess.TimeoutExpired:
             msg = f"role '{role}' exceeded timeout ({model_cfg.timeout_seconds}s)."
             raise RuntimeError(msg) from None
@@ -1148,6 +1158,125 @@ def kpi(
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
         typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command("flight-level")
+def flight_level_cmd(
+    level: Annotated[
+        str | None,
+        typer.Argument(help="Target flight level: manual, queue, or fleet (omit to inspect)"),
+    ] = None,
+    max_parallel: Annotated[
+        int | None,
+        typer.Option("--max-parallel", help="Max parallel worktrees in fleet mode (1-8)"),
+    ] = None,
+    auto_merge: Annotated[
+        bool | None,
+        typer.Option(
+            "--auto-merge/--no-auto-merge",
+            help="Enable or disable GitHub auto-merge when approved",
+        ),
+    ] = None,
+    check_path_disjoint: Annotated[
+        bool | None,
+        typer.Option(
+            "--check-path-disjoint/--allow-path-overlap",
+            help="Serialize tickets whose allowed_paths overlap (recommended)",
+        ),
+    ] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Inspect or switch Leitwerk flight level (manual, queue, or fleet)."""
+    root = _root(repo_root)
+    if level is None:
+        cfg = load_budgets_config(root).flight
+        typer.echo(
+            f"Flight level: {cfg.level} "
+            f"(max_parallel={cfg.max_parallel}, auto_merge={cfg.auto_merge}, "
+            f"check_path_disjoint={cfg.check_path_disjoint}, "
+            f"max_concurrent_reviews={cfg.max_concurrent_reviews})"
+        )
+        return
+
+    normalized = level.strip().lower()
+    if normalized not in {"manual", "queue", "fleet"}:
+        typer.echo("ERROR: flight level must be one of: manual, queue, fleet.", err=True)
+        raise typer.Exit(code=2)
+
+    cfg = update_flight_config(
+        root,
+        level=normalized,  # type: ignore[arg-type]
+        max_parallel=max_parallel,
+        auto_merge=auto_merge,
+        check_path_disjoint=check_path_disjoint,
+    )
+    typer.echo(
+        f"OK: flight level set to '{cfg.level}' "
+        f"(max_parallel={cfg.max_parallel}, auto_merge={cfg.auto_merge}, "
+        f"check_path_disjoint={cfg.check_path_disjoint})."
+    )
+
+
+@app.command()
+def fly(
+    milestone: Annotated[
+        str | None,
+        typer.Option("--milestone", help="Optional GitHub milestone filter (e.g. baseline-1)"),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show planned DAG waves without launching any containers"),
+    ] = False,
+    once: Annotated[
+        bool,
+        typer.Option("--once", help="Run at most one wave of runnable slices and exit"),
+    ] = False,
+    stop_on_halt: Annotated[
+        bool,
+        typer.Option("--stop-on-halt", help="Stop immediately if any slice enters gate:halt"),
+    ] = False,
+    max_parallel: Annotated[
+        int | None,
+        typer.Option("--max-parallel", help="Override fleet max_parallel for this run"),
+    ] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run ready DAG slices automatically in 'queue' (sequential) or 'fleet' (parallel) mode."""
+    root = _root(repo_root)
+    try:
+        report = run_autopilot(
+            root,
+            milestone=milestone,
+            dry_run=dry_run,
+            once=once,
+            stop_on_halt=stop_on_halt,
+            max_parallel_override=max_parallel,
+        )
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    if report.dry_run:
+        typer.echo(f"DRY-RUN flight plan (level={report.level}):")
+        if not report.waves_planned:
+            typer.echo("  No runnable open slices found.")
+        for idx, wave in enumerate(report.waves_planned, start=1):
+            items = ", ".join(f"#{t.number} ({t.slug})" for t in wave)
+            typer.echo(f"  Wave {idx} [parallel={len(wave)}]: {items}")
+        if report.blocked_tickets:
+            blocked_str = ", ".join(f"#{t.number} ({t.slug})" for t in report.blocked_tickets)
+            typer.echo(f"  Blocked / halted / in-review: {blocked_str}")
+        return
+
+    for outcome in report.outcomes:
+        tag = "PASS" if outcome.exit_code == 0 else f"EXIT({outcome.exit_code})"
+        typer.echo(
+            f"[{tag}] #{outcome.issue_number} {outcome.title} ({outcome.duration_seconds:.1f}s)"
+        )
+    for note in report.notes:
+        typer.echo(note)
+    if report.exit_code != 0:
+        raise typer.Exit(code=report.exit_code)
 
 
 @app.command("build-containers")

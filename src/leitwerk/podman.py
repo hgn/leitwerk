@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import fcntl
 import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +26,33 @@ LEGACY_AGY_HOME = Path.home() / ".local/share/tracewerk-factory/agy-home"
 LEGACY_CLAUDE_HOME = Path.home() / ".local/share/tracewerk-factory/claude-home"
 FACTORY_AGY_HOME = Path.home() / ".local/share/leitwerk/agy-home"
 FACTORY_CLAUDE_HOME = Path.home() / ".local/share/leitwerk/claude-home"
+FACTORY_LOCKS_DIR = Path.home() / ".local/share/leitwerk/locks"
+
+
+@contextmanager
+def file_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an exclusive cross-process file lock for safe parallel fleet execution."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def adapter_auth_lock(adapter: str) -> Iterator[None]:
+    """Serialize OAuth credential reads and refresh-token persistence per adapter."""
+    with file_lock(FACTORY_LOCKS_DIR / f"auth-{adapter}.lock"):
+        yield
+
+
+@contextmanager
+def review_execution_lock() -> Iterator[None]:
+    """Serialize reviewer invocations across parallel fleet workers (protects Claude quota)."""
+    with file_lock(FACTORY_LOCKS_DIR / "review.lock"):
+        yield
 
 
 @dataclass(frozen=True)
@@ -54,39 +83,41 @@ def _stage_adapter_runtime(
 
     host_home = Path.home()
     if adapter == "claude":
-        # Prefer isolated leitwerk claude-home so container token rotation never logs out the host.
-        if (FACTORY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
-            claude_source = FACTORY_CLAUDE_HOME
-        elif (LEGACY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
-            claude_source = LEGACY_CLAUDE_HOME
-        else:
-            claude_source = host_home
-        for rel in (".claude/.credentials.json", ".claude.json"):
-            src = claude_source / rel
-            if src.is_file():
-                dst = agent_home / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+        with adapter_auth_lock("claude"):
+            # Prefer isolated leitwerk claude-home so container token rotation never logs out host.
+            if (FACTORY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
+                claude_source = FACTORY_CLAUDE_HOME
+            elif (LEGACY_CLAUDE_HOME / ".claude/.credentials.json").is_file():
+                claude_source = LEGACY_CLAUDE_HOME
+            else:
+                claude_source = host_home
+            for rel in (".claude/.credentials.json", ".claude.json"):
+                src = claude_source / rel
+                if src.is_file():
+                    dst = agent_home / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
     elif adapter == "agy":
         start_keyring = True
-        agy_source = FACTORY_AGY_HOME if FACTORY_AGY_HOME.is_dir() else LEGACY_AGY_HOME
-        if agy_source.is_dir():
-            _copy_without_git(agy_source, agent_home)
-        for rel in (
-            ".gemini/antigravity-cli/jetski_state.pbtxt",
-            ".gemini/antigravity-cli/installation_id",
-            ".gemini/antigravity-cli/settings.json",
-        ):
-            src = host_home / rel
-            dst = agent_home / rel
-            if src.is_file() and not dst.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-        for rel_dir in (".gemini/config", ".config/antigravity"):
-            src_dir = host_home / rel_dir
-            dst_dir = agent_home / rel_dir
-            if src_dir.is_dir() and not dst_dir.exists():
-                _copy_without_git(src_dir, dst_dir)
+        with adapter_auth_lock("agy"):
+            agy_source = FACTORY_AGY_HOME if FACTORY_AGY_HOME.is_dir() else LEGACY_AGY_HOME
+            if agy_source.is_dir():
+                _copy_without_git(agy_source, agent_home)
+            for rel in (
+                ".gemini/antigravity-cli/jetski_state.pbtxt",
+                ".gemini/antigravity-cli/installation_id",
+                ".gemini/antigravity-cli/settings.json",
+            ):
+                src = host_home / rel
+                dst = agent_home / rel
+                if src.is_file() and not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+            for rel_dir in (".gemini/config", ".config/antigravity"):
+                src_dir = host_home / rel_dir
+                dst_dir = agent_home / rel_dir
+                if src_dir.is_dir() and not dst_dir.exists():
+                    _copy_without_git(src_dir, dst_dir)
 
     return agent_home, cli_binary, start_keyring
 
@@ -96,17 +127,19 @@ def persist_adapter_auth(staged: StagedWorkspace, adapter: str) -> None:
     if staged.agent_home is None or not staged.agent_home.is_dir():
         return
     if adapter == "claude":
-        for rel in (".claude/.credentials.json", ".claude.json"):
-            src = staged.agent_home / rel
-            if src.is_file():
-                dst = FACTORY_CLAUDE_HOME / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+        with adapter_auth_lock("claude"):
+            for rel in (".claude/.credentials.json", ".claude.json"):
+                src = staged.agent_home / rel
+                if src.is_file():
+                    dst = FACTORY_CLAUDE_HOME / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
     elif adapter == "agy":
-        for rel_dir in (".local/share/keyrings", ".config/antigravity"):
-            src_dir = staged.agent_home / rel_dir
-            if src_dir.is_dir():
-                _copy_without_git(src_dir, FACTORY_AGY_HOME / rel_dir)
+        with adapter_auth_lock("agy"):
+            for rel_dir in (".local/share/keyrings", ".config/antigravity"):
+                src_dir = staged.agent_home / rel_dir
+                if src_dir.is_dir():
+                    _copy_without_git(src_dir, FACTORY_AGY_HOME / rel_dir)
 
 
 def _resolve_staging_excludes(repo_root: Path) -> frozenset[str]:
@@ -416,3 +449,35 @@ def cleanup_holdout_worktree(repo_root: Path, wt_dir: Path, *, commit_message: s
             check=False,
         )
         shutil.rmtree(wt_dir, ignore_errors=True)
+
+
+def checkout_ticket_worktree(
+    repo_root: Path,
+    issue_number: str,
+    *,
+    base_ref: str = "HEAD",
+) -> Path:
+    """Create an isolated detached git worktree so parallel fleet tickets never collide."""
+    wt_dir = Path(tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-"))
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(wt_dir), base_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        shutil.rmtree(wt_dir, ignore_errors=True)
+        msg = f"Failed to create ticket worktree for issue #{issue_number}: {proc.stderr.strip()}"
+        raise RuntimeError(msg)
+    return wt_dir
+
+
+def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path) -> None:
+    """Remove an isolated ticket worktree cleanly after a queue or fleet worker completes."""
+    subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    shutil.rmtree(wt_dir, ignore_errors=True)

@@ -114,10 +114,23 @@ class LineLimits(StrictModel):
     factory_readme_md: int | None = Field(default=None, ge=100)
 
 
+FlightLevel = Literal["manual", "queue", "fleet"]
+
+
+class FlightConfig(StrictModel):
+    level: FlightLevel = "manual"
+    max_parallel: int = Field(default=1, ge=1, le=8)
+    auto_merge: bool = False
+    check_path_disjoint: bool = True
+    max_concurrent_reviews: int = Field(default=1, ge=1, le=4)
+    poll_interval_seconds: int = Field(default=30, ge=5, le=600)
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
     line_limits: LineLimits
+    flight: FlightConfig = Field(default_factory=FlightConfig)
 
 
 DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (

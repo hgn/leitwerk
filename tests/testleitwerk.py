@@ -17,8 +17,18 @@ from leitwerk.adapters import (
     detect_quota_or_rate_limit,
     get_adapter,
 )
+from leitwerk.autopilot import (
+    SliceTicket,
+    WorkerOutcome,
+    parse_slice_ticket,
+    paths_overlap,
+    plan_execution_waves,
+    run_autopilot,
+    update_flight_config,
+)
 from leitwerk.cli import app as cli_app
 from leitwerk.config import (
+    load_budgets_config,
     load_product_profile,
     load_role_cards,
     load_roles_config,
@@ -31,6 +41,7 @@ from leitwerk.github import (
     create_slice_issues,
     enable_pr_auto_merge,
     format_execution_journal,
+    format_slice_issue_body,
     validate_slices_dag,
 )
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
@@ -207,6 +218,8 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     assert "| \u274c | **GitLab** |" in readme
     assert "| \u274c | **Gitea / Forgejo** |" in readme
     assert "| \u274c | **Jira** |" in readme
+    assert "| \u2705 | **Parallel DAG slice execution** |" in readme
+    assert "Flight Levels and Autopilot" in readme
     assert "Containerfile.toolchain" in readme
     for img in (
         "assets/repo-and-isolation.png",
@@ -970,3 +983,162 @@ def test_layered_containerfile_toolchain_preserved_and_seeded_on_upgrade(
     up_seed = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
     assert ".leitwerk/containers/Containerfile.toolchain" in up_seed.created
     assert tc.is_file()
+
+
+def test_flight_level_config_roundtrip_and_cli(demo_project: Path) -> None:
+    assert load_budgets_config(demo_project).flight.level == "manual"
+    runner = CliRunner()
+
+    res_show = runner.invoke(cli_app, ["flight-level", "--repo-root", str(demo_project)])
+    assert res_show.exit_code == 0
+    assert "Flight level: manual" in res_show.stdout
+
+    # fly must refuse to start in manual mode
+    res_manual_fly = runner.invoke(cli_app, ["fly", "--repo-root", str(demo_project)])
+    assert res_manual_fly.exit_code == 2
+    assert "Flight level is 'manual'" in res_manual_fly.stdout
+
+    res_queue = runner.invoke(
+        cli_app, ["flight-level", "queue", "--repo-root", str(demo_project)]
+    )
+    assert res_queue.exit_code == 0, res_queue.stdout
+    cfg_q = load_budgets_config(demo_project).flight
+    assert cfg_q.level == "queue"
+    assert cfg_q.max_parallel == 1
+    assert cfg_q.auto_merge is False
+
+    res_fleet = runner.invoke(
+        cli_app,
+        ["flight-level", "fleet", "--max-parallel", "3", "--repo-root", str(demo_project)],
+    )
+    assert res_fleet.exit_code == 0, res_fleet.stdout
+    cfg_f = load_budgets_config(demo_project).flight
+    assert cfg_f.level == "fleet"
+    assert cfg_f.max_parallel == 3
+    assert cfg_f.auto_merge is True
+
+    snap = collect_project_snapshot(demo_project, include_github=False)
+    assert "Flight level: fleet (parallel=3)" in format_status_text(snap)
+
+    res_back = runner.invoke(
+        cli_app, ["flight-level", "manual", "--repo-root", str(demo_project)]
+    )
+    assert res_back.exit_code == 0
+    assert load_budgets_config(demo_project).flight.level == "manual"
+
+
+def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
+    body = format_slice_issue_body(
+        {
+            "slug": "parser-core",
+            "title": "Parse ReqIF XML",
+            "req_ids": ["REQ-0001"],
+            "depends_on": ["cli-boot"],
+            "allowed_paths": ["product/src/parser", "product/tests/parser"],
+            "acceptance_criteria": ["parses valid ReqIF"],
+            "test_seam": "CLI",
+        }
+    )
+    parsed = parse_slice_ticket(
+        {
+            "number": 12,
+            "title": "[SLICE] Parse ReqIF XML",
+            "state": "OPEN",
+            "labels": [{"name": "type:slice"}, {"name": "status:open"}],
+            "body": body,
+        }
+    )
+    assert parsed.slug == "parser-core"
+    assert parsed.depends_on == ("cli-boot",)
+    assert parsed.allowed_paths == ("product/src/parser", "product/tests/parser")
+
+    assert paths_overlap(("product/src/parser",), ("product/src/ui",)) is False
+    assert paths_overlap(("product/src",), ("product/src/cli.py",)) is True
+    assert paths_overlap((), ("product/src/ui",)) is True
+
+    tickets = [
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("product/core",)),
+        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("product/ui",)),
+        SliceTicket(
+            "3", "Core Ext", "core-ext", "OPEN", ("type:slice",), "", (), ("product/core/ext",)
+        ),
+        SliceTicket(
+            "4",
+            "Integration",
+            "integration",
+            "OPEN",
+            ("type:slice",),
+            "",
+            ("core", "ui"),
+            ("product/app",),
+        ),
+        SliceTicket(
+            "5",
+            "Halted Slice",
+            "halted",
+            "OPEN",
+            ("type:slice", "gate:halt"),
+            "",
+            ("core",),
+            ("product/docs",),
+        ),
+    ]
+    waves, blocked = plan_execution_waves(tickets, max_parallel=3, check_path_disjoint=True)
+    assert [[t.number for t in w] for w in waves] == [["1", "2"], ["3", "4"]]
+    assert [t.number for t in blocked] == ["5"]
+
+
+def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: Path) -> None:
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "chore: seed repo"],
+        check=True,
+        capture_output=True,
+    )
+    update_flight_config(demo_project, level="fleet", max_parallel=2, auto_merge=True)
+
+    sample = [
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("product/core",)),
+        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("product/ui",)),
+    ]
+    seen_worktrees: list[Path] = []
+
+    def fake_ok_worker(wt_dir: Path, ticket: SliceTicket, auto_merge: bool) -> WorkerOutcome:
+        assert wt_dir != demo_project
+        assert (wt_dir / ".git").exists()
+        assert auto_merge is True
+        seen_worktrees.append(wt_dir)
+        return WorkerOutcome(ticket.number, ticket.title, 0, 0.1, "ok")
+
+    rep_ok = run_autopilot(
+        demo_project,
+        once=True,
+        fetch_tickets_fn=lambda _r, _m: sample,
+        run_ticket_fn=fake_ok_worker,
+        use_worktrees=True,
+    )
+    assert rep_ok.exit_code == 0
+    assert len(seen_worktrees) == 2
+    assert len(set(seen_worktrees)) == 2
+    assert all(not wt.exists() for wt in seen_worktrees)
+
+    # Quota pause (exit 3) stops fleet cleanly
+    rep_quota = run_autopilot(
+        demo_project,
+        once=True,
+        fetch_tickets_fn=lambda _r, _m: sample,
+        run_ticket_fn=lambda _wt, t, _am: WorkerOutcome(t.number, t.title, 3, 0.1, "429"),
+        use_worktrees=False,
+    )
+    assert rep_quota.exit_code == 3
+
+    # HALT with --stop-on-halt stops with exit 2
+    rep_halt = run_autopilot(
+        demo_project,
+        once=True,
+        stop_on_halt=True,
+        fetch_tickets_fn=lambda _r, _m: sample,
+        run_ticket_fn=lambda _wt, t, _am: WorkerOutcome(t.number, t.title, 2, 0.1, "halt"),
+        use_worktrees=False,
+    )
+    assert rep_halt.exit_code == 2

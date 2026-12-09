@@ -8,7 +8,7 @@ Reusable, language-agnostic **agentic software factory shell** (Python / `uv`, R
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.2.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.3.0
 
 # 2. Bootstrap the complete factory shell inside your project repo (pure Python, no shell scripts)
 cd /path/to/your-project
@@ -145,7 +145,70 @@ component_test = [["cargo", "test", "--test", "component"]]
 - GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips cleanly in < 1 second while `[commands]` is still empty).
 - Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during container staging, change hashing, host apply, and `leitwerk validate`.
 
-## 6. Day-to-Day Operations (Common Tasks)
+## 6. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
+
+### How Leitwerk Works by Default
+Out of the box, Leitwerk starts at Flight Level **`manual`**. Nothing runs on its own and nothing executes in parallel:
+- You explicitly trigger one vertical slice at a time with `leitwerk ticket --issue <nr>` (or by adding the `run:agent` label on GitHub).
+- That single ticket runs its isolated `planner -> implementer -> reviewer` loop, opens or updates one Pull Request, and stops.
+- `leitwerk fly` intentionally refuses to start while Flight Level is `manual`, so you can never launch an automated batch by accident.
+
+### Available Flight Levels
+
+| Flight Level | Execution Model | Parallelism | Default Auto-Merge | Best Used For |
+| :--- | :--- | :---: | :---: | :--- |
+| **`manual`** *(default)* | Explicit single ticket (`leitwerk ticket --issue <nr>`) | `1` | Off | First 5 slices of a project, risky architecture slices, learning the workflow |
+| **`queue`** | Sequential autopilot (`leitwerk fly`): works through all open, unblocked DAG slices one after another | `1` | Off | Hands-off overnight runs with zero parallel merge-conflict risk |
+| **`fleet`** | Parallel autopilot (`leitwerk fly`): runs independent DAG slices concurrently in isolated `git worktrees` | `max_parallel` (default `2`, up to `8`) | On | Larger baselines with multiple independent modules |
+
+### Operational Effects and Built-in Safety Guardrails
+Switching to `queue` or `fleet` changes how slices are scheduled and protected:
+- **Isolated `git worktrees`:** Each worker launched by `leitwerk fly` runs inside its own detached temporary `git worktree` and cleans it up on exit. Your main working directory is never modified or left dirty.
+- **DAG dependency ordering:** A slice is only eligible once every slice listed under `### Dependencies` is closed.
+- **Automatic `allowed_paths` disjointness (`check_path_disjoint = true`):** In `fleet` mode, two open slices without a dependency edge still run sequentially if their `### Allowed Write Paths` overlap (or if either slice leaves paths unspecified). Only slices with strictly disjoint write paths run at the same time, preventing merge conflicts.
+- **Cross-process OAuth lock and serialized reviews:** All parallel workers coordinate OAuth reads and refresh-token persistence via `fcntl.flock` under `~/.local/share/leitwerk/locks/`. By default (`max_concurrent_reviews = 1`), Claude `reviewer` calls serialize cleanly while Gemini `planner` and `implementer` containers run in parallel, protecting your Claude quota and refresh tokens.
+- **Deterministic stop rules:**
+  - **Exit code `3` (quota/rate limit)** or **Exit code `4` (expired OAuth):** `leitwerk fly` pauses immediately without starting more tickets.
+  - **Exit code `2` (`gate:halt`):** The failing slice is halted and its dependent slices stay blocked. Independent slices finish unless `--stop-on-halt` is passed.
+  - **Auto-merge wait loop:** When `auto_merge = true`, `leitwerk fly` waits between waves (`poll_interval_seconds`) for GitHub to merge approved PRs before launching dependent waves.
+
+### How to Configure and Run Flight Levels
+Flight Level settings are stored in your project-owned `.leitwerk/config/budgets.toml` under `[flight]` (never overwritten by `leitwerk upgrade`):
+
+```toml
+[flight]
+level = "manual"            # manual | queue | fleet
+max_parallel = 1            # 1 for manual/queue, 2..8 for fleet
+auto_merge = false          # default false in manual/queue, true in fleet
+check_path_disjoint = true  # serialize overlapping allowed_paths
+max_concurrent_reviews = 1  # serialize reviewer runs across fleet workers
+poll_interval_seconds = 30  # wait interval between waves for GitHub auto-merge
+```
+
+Use the CLI to inspect, switch, dry-run, or run the autopilot:
+
+```bash
+# Inspect current flight level (also shown in 'leitwerk status')
+leitwerk flight-level
+
+# Switch to sequential autopilot (1 slice at a time, manual PR merge)
+leitwerk flight-level queue
+
+# Switch to parallel fleet autopilot (up to 3 disjoint worktrees, auto-merge on)
+leitwerk flight-level fleet --max-parallel 3
+
+# Preview planned execution waves and blocked slices (0 LLM tokens!)
+leitwerk fly --milestone baseline-1 --dry-run
+
+# Run one wave only, or run the full baseline queue/fleet
+leitwerk fly --milestone baseline-1 --once
+leitwerk fly --milestone baseline-1 --stop-on-halt
+
+# Return to safe single-ticket manual mode at any time
+leitwerk flight-level manual
+```
+
+## 7. Day-to-Day Operations (Common Tasks)
 
 ### Check Progress and Next Command
 ```bash
@@ -193,7 +256,7 @@ leitwerk upgrade
 ```
 Updated core skills, rules, base containerfiles, and reusable workflow version pins land cleanly while project-owned files (`Containerfile.toolchain`, `product.toml`, `specs/`, `product/`, custom skills) and locally modified files are preserved (`SKIPPED` unless `--force`).
 
-## 7. Current Platform Support and Limitations
+## 8. Current Platform Support and Limitations
 
 Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 
@@ -236,5 +299,5 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Polyglot project toolchains** | Layered `Containerfile.toolchain`, multi-command `product.toml`, CI `product-check`, build-cache staging excludes |
 | ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
 | ❌ | **Built-in secret scanner on agent diffs** | `gitleaks` / `trufflehog` gate before push |
-| ❌ | **Parallel DAG slice execution** | Running independent slices simultaneously via `git worktrees` |
+| ✅ | **Parallel DAG slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |

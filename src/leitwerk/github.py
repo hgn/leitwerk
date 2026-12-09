@@ -137,11 +137,14 @@ def validate_slices_dag(slices: list[dict[str, Any]]) -> list[str]:
 
 def format_slice_issue_body(slice_item: dict[str, Any]) -> str:
     req_ids = ", ".join(str(r) for r in slice_item.get("req_ids", []))
+    slug = str(slice_item.get("slug", "")).strip()
     deps = ", ".join(str(d) for d in slice_item.get("depends_on", [])) or "none"
     paths = ", ".join(str(p) for p in slice_item.get("allowed_paths", []))
     criteria = "\n".join(f"- [ ] {c}" for c in slice_item.get("acceptance_criteria", []))
     seam = str(slice_item.get("test_seam", ""))
+    slug_block = f"### Slice Slug\n{slug}\n\n" if slug else ""
     return (
+        f"{slug_block}"
         f"### Requirement IDs\n{req_ids}\n\n"
         f"### Dependencies\n{deps}\n\n"
         f"### Allowed Write Paths\n{paths}\n\n"
