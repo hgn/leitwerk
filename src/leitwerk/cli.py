@@ -62,6 +62,11 @@ from leitwerk.podman import (
     podman_available,
     stage_workspace,
 )
+from leitwerk.product import (
+    CI_STAGES,
+    build_layered_images,
+    run_product_checks,
+)
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.scaffold import (
     DEFAULT_LEITWERK_REF,
@@ -489,7 +494,7 @@ def bootstrap_skills(
     state_rel = state_dir.relative_to(root).as_posix()
     language = "unconfigured"
     if (state_dir / "config/product.toml").is_file():
-        language = load_product_profile(root).product.language
+        language = load_product_profile(root).product.display_languages
     adrs = sorted(p.name for p in (root / "specs/adr").glob("[0-9][0-9][0-9][0-9]-*.md"))
     adr_hint = ", ".join(adrs) if adrs else "none yet"
     starter_prompt = (
@@ -1143,6 +1148,88 @@ def kpi(
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
         typer.echo(f"Synced Mission Control issue: {url}", err=True)
+
+
+@app.command("build-containers")
+def build_containers_cmd(
+    runtime: Annotated[
+        str,
+        typer.Option("--runtime", help="Container runtime: auto, podman, or docker"),
+    ] = "auto",
+    target: Annotated[
+        str,
+        typer.Option("--target", help="Which layered images to build: all, agent, or verify"),
+    ] = "all",
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Build Leitwerk base images and layer project-owned Containerfile.toolchain on top."""
+    if target not in {"all", "agent", "verify"}:
+        typer.echo("ERROR: --target must be one of: all, agent, verify.", err=True)
+        raise typer.Exit(code=2)
+    root = _root(repo_root)
+    try:
+        notes = build_layered_images(
+            root,
+            runtime=runtime,
+            target=target,  # type: ignore[arg-type]
+        )
+    except (FileNotFoundError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    for note in notes:
+        typer.echo(f"OK: {note}")
+
+
+@app.command("product-check")
+def product_check_cmd(
+    stage: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--stage",
+            help="Stages to run (repeatable: setup, lint, build, unit_test, component_test)",
+        ),
+    ] = None,
+    in_container: Annotated[
+        bool,
+        typer.Option(
+            "--in-container",
+            help="Run configured commands inside the project verify+toolchain container",
+        ),
+    ] = False,
+    build_image: Annotated[
+        bool,
+        typer.Option("--build", help="Build verify+toolchain image before running in container"),
+    ] = False,
+    runtime: Annotated[
+        str,
+        typer.Option("--runtime", help="Container runtime for --in-container: auto|podman|docker"),
+    ] = "auto",
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Run configured polyglot commands from .leitwerk/config/product.toml."""
+    root = _root(repo_root)
+    stages = tuple(stage) if stage else CI_STAGES
+    try:
+        report = run_product_checks(
+            root,
+            stages=stages,
+            in_container=in_container,
+            build_image=build_image,
+            runtime=runtime,
+        )
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    for note in report.notes:
+        typer.echo(note)
+    if report.skipped:
+        return
+    for step in report.steps:
+        status = "PASS" if step.returncode == 0 else f"FAIL({step.returncode})"
+        typer.echo(f"[{status}] {step.stage} ({step.duration_seconds:.1f}s): {' '.join(step.argv)}")
+    if not report.ok:
+        raise typer.Exit(code=1)
 
 
 @app.command()

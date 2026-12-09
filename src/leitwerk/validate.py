@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from leitwerk.config import (
     parse_yaml_frontmatter,
 )
 from leitwerk.models import (
+    DEFAULT_STAGING_EXCLUDES,
     AdrFrontmatter,
     BaselineLock,
     ErrorClassesRegistry,
@@ -27,9 +29,7 @@ from leitwerk.models import (
     RequirementsFile,
 )
 
-IGNORED_DIRS: frozenset[str] = frozenset(
-    {".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
-)
+IGNORED_DIRS: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES)
 ALLOWED_UNDERSCORE_NAMES: frozenset[str] = frozenset(
     {"__init__.py", "ISSUE_TEMPLATE", "PULL_REQUEST_TEMPLATE.md"}
 )
@@ -70,20 +70,26 @@ def _check_line_limit(path: Path, max_lines: int, report: ValidationReport) -> N
 
 
 def validate_filenames(repo_root: Path, report: ValidationReport) -> None:
-    for path in sorted(repo_root.rglob("*")):
-        rel = path.relative_to(repo_root)
-        if any(part in IGNORED_DIRS for part in rel.parts):
-            continue
-        is_factory_owned = len(rel.parts) == 1 or rel.parts[0] in FACTORY_OWNED_ROOTS
-        if is_factory_owned and "_" in path.name and path.name not in ALLOWED_UNDERSCORE_NAMES:
-            report.errors.append(f"Filename uses underscore (use hyphen): {rel.as_posix()}")
-        if (
-            len(rel.parts) >= 2
-            and rel.parts[0] == "factory"
-            and rel.parts[1] == "assets"
-            and path.suffix.lower() in {".jpg", ".jpeg"}
-        ):
-            report.errors.append(f"Asset must be lossless PNG (not JPEG): {rel.as_posix()}")
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+        base = Path(dirpath)
+        for name in sorted([*dirnames, *filenames]):
+            path = base / name
+            rel = path.relative_to(repo_root)
+            is_factory_owned = len(rel.parts) == 1 or rel.parts[0] in FACTORY_OWNED_ROOTS
+            if (
+                is_factory_owned
+                and "_" in path.name
+                and path.name not in ALLOWED_UNDERSCORE_NAMES
+            ):
+                report.errors.append(f"Filename uses underscore (use hyphen): {rel.as_posix()}")
+            if (
+                len(rel.parts) >= 2
+                and rel.parts[0] == "factory"
+                and rel.parts[1] == "assets"
+                and path.suffix.lower() in {".jpg", ".jpeg"}
+            ):
+                report.errors.append(f"Asset must be lossless PNG (not JPEG): {rel.as_posix()}")
 
 
 def validate_prose_hygiene(repo_root: Path, report: ValidationReport) -> None:

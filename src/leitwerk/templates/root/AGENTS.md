@@ -29,6 +29,8 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Open HTML Mission Control: `leitwerk dashboard --open`
 - Show factory KPIs: `leitwerk kpi`
 - Bootstrap stack skills: `leitwerk bootstrap-skills`
+- Build layered project containers: `leitwerk build-containers`
+- Run polyglot product checks: `leitwerk product-check --in-container`
 - Validate repo: `leitwerk validate`
 - Run factory selftest: `leitwerk selftest`
 - Check host setup: `leitwerk doctor`

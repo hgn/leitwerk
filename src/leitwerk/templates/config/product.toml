@@ -1,14 +1,24 @@
-# Language-agnostic product build, test, and verification profile.
-# Populate during Baseline 1 once the target language and build system are frozen in an ADR.
+# Polyglot product build, test, and staging profile.
+# Populate after the tech-stack ADR is accepted (single or multiple languages).
+# Each command accepts either one command (["cargo", "test"]) or a list of commands
+# ([["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]).
 
 [product]
 name = "{{project_name}}"
-language = "unconfigured"
+languages = []
 artifact = ""
 
+[staging]
+# Extra build/cache directory names to skip when staging containers
+# (common defaults like node_modules, target, .venv, .gradle are built in).
+exclude_dirs = []
+# Optional: keep a built-in excluded directory if your project genuinely needs it staged.
+keep_dirs = []
+
 [commands]
+setup = []
+lint = []
 build = []
 unit_test = []
 component_test = []
 holdout_test = []
-lint = []

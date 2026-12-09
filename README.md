@@ -8,7 +8,7 @@ Reusable, language-agnostic **agentic software factory shell** (Python / `uv`, R
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.1.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.2.0
 
 # 2. Bootstrap the complete factory shell inside your project repo (pure Python, no shell scripts)
 cd /path/to/your-project
@@ -74,7 +74,7 @@ Hard rule: **Author != Verifier != Merger**, and **builder model family != verif
 
 Agents never share a chat session and never poll GitHub:
 1. **Trigger:** Run `leitwerk ticket --issue <nr>` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted Podman runner).
-2. **Host-mediated loop (`planner` -> `implementer` -> `reviewer`):** Each role runs in a fresh ephemeral container with `pytest` and `ruff` preinstalled in `/opt/tools/bin`, returning JSON validated directly against its skill `schema.json`.
+2. **Host-mediated loop (`planner` -> `implementer` -> `reviewer`):** Each role runs in a fresh ephemeral container layered with your project's `Containerfile.toolchain`, returning JSON validated directly against its skill `schema.json`.
 3. **Structured guards:** On `changes_requested`, findings loop back to a fresh `implementer` container up to `max_iterations_per_ticket` or `max_runtime_seconds_per_run`, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
 
 ## 3. Visibility, Mission Control, and Central KPIs
@@ -111,7 +111,41 @@ This starts a guided 5-branch `/grill-me` interview (one question at a time) to 
 
 `leitwerk validate` enforces **OWASP AST10** safety checks across all skills (blocking pipe-to-shell installers, SSH key reads, token exfiltration, and credential reads) plus zero orphan skills and hard line caps.
 
-## 5. Day-to-Day Operations (Common Tasks)
+## 5. Polyglot Toolchains, CI Product Checks, and Staging Excludes
+
+Leitwerk itself is written in Python, but product repositories have zero Python requirement and can mix any number of languages (for example Rust backend + TypeScript frontend + C++ library).
+
+### Two-Layer Container Architecture (Zero Upgrade Conflicts)
+- **Base layer (Leitwerk-managed, auto-updated by `leitwerk upgrade`):** `.leitwerk/containers/Containerfile.agent` and `.leitwerk/containers/Containerfile.verify` install only the harness dependencies (Debian slim, `dbus`, `gnome-keyring`, `ripgrep`, `jq`, `python3`, `entrypoint.sh`).
+- **Project toolchain layer (Project-owned, never overwritten):** `.leitwerk/containers/Containerfile.toolchain` starts with `ARG BASE_IMAGE=...` / `FROM ${BASE_IMAGE}`. Add all compilers and SDKs your product needs in this one file.
+- Run `leitwerk build-containers` to build both per-project images (`localhost/<project>-agent:latest` and `localhost/<project>-verify:latest`) cleanly without colliding with other Leitwerk projects on the same host.
+
+### Polyglot `product.toml` and Automatic CI Parity
+Configure one or multiple languages and single-step or multi-step commands in `.leitwerk/config/product.toml`:
+
+```toml
+[product]
+name = "my-app"
+languages = ["rust", "typescript"]
+artifact = "product/target/release/my-app"
+
+[staging]
+exclude_dirs = []   # defaults already exclude node_modules, target, .venv, .gradle, .next, ...
+keep_dirs = []
+
+[commands]
+setup = [["npm", "--prefix", "product/web", "ci"]]
+lint = [["cargo", "clippy", "--", "-D", "warnings"], ["npm", "--prefix", "product/web", "run", "lint"]]
+build = [["cargo", "build"], ["npm", "--prefix", "product/web", "run", "build"]]
+unit_test = [["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]
+component_test = [["cargo", "test", "--test", "component"]]
+```
+
+- Run checks locally on host or inside the project toolchain container: `leitwerk product-check --in-container --build`.
+- GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips cleanly in < 1 second while `[commands]` is still empty).
+- Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during container staging, change hashing, host apply, and `leitwerk validate`.
+
+## 6. Day-to-Day Operations (Common Tasks)
 
 ### Check Progress and Next Command
 ```bash
@@ -157,4 +191,33 @@ leitwerk ticket --issue 2                   # enables GitHub auto-merge once app
 uv tool upgrade leitwerk
 leitwerk upgrade
 ```
-Updated core skills, rules, containerfiles, and reusable workflow version pins land cleanly while locally modified files are preserved (`SKIPPED` unless `--force`).
+Updated core skills, rules, base containerfiles, and reusable workflow version pins land cleanly while project-owned files (`Containerfile.toolchain`, `product.toml`, `specs/`, `product/`, custom skills) and locally modified files are preserved (`SKIPPED` unless `--force`).
+
+## 7. Current Platform Support and Limitations
+
+Legend: `[x]` implemented today, `[ ] ❌` not yet implemented (planned roadmap).
+
+### Control Plane and Git Forge
+- [x] **GitHub** (`gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned Mission Control issue)
+- [ ] ❌ **GitLab / Gitea / Forgejo / Jira** (not yet implemented; currently bound to GitHub and `gh` CLI)
+
+### Container Runtime
+- [x] **Rootless Podman** (`podman run --userns=keep-id`) for isolated agent loops and `leitwerk selftest`
+- [x] **Docker** for `leitwerk build-containers` and `leitwerk product-check --in-container` (including GitHub Actions CI)
+- [ ] ❌ **Docker / Lima / Colima / host-only mode** for the local agent loop (`planner` / `implementer` / `reviewer`)
+
+### Host Operating System
+- [x] **Linux host** (host CLI binaries `agy` and `claude` are bind-mounted `:ro` into Debian containers)
+- [ ] ❌ **macOS / Windows host** (Linux ELF bind-mounts into Debian containers are Linux-only today)
+
+### LLM Providers and Agent CLIs
+- [x] **Google Gemini 4 (`agy` CLI)** with isolated persistent OAuth keyring
+- [x] **Anthropic Claude Code (`claude` CLI)** with isolated persistent OAuth credentials and strict JSON schema enforcement
+- [ ] ❌ **Generic OpenAI-compatible HTTP / Ollama / OpenRouter / local model adapters** (only a legacy `codex` stub exists; no provider-agnostic HTTP/local adapter yet)
+
+### Polyglot Toolchains, Security, and Scaling
+- [x] **Polyglot project toolchains** via layered `Containerfile.toolchain`, multi-command `product.toml`, automatic CI `product-check`, and build/cache staging exclusions
+- [ ] ❌ **Strict network egress allowlist (`network: llm-only` proxy)** (only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network)
+- [ ] ❌ **Built-in secret scanner on agent diffs** (`gitleaks` / `trufflehog` gate before push)
+- [ ] ❌ **Parallel DAG slice execution** across multiple `git worktrees`
+- [ ] ❌ **Fine-grained per-REQ baseline lock** (currently one global SHA-256 lock across `specs/`)

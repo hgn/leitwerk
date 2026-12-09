@@ -4,11 +4,12 @@ import shutil
 import stat
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from leitwerk.config import load_budgets_config
-from leitwerk.models import RoleCard
+from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
 from leitwerk.validate import sha256_file, validate_changed_paths
 
 FORBIDDEN_ENV_KEYS: tuple[str, ...] = (
@@ -34,6 +35,7 @@ class StagedWorkspace:
     agent_home: Path | None = None
     cli_binary: tuple[Path, str] | None = None
     start_keyring: bool = False
+    exclude_dirs: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES)
 
 
 def _stage_adapter_runtime(
@@ -107,26 +109,43 @@ def persist_adapter_auth(staged: StagedWorkspace, adapter: str) -> None:
                 _copy_without_git(src_dir, FACTORY_AGY_HOME / rel_dir)
 
 
-def _ignore_non_regular_and_vcs(src_dir: str, names: list[str]) -> set[str]:
-    ignored = {".git", ".venv", "__pycache__", ".pytest_cache", ".cache"}
-    skip: set[str] = set()
-    base = Path(src_dir)
-    for name in names:
-        if name in ignored:
-            skip.add(name)
-            continue
+def _resolve_staging_excludes(repo_root: Path) -> frozenset[str]:
+    cfg_path = factory_state_dir(repo_root) / "config/product.toml"
+    if cfg_path.is_file():
         try:
-            mode = (base / name).lstat().st_mode
-        except OSError:
-            skip.add(name)
-            continue
-        # Skip Unix sockets, FIFOs, and device nodes (e.g. gnome-keyring control sockets).
-        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
-            skip.add(name)
-    return skip
+            return load_product_profile(repo_root).staging.effective_excludes()
+        except Exception:
+            pass
+    return frozenset(DEFAULT_STAGING_EXCLUDES)
 
 
-def _copy_without_git(src: Path, dst: Path) -> None:
+def _make_ignore_fn(exclude_dirs: frozenset[str]) -> Callable[[str, list[str]], set[str]]:
+    def _ignore(src_dir: str, names: list[str]) -> set[str]:
+        skip: set[str] = set()
+        base = Path(src_dir)
+        for name in names:
+            if name in exclude_dirs:
+                skip.add(name)
+                continue
+            try:
+                mode = (base / name).lstat().st_mode
+            except OSError:
+                skip.add(name)
+                continue
+            # Skip Unix sockets, FIFOs, and device nodes (e.g. gnome-keyring control sockets).
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                skip.add(name)
+        return skip
+
+    return _ignore
+
+
+def _copy_without_git(
+    src: Path,
+    dst: Path,
+    *,
+    exclude_dirs: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES),
+) -> None:
     if src.is_file():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -134,12 +153,17 @@ def _copy_without_git(src: Path, dst: Path) -> None:
     shutil.copytree(
         src,
         dst,
-        ignore=_ignore_non_regular_and_vcs,
+        ignore=_make_ignore_fn(exclude_dirs),
         dirs_exist_ok=True,
     )
 
 
-def _snapshot_tree_hashes(base: Path, rel_root: str) -> dict[str, str]:
+def _snapshot_tree_hashes(
+    base: Path,
+    rel_root: str,
+    *,
+    exclude_dirs: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES),
+) -> dict[str, str]:
     hashes: dict[str, str] = {}
     if not base.exists():
         return hashes
@@ -147,7 +171,10 @@ def _snapshot_tree_hashes(base: Path, rel_root: str) -> dict[str, str]:
         hashes[rel_root] = sha256_file(base)
         return hashes
     for file_path in sorted(p for p in base.rglob("*") if p.is_file()):
-        rel = f"{rel_root}/{file_path.relative_to(base).as_posix()}"
+        rel_parts = file_path.relative_to(base).parts
+        if any(part in exclude_dirs for part in rel_parts):
+            continue
+        rel = f"{rel_root}/{'/'.join(rel_parts)}"
         hashes[rel] = sha256_file(file_path)
     return hashes
 
@@ -160,6 +187,7 @@ def stage_workspace(
     staging_parent: Path | None = None,
     adapter: str | None = None,
 ) -> StagedWorkspace:
+    exclude_dirs = _resolve_staging_excludes(repo_root)
     stage_dir = Path(tempfile.mkdtemp(prefix=f"factory-{card.role}-", dir=staging_parent))
     ro_mounts: list[tuple[Path, str]] = []
     rw_mounts: list[tuple[Path, str]] = []
@@ -178,28 +206,32 @@ def stage_workspace(
         if not src.exists():
             continue
         dst = stage_dir / "ro" / rel
-        _copy_without_git(src, dst)
+        _copy_without_git(src, dst, exclude_dirs=exclude_dirs)
         ro_mounts.append((dst, f"/workspace/{rel}"))
 
     agents_md = repo_root / "AGENTS.md"
     if agents_md.is_file():
         dst = stage_dir / "meta/AGENTS.md"
-        _copy_without_git(agents_md, dst)
+        _copy_without_git(agents_md, dst, exclude_dirs=exclude_dirs)
         ro_mounts.append((dst, "/workspace/AGENTS.md"))
 
     # Least-privilege .agents mount: only rules, own role card, and assigned skills.
     rules_dir = repo_root / ".agents/rules"
     if rules_dir.is_dir():
-        _copy_without_git(rules_dir, stage_dir / "meta/.agents/rules")
+        _copy_without_git(rules_dir, stage_dir / "meta/.agents/rules", exclude_dirs=exclude_dirs)
 
     role_md = repo_root / f".agents/roles/{card.role}.md"
     if role_md.is_file():
-        _copy_without_git(role_md, stage_dir / f"meta/.agents/roles/{card.role}.md")
+        _copy_without_git(
+            role_md, stage_dir / f"meta/.agents/roles/{card.role}.md", exclude_dirs=exclude_dirs
+        )
 
     for skill in card.skills:
         skill_dir = repo_root / ".agents/skills" / skill
         if skill_dir.is_dir():
-            _copy_without_git(skill_dir, stage_dir / "meta/.agents/skills" / skill)
+            _copy_without_git(
+                skill_dir, stage_dir / "meta/.agents/skills" / skill, exclude_dirs=exclude_dirs
+            )
 
     meta_agents = stage_dir / "meta/.agents"
     if meta_agents.is_dir():
@@ -209,11 +241,11 @@ def stage_workspace(
         src = resolve_source(rel)
         dst = stage_dir / "rw" / rel
         if src.exists():
-            _copy_without_git(src, dst)
+            _copy_without_git(src, dst, exclude_dirs=exclude_dirs)
         else:
             dst.mkdir(parents=True, exist_ok=True)
         rw_mounts.append((dst, f"/workspace/{rel}"))
-        before_hashes.update(_snapshot_tree_hashes(dst, rel))
+        before_hashes.update(_snapshot_tree_hashes(dst, rel, exclude_dirs=exclude_dirs))
 
     agent_home: Path | None = None
     cli_binary: tuple[Path, str] | None = None
@@ -229,6 +261,7 @@ def stage_workspace(
         agent_home=agent_home,
         cli_binary=cli_binary,
         start_keyring=start_keyring,
+        exclude_dirs=exclude_dirs,
     )
 
 
@@ -296,7 +329,9 @@ def collect_staged_changes(staged: StagedWorkspace, card: RoleCard) -> list[str]
     after_hashes: dict[str, str] = {}
     for host_path, container_path in staged.rw_mounts:
         rel_root = container_path.removeprefix("/workspace/")
-        after_hashes.update(_snapshot_tree_hashes(host_path, rel_root))
+        after_hashes.update(
+            _snapshot_tree_hashes(host_path, rel_root, exclude_dirs=staged.exclude_dirs)
+        )
 
     all_keys = sorted(set(staged.before_hashes) | set(after_hashes))
     return [k for k in all_keys if staged.before_hashes.get(k) != after_hashes.get(k)]

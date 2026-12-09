@@ -1,0 +1,28 @@
+# Project-owned polyglot toolchain layer (NEVER overwritten by 'leitwerk upgrade').
+# Leitwerk builds both the agent image and the verify/CI image on top of this single file
+# by passing --build-arg BASE_IMAGE=localhost/leitwerk-{agent,verify}-base:latest.
+ARG BASE_IMAGE=localhost/leitwerk-agent-base:latest
+FROM ${BASE_IMAGE}
+
+# Add one or more language toolchains for your product below (polyglot stacks welcome).
+# Keep layers minimal and pinned for reproducible local and CI builds.
+#
+# --- Python (uv + pytest + ruff) ---
+# COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /usr/local/bin/uv
+# RUN uv venv /opt/tools && uv pip install --python /opt/tools/bin/python pytest ruff
+#
+# --- Rust (stable cargo + clippy + rustfmt) ---
+# COPY --from=docker.io/library/rust:1.85-slim-bookworm /usr/local/cargo /usr/local/cargo
+# COPY --from=docker.io/library/rust:1.85-slim-bookworm /usr/local/rustup /usr/local/rustup
+# ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:${PATH}
+#
+# --- Go ---
+# COPY --from=docker.io/library/golang:1.24-bookworm /usr/local/go /usr/local/go
+# ENV PATH=/usr/local/go/bin:${PATH}
+#
+# --- Node.js / TypeScript ---
+# COPY --from=docker.io/library/node:22-bookworm-slim /usr/local /usr/local
+#
+# --- C / C++ ---
+# RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+#     && rm -rf /var/lib/apt/lists/*

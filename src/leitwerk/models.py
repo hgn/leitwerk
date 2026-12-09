@@ -120,22 +120,103 @@ class BudgetsConfig(StrictModel):
     line_limits: LineLimits
 
 
+DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".cache",
+    "node_modules",
+    ".npm",
+    ".pnpm-store",
+    ".yarn",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".vite",
+    ".parcel-cache",
+    "target",
+    ".gradle",
+    ".mvn",
+    "CMakeFiles",
+    ".zig-cache",
+    "zig-out",
+    "_build",
+    ".dart_tool",
+)
+
+CommandSpec = list[str] | list[list[str]]
+
+
 class ProductMeta(StrictModel):
     name: str = Field(min_length=1)
-    language: str = Field(min_length=1)
+    language: str = "unconfigured"
+    languages: list[str] = Field(default_factory=list)
     artifact: str = ""
+
+    @property
+    def effective_languages(self) -> list[str]:
+        if self.languages:
+            return list(self.languages)
+        if self.language and self.language != "unconfigured":
+            return [self.language]
+        return []
+
+    @property
+    def display_languages(self) -> str:
+        langs = self.effective_languages
+        return ", ".join(langs) if langs else "unconfigured"
+
+
+class ProductStaging(StrictModel):
+    exclude_dirs: list[str] = Field(default_factory=list)
+    keep_dirs: list[str] = Field(default_factory=list)
+
+    def effective_excludes(self) -> frozenset[str]:
+        return (frozenset(DEFAULT_STAGING_EXCLUDES) | frozenset(self.exclude_dirs)) - frozenset(
+            self.keep_dirs
+        )
 
 
 class ProductCommands(StrictModel):
-    build: list[str] = Field(default_factory=list)
-    unit_test: list[str] = Field(default_factory=list)
-    component_test: list[str] = Field(default_factory=list)
-    holdout_test: list[str] = Field(default_factory=list)
-    lint: list[str] = Field(default_factory=list)
+    setup: CommandSpec = Field(default_factory=list)
+    build: CommandSpec = Field(default_factory=list)
+    unit_test: CommandSpec = Field(default_factory=list)
+    component_test: CommandSpec = Field(default_factory=list)
+    holdout_test: CommandSpec = Field(default_factory=list)
+    lint: CommandSpec = Field(default_factory=list)
+
+    def steps(self, stage: str) -> list[list[str]]:
+        raw: object = getattr(self, stage)
+        if not isinstance(raw, list) or not raw:
+            return []
+        if isinstance(raw[0], str):
+            return [[str(tok) for tok in raw]]
+        result: list[list[str]] = []
+        for item in raw:
+            if isinstance(item, list) and item:
+                result.append([str(tok) for tok in item])
+        return result
+
+    def has_ci_commands(self) -> bool:
+        return any(
+            bool(self.steps(s))
+            for s in ("setup", "lint", "build", "unit_test", "component_test")
+        )
 
 
 class ProductProfile(StrictModel):
     product: ProductMeta
+    staging: ProductStaging = Field(default_factory=ProductStaging)
     commands: ProductCommands = Field(default_factory=ProductCommands)
 
 

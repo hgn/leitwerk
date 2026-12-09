@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from leitwerk import __version__
 from leitwerk.github import init_github_labels
-from leitwerk.podman import podman_available
+from leitwerk.product import build_layered_images
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_LEITWERK_REPO = "hgn/leitwerk"
@@ -29,6 +30,11 @@ class ScaffoldReport:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _slugify_image_name(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
+    return slug or "leitwerk"
 
 
 def _detect_git_hash(target_dir: Path) -> str:
@@ -80,6 +86,8 @@ def _collect_managed_templates() -> list[tuple[Path, str]]:
             continue
         for item in sorted(p for p in base.rglob("*") if p.is_file()):
             rel = item.relative_to(base).as_posix()
+            if src_sub == "containers" and rel == "Containerfile.toolchain":
+                continue
             pairs.append((item, f"{dst_prefix}/{rel}"))
     pairs.append(
         (TEMPLATES_DIR / "github/PULL_REQUEST_TEMPLATE.md", ".github/PULL_REQUEST_TEMPLATE.md")
@@ -95,6 +103,10 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
         (TEMPLATES_DIR / "root/error-classes.yaml", ".leitwerk/registry/error-classes.yaml"),
         (TEMPLATES_DIR / "root/experiments.yaml", ".leitwerk/registry/experiments.yaml"),
         (TEMPLATES_DIR / "github/CODEOWNERS", ".github/CODEOWNERS"),
+        (
+            TEMPLATES_DIR / "containers/Containerfile.toolchain",
+            ".leitwerk/containers/Containerfile.toolchain",
+        ),
     ]
     for cfg in ("roles.toml", "budgets.toml", "product.toml", "ratchet.json"):
         pairs.append((TEMPLATES_DIR / "config" / cfg, f".leitwerk/config/{cfg}"))
@@ -196,26 +208,7 @@ def ensure_holdout_branch(target_dir: Path) -> str:
 
 
 def build_project_containers(target_dir: Path) -> list[str]:
-    if not podman_available():
-        msg = "podman is not installed locally; cannot build containers."
-        raise RuntimeError(msg)
-    ctx_dir = target_dir / ".leitwerk"
-    notes: list[str] = []
-    for tag, cfile in (
-        ("localhost/leitwerk-agent:latest", ctx_dir / "containers/Containerfile.agent"),
-        ("localhost/leitwerk-verify:latest", ctx_dir / "containers/Containerfile.verify"),
-    ):
-        proc = subprocess.run(
-            ["podman", "build", "-t", tag, "-f", str(cfile), str(ctx_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            msg = f"podman build {tag} failed: {(proc.stderr or proc.stdout).strip()[:200]}"
-            raise RuntimeError(msg)
-        notes.append(f"Built container image {tag}.")
-    return notes
+    return build_layered_images(target_dir, runtime="podman", target="all")
 
 
 def init_project(
@@ -236,6 +229,7 @@ def init_project(
     resolved_hash = git_hash or _detect_git_hash(root)
     tokens = {
         "project_name": resolved_name,
+        "project_slug": _slugify_image_name(resolved_name),
         "codeowner": codeowner,
         "leitwerk_repo": leitwerk_repo,
         "leitwerk_ref": leitwerk_ref,
@@ -268,6 +262,14 @@ def init_project(
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(_render_template(src, tokens))
         report.created.append(rel_dst)
+
+    # Seed project-owned Containerfile.toolchain for repos upgraded from v0.1.0.
+    toolchain_dst = root / ".leitwerk/containers/Containerfile.toolchain"
+    toolchain_src = TEMPLATES_DIR / "containers/Containerfile.toolchain"
+    if not toolchain_dst.is_file() and toolchain_src.is_file():
+        toolchain_dst.parent.mkdir(parents=True, exist_ok=True)
+        toolchain_dst.write_bytes(_render_template(toolchain_src, tokens))
+        report.created.append(".leitwerk/containers/Containerfile.toolchain")
 
     _write_version_toml(
         root,
@@ -322,6 +324,7 @@ def upgrade_project(
 
     tokens = {
         "project_name": project_name,
+        "project_slug": _slugify_image_name(project_name),
         "codeowner": codeowner,
         "leitwerk_repo": leitwerk_repo,
         "leitwerk_ref": resolved_ref,
@@ -361,6 +364,14 @@ def upgrade_project(
             dst.chmod(0o755)
         new_hashes[rel_dst] = new_sha
         report.updated.append(rel_dst)
+
+    # Seed project-owned Containerfile.toolchain for repos upgraded from v0.1.0.
+    toolchain_dst = root / ".leitwerk/containers/Containerfile.toolchain"
+    toolchain_src = TEMPLATES_DIR / "containers/Containerfile.toolchain"
+    if not toolchain_dst.is_file() and toolchain_src.is_file():
+        toolchain_dst.parent.mkdir(parents=True, exist_ok=True)
+        toolchain_dst.write_bytes(_render_template(toolchain_src, tokens))
+        report.created.append(".leitwerk/containers/Containerfile.toolchain")
 
     _write_version_toml(
         root,

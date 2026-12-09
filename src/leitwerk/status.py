@@ -289,7 +289,7 @@ def collect_project_snapshot(
 
     language = "unconfigured"
     if (factory_state_dir(repo_root) / "config/product.toml").is_file():
-        language = load_product_profile(repo_root).product.language
+        language = load_product_profile(repo_root).product.display_languages
 
     comp_dir = repo_root / "tests/component"
     comp_files = (

@@ -51,6 +51,10 @@ from leitwerk.podman import (
     persist_adapter_auth,
     stage_workspace,
 )
+from leitwerk.product import (
+    build_product_check_container_cmd,
+    run_product_checks,
+)
 from leitwerk.scaffold import init_project, upgrade_project
 from leitwerk.selftest import run_selftest
 from leitwerk.status import (
@@ -199,6 +203,9 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     readme = (LEITWERK_ROOT / "README.md").read_text(encoding="utf-8")
     assert "\u2014" not in readme
     assert "\u2013" not in readme
+    assert "- [x] **GitHub**" in readme
+    assert "- [ ] \u274c **GitLab" in readme
+    assert "Containerfile.toolchain" in readme
     for img in (
         "assets/repo-and-isolation.png",
         "assets/roles-and-loops.png",
@@ -828,3 +835,136 @@ def test_bootstrap_skills_dry_run_and_ast10_validator(demo_project: Path) -> Non
     bad_report = validate_repo(demo_project)
     assert not bad_report.ok
     assert any("AST10 unsafe skill pattern" in err for err in bad_report.errors)
+
+
+def test_polyglot_product_profile_and_staging_excludes(demo_project: Path) -> None:
+    (demo_project / ".leitwerk/config/product.toml").write_text(
+        '[product]\nname = "demo-project"\nlanguages = ["rust", "typescript"]\n'
+        'artifact = "product/target/release/demo"\n\n'
+        '[staging]\nexclude_dirs = ["vendor_cache"]\nkeep_dirs = ["_build"]\n\n'
+        '[commands]\nsetup = [["npm", "--prefix", "product/web", "ci"]]\n'
+        'lint = [["cargo", "clippy"], ["npm", "--prefix", "product/web", "run", "lint"]]\n'
+        'build = [["cargo", "build"], ["npm", "--prefix", "product/web", "run", "build"]]\n'
+        'unit_test = [["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]\n',
+        encoding="utf-8",
+    )
+    profile = load_product_profile(demo_project)
+    assert profile.product.display_languages == "rust, typescript"
+    assert profile.commands.has_ci_commands() is True
+    assert len(profile.commands.steps("build")) == 2
+
+    # Populate source files alongside heavy build/cache trees
+    for rel, body in (
+        ("product/src/main.rs", "fn main() {}\n"),
+        ("product/node_modules/pkg/index.js", "module.exports = {};\n"),
+        ("product/target/debug/demo", "binary\n"),
+        ("product/vendor_cache/blob.bin", "cached\n"),
+        ("product/_build/kept.txt", "keep\n"),
+    ):
+        p = demo_project / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    try:
+        rw_prod = staged.root / "rw/product"
+        assert (rw_prod / "src/main.rs").is_file()
+        assert (rw_prod / "_build/kept.txt").is_file()
+        assert not (rw_prod / "node_modules").exists()
+        assert not (rw_prod / "target").exists()
+        assert not (rw_prod / "vendor_cache").exists()
+
+        # Simulate agent compiling into target/ and installing node_modules/ plus editing src/lib.rs
+        (rw_prod / "target/release").mkdir(parents=True, exist_ok=True)
+        (rw_prod / "target/release/app").write_text("compiled\n", encoding="utf-8")
+        (rw_prod / "node_modules/newpkg").mkdir(parents=True, exist_ok=True)
+        (rw_prod / "node_modules/newpkg/a.js").write_text("x\n", encoding="utf-8")
+        (rw_prod / "src/lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+        applied = apply_verified_changes(demo_project, card, staged)
+        assert applied == ["product/src/lib.rs"]
+        assert (demo_project / "product/src/lib.rs").is_file()
+        assert not (demo_project / "product/target/release/app").exists()
+        assert not (demo_project / "product/node_modules/newpkg").exists()
+    finally:
+        shutil.rmtree(staged.root, ignore_errors=True)
+
+
+def test_product_check_skips_empty_runs_polyglot_and_builds_container_cmd(
+    demo_project: Path,
+) -> None:
+    empty_report = run_product_checks(demo_project)
+    assert empty_report.ok is True
+    assert empty_report.skipped is True
+
+    (demo_project / ".leitwerk/config/product.toml").write_text(
+        '[product]\nname = "demo-project"\nlanguages = ["python", "rust"]\n\n'
+        "[commands]\n"
+        'lint = [["python3", "-c", "print(\'lint-1\')"], ["python3", "-c", "print(\'lint-2\')"]]\n'
+        'build = ["python3", "-c", "print(\'build-ok\')"]\n'
+        'unit_test = ["python3", "-c", "print(\'unit-ok\')"]\n',
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res_ok = runner.invoke(cli_app, ["product-check", "--repo-root", str(demo_project)])
+    assert res_ok.exit_code == 0, res_ok.stdout
+    assert "[PASS] lint" in res_ok.stdout
+    assert "[PASS] build" in res_ok.stdout
+    assert "[PASS] unit_test" in res_ok.stdout
+
+    podman_cmd = build_product_check_container_cmd(
+        demo_project,
+        runtime="podman",
+        verify_image="localhost/demo-project-verify:latest",
+        steps=[("build", ["cargo", "build"])],
+        allow_network=False,
+    )
+    assert "--userns=keep-id" in podman_cmd
+    assert "--network=none" in podman_cmd
+
+    docker_cmd = build_product_check_container_cmd(
+        demo_project,
+        runtime="docker",
+        verify_image="localhost/demo-project-verify:latest",
+        steps=[("setup", ["npm", "ci"]), ("build", ["npm", "run", "build"])],
+        allow_network=True,
+    )
+    assert "--userns=keep-id" not in docker_cmd
+    assert "--network=none" not in docker_cmd
+
+    # Failing step must stop fail-fast with exit code 1
+    (demo_project / ".leitwerk/config/product.toml").write_text(
+        '[product]\nname = "demo-project"\nlanguages = ["rust"]\n\n'
+        "[commands]\n"
+        'lint = ["python3", "-c", "import sys; sys.exit(7)"]\n'
+        'unit_test = ["python3", "-c", "print(\'should-not-run\')"]\n',
+        encoding="utf-8",
+    )
+    res_fail = runner.invoke(cli_app, ["product-check", "--repo-root", str(demo_project)])
+    assert res_fail.exit_code == 1
+    assert "[FAIL(7)] lint" in res_fail.stdout
+    assert "should-not-run" not in res_fail.stdout
+
+
+def test_layered_containerfile_toolchain_preserved_and_seeded_on_upgrade(
+    demo_project: Path,
+) -> None:
+    budgets_text = (demo_project / ".leitwerk/config/budgets.toml").read_text(encoding="utf-8")
+    assert 'image_agent = "localhost/demo-project-agent:latest"' in budgets_text
+    assert 'image_verify = "localhost/demo-project-verify:latest"' in budgets_text
+
+    tc = demo_project / ".leitwerk/containers/Containerfile.toolchain"
+    assert tc.is_file()
+    custom_layer = tc.read_text(encoding="utf-8") + "\nENV MY_CUSTOM_TOOLCHAIN=1\n"
+    tc.write_text(custom_layer, encoding="utf-8")
+
+    # Even --force upgrade must NEVER overwrite project-owned Containerfile.toolchain
+    upgrade_project(demo_project, leitwerk_ref="v0.2.0", force=True)
+    assert "ENV MY_CUSTOM_TOOLCHAIN=1" in tc.read_text(encoding="utf-8")
+
+    # Upgrading a v0.1.0 project missing Containerfile.toolchain seeds it automatically
+    tc.unlink()
+    up_seed = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
+    assert ".leitwerk/containers/Containerfile.toolchain" in up_seed.created
+    assert tc.is_file()
