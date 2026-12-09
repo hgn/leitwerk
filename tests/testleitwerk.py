@@ -203,7 +203,7 @@ def test_cli_init_and_upgrade_commands(tmp_path: Path) -> None:
             "bwrap",
             "--forge",
             "github",
-            "--owner",
+            "--forge-owner",
             "@tester",
             "--leitwerk-ref",
             "v0.1.0",
@@ -1328,7 +1328,7 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
             "--unsafe",
             "--forge",
             "none",
-            "--owner",
+            "--forge-owner",
             "alice",
         ],
     )
@@ -1354,7 +1354,7 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
             "podman",
             "--forge",
             "github",
-            "--owner",
+            "--forge-owner",
             "hgn",
         ],
     )
@@ -1375,7 +1375,7 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
             "--no-build-containers",
             "--forge",
             "github",
-            "--owner",
+            "--forge-owner",
             "@hgn",
         ],
     )

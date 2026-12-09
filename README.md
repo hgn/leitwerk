@@ -27,16 +27,16 @@ uv tool install git+https://github.com/hgn/leitwerk@v0.5.0
 mkdir my-project && cd my-project
 git init -b main
 
-# Interactive wizard (asks for runtime, forge, owner, and forge label setup):
+# Interactive wizard (asks for runtime, forge, forge owner, and forge label setup):
 leitwerk init
 
 # Or explicit non-interactive setup (choose your isolation level upfront):
 #   Podman (full container isolation; builds layered containers automatically):
-leitwerk init --runtime podman --forge github --owner @your-handle --setup-forge
+leitwerk init --runtime podman --forge github --forge-owner @your-handle --setup-forge
 #   Bubblewrap (fast Linux kernel sandbox, no container image build):
-leitwerk init --runtime bwrap --forge github --owner @your-handle --setup-forge
+leitwerk init --runtime bwrap --forge github --forge-owner @your-handle --setup-forge
 #   Unboxed (zero-setup host execution, uses existing CLI logins directly, no sandbox):
-leitwerk init --runtime unboxed --unsafe --forge github --owner @your-handle --setup-forge
+leitwerk init --runtime unboxed --unsafe --forge github --forge-owner @your-handle --setup-forge
 
 # 3. Verify your selected runtime and isolation locks
 leitwerk doctor

@@ -141,12 +141,12 @@ def init(
             help="Control plane / forge: github, none (planned: gitlab, gitea, jira)",
         ),
     ] = None,
-    owner: Annotated[
+    forge_owner: Annotated[
         str | None,
         typer.Option(
-            "--owner",
+            "--forge-owner",
             "--codeowner",
-            help="Project owner / CODEOWNERS handle (e.g. @hgn)",
+            help="Forge owner / CODEOWNERS handle (e.g. @hgn for GitHub)",
         ),
     ] = None,
     setup_forge: Annotated[
@@ -236,11 +236,11 @@ def init(
         )
         raise typer.Exit(code=2)
 
-    resolved_owner = owner
+    resolved_owner = forge_owner
     if resolved_owner is None:
         if interactive and resolved_forge != "none":
             resolved_owner = str(
-                typer.prompt("Project owner / handle (e.g. @hgn)", default="@owner")
+                typer.prompt("Forge owner / handle (e.g. @hgn)", default="@owner")
             )
         else:
             resolved_owner = "@owner"
