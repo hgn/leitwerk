@@ -441,3 +441,36 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
 | ❌ | **Service sidecars / Digital Twins** | No built-in multi-container database, browser, or mock-API sidecar runner yet |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |
+
+---
+
+## 12. How Leitwerk Compares to Other Frameworks
+
+Tools in the AI coding ecosystem solve different layers of the problem. Leitwerk does **not** replace coding CLIs like Claude Code or Gemini (`agy`); it **orchestrates and constrains them** inside a repeatable engineering pipeline.
+
+### Landscape by Category
+
+| Category | Well-Known Tools | Primary Focus | Key Difference from Leitwerk |
+| :--- | :--- | :--- | :--- |
+| **Spec-Driven Toolkits (SDD)** | **GitHub Spec Kit**, **OpenSpec**, **Kiro**, **BMAD Method** | Structuring prompts, specs, plans, and task lists inside your repo or IDE | Strong spec workflows (especially OpenSpec for brownfield deltas and Kiro as a unified IDE), but they do **not** provide container/kernel isolation, cross-vendor PR review enforcement, hidden `holdout/main` E2E execution, or automated `git worktree` fleet execution. |
+| **Interactive & Autonomous Coding Agents** | **Claude Code**, **Aider**, **OpenHands**, **SWE-agent**, **Devin** | The agent loop that edits code, runs tools, and opens PRs | Much broader model support (**OpenHands** / **Aider** support 100+ LLMs via LiteLLM/Ollama) or managed cloud VMs (**Devin**). Usually operate as a single-model loop without enforced cross-vendor review, frozen SHA-256 spec contracts, or hidden holdout branches. |
+| **Multi-Agent Orchestrators & Software Factories** | **Ralph**, **Gas Town** (+ Beads), **StrongDM Attractor**, **MetaGPT**, **Stripe Minions** *(internal)* | Unattended multi-step loops, parallel worktrees, or graph-driven delivery pipelines | **Ralph** focuses on minimalist single-agent fresh-context loops; **Gas Town** scales to 20 to 30 parallel workers with higher operational complexity; **Attractor** models factories as DOT state-machine graphs; **MetaGPT** simulates org-chart SOPs. |
+
+### What Makes Leitwerk Distinct
+
+Leitwerk combines five deterministic engineering mechanisms in one small, upgradeable CLI (`uv tool`):
+
+1. **Enforced cross-vendor independence:** One model family builds; a different model family audits specs, writes blind tests, and reviews every PR (checked deterministically by `leitwerk validate`).
+2. **Hidden holdouts bound to real release approval:** Acceptance tests live on an isolated orphan branch (`holdout/main`) invisible to coding agents, and `leitwerk gate exit` executes them against the built release candidate before emitting `evidence.json`.
+3. **Pluggable isolation with host-held secrets:** Host always owns `.git` and tokens. Pick `podman` (rootless OCI container + polyglot `Containerfile.toolchain` with CI parity), `bwrap` (15 ms Linux kernel sandbox without image builds), or `unboxed` (zero-setup host execution).
+4. **Dual-speed delivery plus anti-rot enforcement:** Full spec-driven baseline flow (`manual`, `queue`, or path-disjoint parallel `fleet` worktrees) alongside bounded one-shot maintenance (`leitwerk task`, with independent base-vs-fix fail-to-pass verification for bugfixes) and deterministic architectural checks (`leitwerk fitness` + secret scanner).
+5. **Central engine, thin consumer repos:** `leitwerk init` and `leitwerk upgrade` keep factory improvements out of your product codebase while running governance checks via GitHub Reusable Workflows.
+
+### When to Choose Another Tool Instead
+
+- **Existing messy codebase with minimal setup friction:** Choose **OpenSpec** (for lightweight spec deltas), **Claude Code**, or **Aider**.
+- **All-in-one spec-driven IDE experience:** Choose **Kiro**.
+- **100+ LLM providers, local Ollama models, or a hosted web workspace:** Choose **OpenHands** or **Aider**.
+- **Zero-infrastructure managed cloud agent:** Choose **Devin**.
+- **20 to 30+ parallel agent swarms:** Look at **Gas Town**.
+- **Simple solo overnight loop over a `todo.md` / `prd.json`:** Choose **Ralph**.
