@@ -68,6 +68,31 @@ def _is_git_repo(target_dir: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
+CLAUDE_LINK = "CLAUDE.md"
+CLAUDE_LINK_TARGET = "AGENTS.md"
+
+
+def _ensure_claude_symlink(root: Path, report: ScaffoldReport, hashes: dict[str, str]) -> None:
+    """Link CLAUDE.md to AGENTS.md; never replace a regular file the user wrote."""
+    link = root / CLAUDE_LINK
+    if link.is_symlink():
+        if link.readlink() != Path(CLAUDE_LINK_TARGET):
+            link.unlink()
+            link.symlink_to(CLAUDE_LINK_TARGET)
+            report.updated.append(CLAUDE_LINK)
+    elif link.exists():
+        report.notes.append(
+            f"WARNING: {CLAUDE_LINK} is a regular file and was left alone. Merge it into "
+            f"{CLAUDE_LINK_TARGET}, delete it, and run `leitwerk upgrade` to create the symlink."
+        )
+        return
+    else:
+        link.symlink_to(CLAUDE_LINK_TARGET)
+        report.created.append(CLAUDE_LINK)
+    # The manifest tracks the link by the hash of its target path.
+    hashes[CLAUDE_LINK] = _sha256_bytes(CLAUDE_LINK_TARGET.encode("utf-8"))
+
+
 def _render_template(src: Path, tokens: dict[str, str]) -> bytes:
     raw = src.read_bytes()
     try:
@@ -309,6 +334,8 @@ def init_project(
         dst.write_bytes(_render_template(src, tokens))
         report.created.append(rel_dst)
 
+    _ensure_claude_symlink(root, report, managed_hashes)
+
     # Ensure budgets.toml reflects the requested runtime even when re-running init.
     if ".leitwerk/config/budgets.toml" in report.skipped_existing:
         update_runtime_config(root, runtime=runtime)
@@ -433,6 +460,8 @@ def upgrade_project(
             dst.chmod(0o755)
         new_hashes[rel_dst] = new_sha
         report.updated.append(rel_dst)
+
+    _ensure_claude_symlink(root, report, new_hashes)
 
     # Seed newly introduced project-owned templates for repos upgraded from earlier versions.
     for src_rel, dst_rel in (

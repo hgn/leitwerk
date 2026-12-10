@@ -106,6 +106,16 @@ def validate_prose_hygiene(repo_root: Path, report: ValidationReport) -> None:
             report.errors.append(f"Disallowed em-dash or en-dash in {rel}")
 
 
+def validate_claude_symlink(repo_root: Path, report: ValidationReport) -> None:
+    link = repo_root / "CLAUDE.md"
+    if link.is_symlink() and link.readlink() == Path("AGENTS.md"):
+        return
+    report.errors.append(
+        "CLAUDE.md must be a symlink to AGENTS.md (merge a regular file into AGENTS.md, "
+        "delete it, run `leitwerk upgrade`)"
+    )
+
+
 def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> None:
     budgets = load_budgets_config(repo_root)
     limits = budgets.line_limits
@@ -198,7 +208,9 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
             )
 
 
-def validate_specs(repo_root: Path, report: ValidationReport) -> None:
+def validate_specs(
+    repo_root: Path, report: ValidationReport, *, check_baseline_lock: bool = True
+) -> None:
     specs_dir = repo_root / "specs"
     budgets = load_budgets_config(repo_root)
 
@@ -278,7 +290,7 @@ def validate_specs(repo_root: Path, report: ValidationReport) -> None:
             report.errors.append(f"Invalid ADR ({adr_file.name}): {exc}")
 
     lock_path = specs_dir / "baseline.lock.json"
-    if lock_path.is_file():
+    if check_baseline_lock and lock_path.is_file():
         report.checked_files += 1
         try:
             lock = BaselineLock.model_validate(json.loads(lock_path.read_text(encoding="utf-8")))
@@ -339,12 +351,13 @@ def validate_registries(repo_root: Path, report: ValidationReport) -> None:
             report.errors.append(f"Invalid registry ({path.name}): {exc}")
 
 
-def validate_repo(repo_root: Path) -> ValidationReport:
+def validate_repo(repo_root: Path, *, check_baseline_lock: bool = True) -> ValidationReport:
     report = ValidationReport()
     validate_filenames(repo_root, report)
     validate_prose_hygiene(repo_root, report)
+    validate_claude_symlink(repo_root, report)
     validate_agents_and_budgets(repo_root, report)
-    validate_specs(repo_root, report)
+    validate_specs(repo_root, report, check_baseline_lock=check_baseline_lock)
     validate_registries(repo_root, report)
     return report
 

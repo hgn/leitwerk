@@ -178,6 +178,47 @@ def test_init_creates_valid_project_and_holdout_branch(demo_project: Path) -> No
     assert not failures, f"Selftest failed on freshly initialized project: {failures}"
 
 
+def test_init_creates_claude_symlink_and_validate_requires_it(demo_project: Path) -> None:
+    link = demo_project / "CLAUDE.md"
+    assert link.is_symlink()
+    assert link.readlink() == Path("AGENTS.md")
+    manifest = json.loads((demo_project / ".leitwerk/managed-files.json").read_text("utf-8"))
+    assert "CLAUDE.md" in manifest["files"]
+    link.unlink()
+    assert any("CLAUDE.md" in e for e in validate_repo(demo_project).errors)
+
+
+def test_upgrade_restores_missing_claude_symlink(demo_project: Path) -> None:
+    (demo_project / "CLAUDE.md").unlink()
+    up = upgrade_project(demo_project)
+    assert "CLAUDE.md" in up.created
+    assert (demo_project / "CLAUDE.md").readlink() == Path("AGENTS.md")
+    assert validate_repo(demo_project).ok
+
+
+def test_regular_claude_md_is_kept_with_warning(tmp_path: Path) -> None:
+    proj = tmp_path / "keep-claude"
+    _git_init_repo(proj)
+    (proj / "CLAUDE.md").write_text("my notes\n", encoding="utf-8")
+    report = init_project(proj, project_name="keep-claude", codeowner="@dev")
+    claude = proj / "CLAUDE.md"
+    assert not claude.is_symlink()
+    assert claude.read_text(encoding="utf-8") == "my notes\n"
+    assert any("CLAUDE.md" in n and "WARNING" in n for n in report.notes)
+    up = upgrade_project(proj)
+    assert not claude.is_symlink()
+    assert any("WARNING" in n for n in up.notes)
+
+
+def test_guide_prints_operator_handbook() -> None:
+    res = CliRunner().invoke(cli_app, ["guide"])
+    assert res.exit_code == 0, res.stdout
+    assert "# Leitwerk Operator Guide" in res.stdout
+    assert "git switch -c my-branch --no-track origin/main" in res.stdout
+    assert "\u2014" not in res.stdout
+    assert "\u2013" not in res.stdout
+
+
 def test_upgrade_updates_unmodified_and_preserves_local_edits(demo_project: Path) -> None:
     role_card = demo_project / ".agents/roles/implementer.md"
     custom_note = "\n<!-- local project override -->\n"
@@ -487,6 +528,21 @@ def test_selftest_passes_when_baseline_lock_exists(demo_project: Path) -> None:
     checks = run_selftest(demo_project, allow_no_podman=True)
     failures = [c for c in checks if c.status == "FAIL"]
     assert not failures, f"Selftest failed with frozen baseline lock: {failures}"
+
+
+def test_entry_gate_freezes_next_baseline_after_spec_change(demo_project: Path) -> None:
+    (demo_project / "specs/spec.md").write_text(
+        "# Spec\n\n## Open Questions\nNone.\n", encoding="utf-8"
+    )
+    assert run_entry_gate(demo_project, "baseline-1").ok
+    (demo_project / "specs/spec.md").write_text(
+        "# Spec v2\n\n## Open Questions\nNone.\n", encoding="utf-8"
+    )
+    entry = run_entry_gate(demo_project, "baseline-2")
+    assert entry.ok, entry.messages
+    lock = json.loads((demo_project / "specs/baseline.lock.json").read_text(encoding="utf-8"))
+    assert lock["baseline"] == "baseline-2"
+    assert validate_repo(demo_project).ok
 
 
 def test_create_slice_issues_validates_dag_and_dry_run(demo_project: Path, tmp_path: Path) -> None:

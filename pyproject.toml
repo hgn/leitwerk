@@ -1,6 +1,6 @@
 [project]
 name = "leitwerk"
-version = "0.8.0"
+version = "0.8.1"
 description = "Reusable, language-agnostic agentic software factory engine (Rootless Podman, Holdout E2E, Cross-Vendor Review, Project Status)"
 requires-python = ">=3.12"
 dependencies = [

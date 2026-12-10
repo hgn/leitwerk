@@ -50,6 +50,7 @@ def _clone_minimal_repo(src_root: Path, dst_root: Path) -> None:
             shutil.copy2(src, dst)
         elif src.is_dir():
             shutil.copytree(src, dst, dirs_exist_ok=True)
+    (dst_root / "CLAUDE.md").symlink_to("AGENTS.md")
     legacy_readme = src_root / "factory/README.md"
     if legacy_readme.is_file():
         (dst_root / "factory").mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,13 @@
 
 Mandatory entry point for all agents. Short, strict, and machine-checked.
 
+## Operator (interactive agent that runs Leitwerk for the human)
+- You are the operator. The human decides and merges. You run the commands.
+- First run `leitwerk status`. State lives in GitHub issues, PRs and files, never in chat or a state file.
+- Run `leitwerk guide` once per session. It is the workflow handbook.
+- Drive all work through Leitwerk roles. Never write implementation code yourself (Author != Verifier != Merger).
+- Never merge a PR.
+
 ## Layout and Boundaries
 - `specs/`: Contract (HLR, requirements, glossary, spec, ADRs, baseline lock). Read-only for implementers.
 - `implementation/`: Application code and unit tests (writable for implementers).

@@ -49,7 +49,8 @@ def has_open_questions(spec_md_path: Path) -> bool:
 
 
 def run_entry_gate(repo_root: Path, baseline_name: str) -> GateResult:
-    report = validate_repo(repo_root)
+    # Freezing a new baseline replaces the old lock, so its hashes must not block it.
+    report = validate_repo(repo_root, check_baseline_lock=False)
     if not report.ok:
         return GateResult(gate="entry", ok=False, messages=report.errors)
 

@@ -109,6 +109,7 @@ from leitwerk.runtime import (
 from leitwerk.scaffold import (
     DEFAULT_LEITWERK_REF,
     DEFAULT_LEITWERK_REPO,
+    TEMPLATES_DIR,
     init_project,
     upgrade_project,
 )
@@ -326,7 +327,7 @@ def init(
         f"kept_existing={len(report.skipped_existing)})."
     )
     for note in report.notes:
-        typer.echo(f"  - {note}")
+        typer.echo(f"  - {note}", err=note.startswith("WARNING"))
 
 
 @app.command()
@@ -356,6 +357,8 @@ def upgrade(
     )
     for rel in report.skipped_modified:
         typer.echo(f"  SKIPPED (locally modified; use --force to overwrite): {rel}")
+    for note in report.notes:
+        typer.echo(f"  - {note}", err=note.startswith("WARNING"))
     if shutil.which("gh") is not None and forge_is_github(root):
         protected, detail = protection_report(root)
         if not protected:
@@ -387,6 +390,14 @@ def doctor(
             + (" (ACTIVE)" if active_runtime == "bwrap" else " (optional)"),
         ),
     ]
+    claude_link = root / "CLAUDE.md"
+    checks.append(
+        (
+            "CLAUDE.md symlink",
+            claude_link.is_symlink() and claude_link.readlink() == Path("AGENTS.md"),
+            "must link to AGENTS.md (run `leitwerk upgrade`)",
+        )
+    )
     branch_proc = subprocess.run(
         ["git", "-C", str(root), "show-ref", "--verify", "--quiet", "refs/heads/holdout/main"],
         check=False,
@@ -419,6 +430,12 @@ def doctor(
             failed = True
     if failed:
         raise typer.Exit(code=1)
+
+
+@app.command()
+def guide() -> None:
+    """Print the operator handbook for agents that run Leitwerk on behalf of a human."""
+    typer.echo((TEMPLATES_DIR / "docs/operator-guide.md").read_text(encoding="utf-8"), nl=False)
 
 
 @app.command()

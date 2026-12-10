@@ -1,0 +1,111 @@
+# Leitwerk Operator Guide
+
+You are the operator. A human talks to you. You run Leitwerk on the human's behalf.
+The human decides and merges. You never merge.
+
+State is in GitHub issues, PRs and files. It is never in chat and never in a state file.
+At the start of each session run `leitwerk status`. Then follow the loop below.
+
+## The loop
+
+1. Find the next ticket with `leitwerk status` (open issues, labels, PRs).
+2. Run the work through Leitwerk. Do not write implementation code yourself.
+3. Read the result. Check the review findings (see below).
+4. Tell the human what happened. Ask for decisions. The human merges.
+
+## Which command, when
+
+- `leitwerk ticket --issue N`: one full vertical slice (planner, implementer, PR, reviewer).
+  Use `--no-auto-merge` when the human wants to inspect the PR first.
+- `leitwerk task "text"` or `leitwerk task --issue N`: fast track for a small bugfix or
+  maintenance change.
+- `leitwerk run <role> --prompt "text"`: run one role once. Add `--skill NAME` for a skill
+  and `--issue N` to bind the run to an issue. Use it to re-run a single step,
+  for example `leitwerk run implementer --issue N --prompt "Fix finding F1: ..."`.
+- `leitwerk run reviewer ...`: independent review of a PR.
+- `leitwerk review-status --show`: show the `leitwerk/review` status of the PR head.
+  `--approve --reason "..."` is a human override. Use it only when the human says so.
+- `leitwerk fitness`: architecture, size and secret checks.
+- `leitwerk validate`: check files, line caps, prose rules, specs and registries.
+- `leitwerk implementation-check --in-container`: run the project build, lint and tests.
+- `leitwerk dashboard --open`: HTML report with progress, board and traceability.
+- `leitwerk status`: where the project stands now.
+- `leitwerk protect`: set branch protection that requires the review gate. Use `--dry-run` first.
+- `leitwerk doctor`: check the host setup.
+- `leitwerk upgrade`: update managed files. Run `leitwerk validate` after it.
+
+Use `leitwerk <command> --help` for all options.
+
+## Handle review findings
+
+1. Read each finding. Verify it against `specs/` first. A finding that contradicts the specs
+   is wrong.
+2. Give every rejected finding a reason. Write the reason in the PR or issue.
+3. Pass the accepted finding texts inline in the implementer prompt. Role sandboxes cannot
+   read GitHub. A prompt that only says "fix the review" gives the role nothing to work with.
+4. Test files belong to the test author roles (`component-test-author`, `holdout-test-author`).
+   Do not ask the implementer to edit them. Run the right test author role instead.
+5. After the fix, run the reviewer again. A different role does the review.
+
+## Resume after a HALT
+
+A HALT (exit code 2, label `gate:halt`) means a human decision is needed.
+
+1. Read the comment on the issue. It names the cause.
+2. Fix the cause. This can be a spec change, a clarification answer or a fixed test.
+   For a product contract change, update `specs/` or `specs/adr/` first (ask the human).
+3. Remove the label: `gh issue edit N --remove-label gate:halt --add-label status:open`.
+4. Re-run only the role that is needed. Do not repeat the full ticket loop.
+
+## Spec contradictions
+
+If specs, issue, plan or tests contradict each other, stop. Precedence is
+`specs/hlr.yaml` > `specs/requirements.yaml` > `specs/adr/` > `specs/spec.md` > issue > plan.
+Do not resolve the conflict yourself. Open an issue with the `clarification` label and ask
+the human.
+
+## The merge gate
+
+- The commit status `leitwerk/review` must be `success` before a PR can merge.
+- `leitwerk protect` makes GitHub enforce it with branch protection.
+- A PR that changes nothing the review covers (no implementation changes) gets the status
+  automatically.
+- Only the human merges. You report that the PR is ready and wait.
+
+## Git hygiene for agents
+
+Create a branch from the remote default branch without tracking it:
+
+```bash
+git switch -c my-branch --no-track origin/main
+```
+
+Push with an explicit refspec:
+
+```bash
+git push -u origin HEAD:refs/heads/my-branch
+```
+
+With `push.default=upstream`, a branch created from `origin/main` would otherwise push to
+`main`.
+
+If `gh pr create` or `gh pr edit` fails, use the REST API:
+
+```bash
+gh api repos/<owner>/<repo>/pulls -f title="..." -f head=my-branch -f base=main -f body="..."
+```
+
+Rules:
+
+- Never merge a PR.
+- Never force-push without asking the human.
+- Never rewrite commits that are already pushed.
+
+## Exit codes and pauses
+
+- 0: success.
+- 1: error. Read the message and fix the cause.
+- 2: HALT. A human decision is needed (see above).
+- 3: PAUSED, provider quota or rate limit. Wait for the reset. Do not retry in a loop.
+  Tell the human, and try again later.
+- 4: PAUSED, expired login. Run `leitwerk auth-agy` or `leitwerk auth-claude`.

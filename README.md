@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.8.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.8.1
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -445,6 +445,16 @@ leitwerk bootstrap-skills
 ```
 
 This runs a guided 5-branch interview (one question at a time) to add only the minimal project-specific skills you actually need (language idioms, OWASP/ASVS security review, domain invariants, verification tactics, and token budget). `leitwerk validate` enforces **OWASP AST10** safety checks across all skills plus zero orphan skills and strict line caps.
+
+---
+
+## Operate Leitwerk through an agent
+
+In practice you do not type Leitwerk commands yourself. Open the managed repo in an interactive coding agent (Claude Code, Codex CLI, ...) and talk to it. The agent is the operator: it runs `leitwerk ticket` and `leitwerk run <role>`, reads review results, fixes the flow, and asks you for decisions. You decide and you merge.
+
+- `leitwerk init` and `leitwerk upgrade` create the symlink `CLAUDE.md -> AGENTS.md`, because Claude Code reads `CLAUDE.md` and not `AGENTS.md`. An existing regular `CLAUDE.md` is never overwritten: merge it into `AGENTS.md`, delete it, and run `leitwerk upgrade`.
+- The `Operator` section in `AGENTS.md` tells the agent to run `leitwerk status` first (where the project stands now).
+- `leitwerk guide` prints the operator handbook: the loop, which command to use when, how to handle review findings and a HALT, the merge gate, and git hygiene for agents.
 
 ---
 
