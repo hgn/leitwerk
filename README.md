@@ -137,7 +137,84 @@ Fast-track is **never** an unguarded backdoor:
 
 ---
 
-## 3. Repository Layout and Pluggable Isolation Runtimes
+## 3. The Specification Chain: From Intent to Frozen Contract
+
+Newcomers often ask what belongs in `specs/hlr.yaml`, when to write an ADR, and why `requirements.yaml` and `spec.md` both exist. Each file lives at one clear abstraction level, with strict conflict precedence (**`hlr.yaml` > `requirements.yaml` > `specs/adr/` > `spec.md`**):
+
+```mermaid
+flowchart LR
+  HLR["1. specs/hlr.yaml<br/>Human: What & Why + Non-Goals"]
+  A1["review-hlr<br/>(2nd Model Audit)"]
+  GL["2a. specs/glossary.yaml<br/>Shared Terms & Forbidden Aliases"]
+  ADR["2b. specs/adr/NNNN-*.md<br/>Hard Architecture Decisions"]
+  REQ["3. specs/requirements.yaml<br/>Atomic, Testable REQ-NNNN"]
+  SPEC["4. specs/spec.md<br/>CLI, Schemas, Flows, Test Seams"]
+  A2["consistency-check<br/>(2nd Model Audit)"]
+  LOCK["Gate 1: baseline.lock.json<br/>SHA-256 Frozen Contract"]
+
+  HLR --> A1 --> GL
+  A1 --> ADR
+  GL --> REQ
+  ADR --> REQ
+  REQ --> SPEC --> A2 --> LOCK
+```
+
+### What Is Each File For?
+
+| File | Owner | Abstraction Level | Purpose | Change Rule |
+| :--- | :--- | :--- | :--- | :--- |
+| **`specs/hlr.yaml`** | **Human** | Product outcomes (*What & Why*) | 4 to 8 high-level goals + explicit `non_goals`. Free of tech stack, CLI flags, or schemas. | Human-only; audited by `review-hlr` |
+| **`specs/glossary.yaml`** | Human + `specifier` | Domain vocabulary | Canonical terms + `forbidden_aliases` checked deterministically across all specs by `leitwerk validate`. | Extended whenever new domain terms appear |
+| **`specs/adr/NNNN-*.md`** | Human + `specifier` | Hard architecture choices (*How, structurally*) | Tech stack, module boundaries, wire/storage formats, and rejected alternatives (`<= 60` lines each). | **Immutable once `accepted`**; replace via `supersedes:` |
+| **`specs/requirements.yaml`** | `specifier` (Human reviews) | Atomic contract (`REQ-NNNN`) | One measurable behavior per ID, linked via `parent_id` to an `HLR-NNNN` with `unit`, `component`, or `acceptance` verification level. | Frozen at Gate 1; 100% mapped to `hlr.yaml` and `spec.md` |
+| **`specs/spec.md`** | `specifier` (Human reviews) | Concrete interfaces | Numbered user flows, exact CLI flags, exit codes, file/JSON schemas, error rules, ADR links, and test seams. | Frozen at Gate 1; `## Open Questions` must be `None.` |
+| **`specs/baseline.lock.json`** | `leitwerk gate entry` | Cryptographic lock | SHA-256 hashes of every file in `specs/` so coding agents build against an unchanging target. | Re-freeze as `baseline-2` when product scope changes |
+
+### When Should I Write an ADR (and When Not)?
+
+You do **not** need one ADR per HLR. Most projects start Baseline 1 with **2 to 4 ADRs**:
+- **Write an ADR when** a decision is expensive to reverse later and involves real rejected alternatives: programming language and workspace layout, persistence or file format (for example Git plain text vs. SQLite), wire/token grammar, authentication model, or a major dependency/framework.
+- **Do not write an ADR for** ordinary product features, CLI flag names, JSON field names, or single-function implementation details. Those belong in `specs/requirements.yaml` and `specs/spec.md`.
+- **Pair key ADRs with `leitwerk fitness`:** Whenever an ADR defines a hard boundary (for example "core library never imports UI or terminal I/O"), add a matching rule in `.leitwerk/config/fitness.toml` so CI enforces it deterministically.
+
+### Practical Mini-Example (One Feature Through the Whole Chain)
+
+Suppose you are building a small offline CSV validator CLI:
+
+1. **`specs/hlr.yaml` (What & Why, tech-free):**
+   ```yaml
+   hlr:
+     - id: HLR-0001
+       title: Validate UTF-8 CSV files offline
+       statement: Validate local CSV files offline against a column schema and exit non-zero on any malformed row.
+   non_goals:
+     - No Excel (.xlsx) import or network schema fetching in Baseline 1.
+   ```
+2. **`specs/glossary.yaml` (Exact terms):**
+   ```yaml
+   terms:
+     - term: schema file
+       definition: Plain-text JSON file declaring required CSV column names and types.
+       forbidden_aliases: [column db, mapping sheet]
+   ```
+3. **`specs/adr/0001-rust-single-binary.md` (Hard architectural choice, once per stack):**
+   > **Decision:** Build in Rust as a library crate (`csvcheck-core`) plus thin CLI (`csvcheck-cli`) shipping as one offline executable. **Rejected:** Python script (requires target runtime).
+4. **`specs/requirements.yaml` (Atomic, testable child of `HLR-0001`):**
+   ```yaml
+   requirements:
+     - id: REQ-0001
+       parent_id: HLR-0001
+       title: Report missing required CSV columns with exit code 1
+       statement: Check the CSV header row against the schema file and exit 1 on stderr if any required column is missing.
+       verification: component
+       criterion: Missing-column fixture prints the missing column name on stderr and returns exit code 1.
+   ```
+5. **`specs/spec.md` (Exact contract & test seam):**
+   > CLI: `csvcheck --schema <schema.json> <input.csv>` -> exit `0` valid, `1` data/schema violation (`ERROR: missing column '<name>'` on `stderr`), `2` unreadable file or invalid JSON. Component test seam: `tests/component/` verifies `REQ-0001`.
+
+---
+
+## 4. Repository Layout and Pluggable Isolation Runtimes
 
 ![Repository layout and Rootless Podman container isolation](assets/repo-and-isolation.png)
 
@@ -181,7 +258,7 @@ leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints war
 
 ---
 
-## 4. Independent AI Roles and Handoffs
+## 5. Independent AI Roles and Handoffs
 
 ![Factory roles, model independence, gates, and feedback loops](assets/roles-and-loops.png)
 
@@ -196,7 +273,7 @@ Agents never share a chat session and never poll GitHub:
 
 ---
 
-## 5. Stopping Long-Term Tech Debt (`leitwerk fitness`)
+## 6. Stopping Long-Term Tech Debt (`leitwerk fitness`)
 
 High agent throughput creates a well-known risk: over months of PRs, coding agents silently erode module boundaries, bloat files into 2,000-line monoliths, introduce anti-patterns, or leak credentials.
 
@@ -236,7 +313,7 @@ Where `leitwerk fitness` runs automatically:
 
 ---
 
-## 6. Polyglot Toolchains, CI Product Checks, and Staging Excludes
+## 7. Polyglot Toolchains, CI Product Checks, and Staging Excludes
 
 Leitwerk itself is written in Python, but product repositories have zero Python requirement and can mix any number of languages (for example Rust backend + TypeScript frontend + C++ library).
 
@@ -272,7 +349,7 @@ component_test = [["cargo", "test", "--test", "component"]]
 
 ---
 
-## 7. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
+## 8. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
 
 ### How Leitwerk Works by Default
 Out of the box, Leitwerk starts at Flight Level **`manual`**. Nothing runs on its own and nothing executes in parallel:
@@ -309,7 +386,7 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 
 ---
 
-## 8. Visibility, Mission Control, and Central KPIs
+## 9. Visibility, Mission Control, and Central KPIs
 
 See in 3 seconds where the project stands, what is done, what is blocked, and which single command comes next, with zero running servers and zero log bloat in Git:
 
@@ -328,7 +405,7 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ---
 
-## 9. Guided Stack and Domain Skill Onboarding
+## 10. Guided Stack and Domain Skill Onboarding
 
 Leitwerk ships with **23 core skills** (`.agents/skills/`), including **`token-efficiency`** and **`bootstrap-skills`**. Once your first architecture ADR chooses the product language and stack, run:
 
@@ -340,7 +417,7 @@ This runs a guided 5-branch interview (one question at a time) to add only the m
 
 ---
 
-## 10. Day-to-Day Quick Reference
+## 11. Day-to-Day Quick Reference
 
 ### Quick Bugfix or Maintenance Task (Fast-Track)
 ```bash
@@ -390,7 +467,7 @@ leitwerk gate exit --milestone baseline-1 --holdout-root /path/to/holdout --out-
 
 ---
 
-## 11. Current Platform Support and Limitations
+## 12. Current Platform Support and Limitations
 
 Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 
@@ -444,7 +521,7 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 
 ---
 
-## 12. How Leitwerk Compares to Other Frameworks
+## 13. How Leitwerk Compares to Other Frameworks
 
 Tools in the AI coding ecosystem solve different layers of the problem. Leitwerk does **not** replace coding CLIs like Claude Code or Gemini (`agy`); it **orchestrates and constrains them** inside a repeatable engineering pipeline.
 
