@@ -179,12 +179,12 @@ def build_bwrap_command(
     else:
         cmd.extend(["--dir", "/home/agent"])
 
-    path_parts = ["/opt/leitwerk/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    path_parts = ["/leitwerk-bin", "/usr/local/bin", "/usr/bin", "/bin"]
     if staged.cli_binary is not None:
         host_bin, container_bin = staged.cli_binary
         bin_name = Path(container_bin).name
-        cmd.extend(["--tmpfs", "/opt/leitwerk/bin"])
-        cmd.extend(["--ro-bind", str(host_bin), f"/opt/leitwerk/bin/{bin_name}"])
+        cmd.extend(["--tmpfs", "/leitwerk-bin"])
+        cmd.extend(["--ro-bind", str(host_bin), f"/leitwerk-bin/{bin_name}"])
 
     cmd.extend(["--chdir", "/workspace"])
     cmd.extend(["--setenv", "HOME", "/home/agent"])

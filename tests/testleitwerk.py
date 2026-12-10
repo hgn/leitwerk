@@ -1237,6 +1237,27 @@ def test_bwrap_command_builder_and_live_kernel_isolation(
             assert (demo_project / "product/from-bwrap.txt").read_text(encoding="utf-8") == (
                 "ok-bwrap\n"
             )
+
+            # Regression test: mounting a host CLI binary must not fail with EROFS under /opt.
+            sh_bin = shutil.which("sh")
+            assert sh_bin is not None
+            staged_with_cli = StagedWorkspace(
+                root=staged.root,
+                ro_mounts=staged.ro_mounts,
+                rw_mounts=staged.rw_mounts,
+                before_hashes=staged.before_hashes,
+                agent_home=staged.agent_home,
+                cli_binary=(Path(sh_bin).resolve(), "/usr/local/bin/mock-agent"),
+                start_keyring=False,
+            )
+            cli_cmd = build_bwrap_command(
+                card,
+                staged_with_cli,
+                ["mock-agent", "-c", "printf 'cli-bound-ok'"],
+            )
+            cli_proc = subprocess.run(cli_cmd, capture_output=True, text=True, check=False)
+            assert cli_proc.returncode == 0, cli_proc.stderr
+            assert cli_proc.stdout == "cli-bound-ok"
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
 
