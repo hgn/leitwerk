@@ -843,8 +843,9 @@ def run(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
+    started = time.monotonic()
     try:
-        payload, changed, _usage = _execute_role(
+        payload, changed, usage = _execute_role(
             root,
             role,
             prompt,
@@ -854,7 +855,7 @@ def run(
             dry_run=dry_run,
         )
     except AuthExpiredError as exc:
-        typer.echo(f"PAUSED (auth expired; re-run factory auth-<adapter>): {exc}", err=True)
+        typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<adapter>): {exc}", err=True)
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
@@ -865,6 +866,34 @@ def run(
     if dry_run:
         typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
         return
+    elapsed = time.monotonic() - started
+    roles_cfg = load_roles_config(root)
+    role_cfg = roles_cfg.roles.get(role)
+    run_status = str(payload.get("status", "ok"))
+    label = f"{role}/{skill}" if skill else role
+    step = StepMetric(
+        role=role,
+        adapter=role_cfg.adapter if role_cfg else "unknown",
+        model=role_cfg.model if role_cfg else "unknown",
+        status=run_status,
+        elapsed_seconds=elapsed,
+        input_tokens=usage.input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        cost_usd=usage.cost_usd or 0.0,
+    )
+    record_ticket_metric(
+        root,
+        build_ticket_metric(
+            issue_number=issue or f"run:{role}",
+            issue_title=label,
+            outcome=run_status,
+            attempts=1,
+            elapsed_seconds=elapsed,
+            pr_url="",
+            steps=[step],
+            kind="run",
+        ),
+    )
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
 
 

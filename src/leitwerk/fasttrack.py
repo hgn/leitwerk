@@ -19,6 +19,7 @@ from leitwerk.github import (
     format_execution_journal,
     update_pr_body,
 )
+from leitwerk.metrics import StepMetric, build_ticket_metric, record_ticket_metric
 from leitwerk.regression import run_fail_to_pass_probe
 
 RoleExecutorFn = Callable[
@@ -235,11 +236,42 @@ def run_fast_track_task(
         )
 
     journal_steps: list[JournalStep] = []
+    task_start = time.monotonic()
     all_changed: set[str] = set()
     feedback = ""
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
     label_id = issue_number or "task"
+
+    def _finish(result: FastTrackResult, outcome: str) -> FastTrackResult:
+        if journal_steps:
+            step_metrics = [
+                StepMetric(
+                    role=s.role,
+                    adapter=s.adapter,
+                    model=s.model,
+                    status=s.status,
+                    elapsed_seconds=s.elapsed_seconds,
+                    input_tokens=s.input_tokens,
+                    output_tokens=s.output_tokens,
+                    cost_usd=s.cost_usd,
+                )
+                for s in journal_steps
+            ]
+            record_ticket_metric(
+                repo_root,
+                build_ticket_metric(
+                    issue_number=label_id,
+                    issue_title=task_title,
+                    outcome=outcome,
+                    attempts=result.attempts,
+                    elapsed_seconds=time.monotonic() - task_start,
+                    pr_url=result.pr_url,
+                    steps=step_metrics,
+                    kind="task",
+                ),
+            )
+        return result
 
     for attempt in range(1, budgets.max_iterations + 1):
         t_impl = time.monotonic()
@@ -394,30 +426,41 @@ def run_fast_track_task(
                     issue_number=issue_number,
                     push_and_pr=not local_only,
                 )
-            return FastTrackResult(
-                exit_code=0,
-                branch=branch,
-                attempts=attempt,
-                changed_files=tracked,
-                pr_url=pr_url,
-                summary=str(rev_payload.get("summary", "Approved")),
+            return _finish(
+                FastTrackResult(
+                    exit_code=0,
+                    branch=branch,
+                    attempts=attempt,
+                    changed_files=tracked,
+                    pr_url=pr_url,
+                    summary=str(rev_payload.get("summary", "Approved")),
+                ),
+                "approved",
             )
 
         if rev_status == "halt":
-            return FastTrackResult(
-                2,
-                branch,
-                attempt,
-                tracked,
-                summary=str(rev_payload.get("summary", "reviewer halted")),
+            return _finish(
+                FastTrackResult(
+                    2,
+                    branch,
+                    attempt,
+                    tracked,
+                    summary=str(rev_payload.get("summary", "reviewer halted")),
+                ),
+                "halt",
             )
 
         feedback = json.dumps(rev_payload.get("findings", []), indent=2)
 
-    return FastTrackResult(
-        exit_code=2,
-        branch=branch,
-        attempts=budgets.max_iterations,
-        changed_files=sorted(all_changed),
-        summary=f"Fast-track reached max_iterations ({budgets.max_iterations}) without approval.",
+    return _finish(
+        FastTrackResult(
+            exit_code=2,
+            branch=branch,
+            attempts=budgets.max_iterations,
+            changed_files=sorted(all_changed),
+            summary=(
+                f"Fast-track reached max_iterations ({budgets.max_iterations}) without approval."
+            ),
+        ),
+        "halt",
     )

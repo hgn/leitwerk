@@ -1822,3 +1822,129 @@ def test_clarification_template_and_decision_assignee(
     assert url.endswith("/issues/99")
     assert "--assignee" in captured_args[0]
     assert captured_args[0][captured_args[0].index("--assignee") + 1] == "dev"
+
+
+def test_kpi_period_role_model_and_run_recording(
+    demo_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from leitwerk.metrics import (
+        StepMetric,
+        TicketRunMetric,
+        format_kpi_dashboard,
+        load_ticket_metrics,
+        record_ticket_metric,
+    )
+
+    metrics_dir = tmp_path / "metrics"
+    today_run = TicketRunMetric(
+        timestamp="2026-12-10T10:00:00Z",
+        issue_number="run:spec-auditor",
+        issue_title="spec-auditor/consistency-check",
+        outcome="ok",
+        attempts=1,
+        first_pass=False,
+        elapsed_seconds=60.0,
+        input_tokens=4000,
+        output_tokens=1000,
+        cost_usd=0.05,
+        kind="run",
+        steps=(
+            StepMetric(
+                role="spec-auditor",
+                adapter="claude",
+                model="sonnet",
+                status="ok",
+                elapsed_seconds=60.0,
+                input_tokens=4000,
+                output_tokens=1000,
+                cost_usd=0.05,
+            ),
+        ),
+    )
+    yesterday_ticket = TicketRunMetric(
+        timestamp="2026-12-09T15:00:00Z",
+        issue_number="1",
+        issue_title="[SLICE] Core ID generator",
+        outcome="approved",
+        attempts=1,
+        first_pass=True,
+        elapsed_seconds=120.0,
+        input_tokens=20000,
+        output_tokens=5000,
+        cost_usd=0.12,
+        kind="ticket",
+        steps=(
+            StepMetric(
+                role="implementer",
+                adapter="agy",
+                model="gemini-4-hydrogen-high",
+                status="ok",
+                elapsed_seconds=100.0,
+                input_tokens=18000,
+                output_tokens=4000,
+                cost_usd=0.0,
+            ),
+            StepMetric(
+                role="reviewer",
+                adapter="claude",
+                model="sonnet",
+                status="approved",
+                elapsed_seconds=20.0,
+                input_tokens=2000,
+                output_tokens=1000,
+                cost_usd=0.12,
+            ),
+        ),
+    )
+    record_ticket_metric(demo_project, yesterday_ticket, metrics_dir=metrics_dir)
+    record_ticket_metric(demo_project, today_run, metrics_dir=metrics_dir)
+
+    loaded = load_ticket_metrics(demo_project, metrics_dir=metrics_dir)
+    assert [m.kind for m in loaded] == ["ticket", "run"]
+
+    md = format_kpi_dashboard(
+        "demo",
+        loaded,
+        now=datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC),
+    )
+    assert "## Usage by Period" in md
+    assert "| Today (2026-12-10) | 1 | 1 | 1m 0s | 4.0k / 1.0k | 5.0k | $0.05 |" in md
+    assert "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 25.0k | $0.12 |" in md
+    assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 30.0k | $0.17 |" in md
+    assert "| `implementer` | `gemini-4-hydrogen-high` (agy) |" in md
+    assert "| `spec-auditor` | `sonnet` (claude) |" in md
+    assert "| 1 | 1 | 100% | 0% | 1.0 |" in md  # standalone run does not distort ticket yield
+
+    # Verify CLI 'leitwerk run' records metrics automatically.
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", metrics_dir)
+    monkeypatch.setattr(
+        "leitwerk.cli._execute_role",
+        lambda *a, **kw: (
+            {"status": "ok", "summary": "done"},
+            [],
+            UsageMetrics(input_tokens=1200, output_tokens=300, cost_usd=0.02),
+        ),
+    )
+    res = CliRunner().invoke(
+        cli_app,
+        [
+            "run",
+            "spec-auditor",
+            "--skill",
+            "review-hlr",
+            "--prompt",
+            "Audit HLRs",
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    after = load_ticket_metrics(demo_project, metrics_dir=metrics_dir)
+    assert len(after) == 3
+    assert after[-1].kind == "run"
+    assert after[-1].issue_title == "spec-auditor/review-hlr"
+    assert after[-1].input_tokens == 1200
+    assert after[-1].output_tokens == 300
+    assert after[-1].steps[0].model == "sonnet"

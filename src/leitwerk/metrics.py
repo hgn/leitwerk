@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,10 +35,12 @@ class TicketRunMetric:
     cost_usd: float
     pr_url: str = ""
     steps: tuple[StepMetric, ...] = field(default_factory=tuple)
+    kind: str = "ticket"
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "timestamp": self.timestamp,
+            "kind": self.kind,
             "issue_number": self.issue_number,
             "issue_title": self.issue_title,
             "outcome": self.outcome,
@@ -94,6 +96,7 @@ class TicketRunMetric:
             cost_usd=float(raw.get("cost_usd", 0.0)),
             pr_url=str(raw.get("pr_url", "")),
             steps=steps,
+            kind=str(raw.get("kind", "ticket") or "ticket"),
         )
 
 
@@ -174,6 +177,7 @@ def build_ticket_metric(
     elapsed_seconds: float,
     pr_url: str,
     steps: list[StepMetric],
+    kind: str = "ticket",
 ) -> TicketRunMetric:
     return TicketRunMetric(
         timestamp=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -181,53 +185,125 @@ def build_ticket_metric(
         issue_title=issue_title,
         outcome=outcome,
         attempts=attempts,
-        first_pass=(outcome == "approved" and attempts == 1),
+        first_pass=(kind != "run" and outcome == "approved" and attempts == 1),
         elapsed_seconds=elapsed_seconds,
         input_tokens=sum(s.input_tokens for s in steps),
         output_tokens=sum(s.output_tokens for s in steps),
         cost_usd=sum(s.cost_usd for s in steps),
         pr_url=pr_url,
         steps=tuple(steps),
+        kind=kind,
     )
 
 
-def format_kpi_dashboard(repo_name: str, metrics: list[TicketRunMetric]) -> str:
+def _metric_local_date(ts: str, local_tz: Any) -> date | None:
+    text = ts.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(local_tz).date()
+
+
+def format_kpi_dashboard(
+    repo_name: str,
+    metrics: list[TicketRunMetric],
+    *,
+    now: datetime | None = None,
+) -> str:
     if not metrics:
         return (
             f"# Factory KPI Dashboard ({repo_name})\n\n"
             "> [!NOTE]\n"
-            "> No ticket runs recorded yet. Run `factory ticket --issue <nr>` to collect KPIs.\n"
+            "> No runs recorded yet. Run `leitwerk ticket --issue <nr>`, `leitwerk task`, "
+            "or `leitwerk run <role>` to collect KPIs.\n"
         )
 
-    total = len(metrics)
-    approved = sum(1 for m in metrics if m.outcome == "approved")
-    first_pass = sum(1 for m in metrics if m.first_pass)
-    halted = sum(1 for m in metrics if m.outcome == "halt")
-    avg_attempts = sum(m.attempts for m in metrics) / total
-    avg_elapsed = sum(m.elapsed_seconds for m in metrics) / total
+    ticket_runs = [m for m in metrics if m.kind != "run"]
+    ticket_total = len(ticket_runs)
+    approved = sum(1 for m in ticket_runs if m.outcome == "approved")
+    first_pass = sum(1 for m in ticket_runs if m.first_pass)
+    halted = sum(1 for m in ticket_runs if m.outcome == "halt")
+    avg_attempts = (sum(m.attempts for m in ticket_runs) / ticket_total) if ticket_total else 0.0
+    avg_elapsed = (
+        sum(m.elapsed_seconds for m in ticket_runs) / ticket_total if ticket_total else 0.0
+    )
+    fpy_pct = (first_pass / ticket_total) * 100.0 if ticket_total else 0.0
+    halt_pct = (halted / ticket_total) * 100.0 if ticket_total else 0.0
+
     total_in = sum(m.input_tokens for m in metrics)
     total_out = sum(m.output_tokens for m in metrics)
     total_cost = sum(m.cost_usd for m in metrics)
-    fpy_pct = (first_pass / total) * 100.0
-    halt_pct = (halted / total) * 100.0
+    total_calls = sum(max(1, len(m.steps)) for m in metrics)
 
-    by_role: dict[tuple[str, str], list[StepMetric]] = {}
+    ref_now = now or datetime.now().astimezone()
+    local_tz = ref_now.tzinfo or UTC
+    today_date = ref_now.date()
+    yesterday_date = today_date - timedelta(days=1)
+    week_start = today_date - timedelta(days=6)
+
+    def _period_row(label: str, subset: list[TicketRunMetric]) -> str:
+        calls = sum(max(1, len(m.steps)) for m in subset)
+        p_in = sum(m.input_tokens for m in subset)
+        p_out = sum(m.output_tokens for m in subset)
+        p_cost = sum(m.cost_usd for m in subset)
+        p_time = sum(m.elapsed_seconds for m in subset)
+        return (
+            f"| {label} | {len(subset)} | {calls} | {format_duration(p_time)} "
+            f"| {format_tokens(p_in)} / {format_tokens(p_out)} "
+            f"| {format_tokens(p_in + p_out)} | {format_cost(p_cost)} |"
+        )
+
+    dated = [(m, _metric_local_date(m.timestamp, local_tz)) for m in metrics]
+    today_runs = [m for m, d in dated if d == today_date]
+    yesterday_runs = [m for m, d in dated if d == yesterday_date]
+    week_runs = [m for m, d in dated if d is not None and week_start <= d <= today_date]
+    period_rows = "\n".join(
+        [
+            _period_row(f"Today ({today_date.isoformat()})", today_runs),
+            _period_row(f"Yesterday ({yesterday_date.isoformat()})", yesterday_runs),
+            _period_row("Last 7 Days", week_runs),
+            _period_row("All Time", metrics),
+        ]
+    )
+
+    by_role: dict[tuple[str, str, str], list[StepMetric]] = {}
     for run in metrics:
         for step in run.steps:
-            by_role.setdefault((step.role, step.model), []).append(step)
+            by_role.setdefault((step.role, step.model, step.adapter), []).append(step)
 
+    sorted_roles = sorted(
+        by_role.items(),
+        key=lambda item: (
+            -(sum(s.input_tokens + s.output_tokens for s in item[1])),
+            item[0][0],
+            item[0][1],
+        ),
+    )
     role_rows = "\n".join(
-        f"| `{role}` | `{model}` | {len(items)} "
+        f"| `{role}` | `{model}` ({adapter}) | {len(items)} "
         f"| {format_duration(sum(s.elapsed_seconds for s in items))} "
         f"| {format_tokens(sum(s.input_tokens for s in items))} / "
         f"{format_tokens(sum(s.output_tokens for s in items))} "
+        f"| {format_tokens(sum(s.input_tokens + s.output_tokens for s in items))} "
         f"| {format_cost(sum(s.cost_usd for s in items))} |"
-        for (role, model), items in sorted(by_role.items())
+        for (role, model, adapter), items in sorted_roles
     )
 
+    def _run_label(m: TicketRunMetric) -> str:
+        if m.kind == "run":
+            return f"`{m.issue_title or m.issue_number}`"
+        if m.kind == "task":
+            return f"task:{m.issue_number}"
+        return f"#{m.issue_number}"
+
     recent_rows = "\n".join(
-        f"| #{m.issue_number} | {m.outcome} | {m.attempts} "
-        f"| {'yes' if m.first_pass else 'no'} "
+        f"| {m.timestamp[:16].replace('T', ' ')} | {_run_label(m)} | {m.outcome} | {m.attempts} "
+        f"| {'-' if m.kind == 'run' else ('yes' if m.first_pass else 'no')} "
         f"| {format_duration(m.elapsed_seconds)} "
         f"| {format_tokens(m.input_tokens)} / {format_tokens(m.output_tokens)} "
         f"| {format_cost(m.cost_usd)} "
@@ -236,26 +312,36 @@ def format_kpi_dashboard(repo_name: str, metrics: list[TicketRunMetric]) -> str:
     )
 
     updated = metrics[-1].timestamp or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ticket_fpy = f"{fpy_pct:.0f}%" if ticket_total else "-"
+    ticket_halt = f"{halt_pct:.0f}%" if ticket_total else "-"
+    ticket_att = f"{avg_attempts:.1f}" if ticket_total else "-"
+    ticket_dur = format_duration(avg_elapsed) if ticket_total else "-"
     return (
         f"# Factory KPI Dashboard ({repo_name})\n\n"
         f"> [!NOTE]\n"
         f"> Automatically tracked outside Git (`~/.local/share/leitwerk/metrics/`). "
         f"Last updated: `{updated}`.\n\n"
         "## Key Metrics\n\n"
-        "| Ticket Runs | Approved | First-Pass Yield | HALT Rate | Avg Attempts "
-        "| Avg Duration | Total Tokens (in / out) | Tracked Cost |\n"
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
-        f"| {total} | {approved} | {fpy_pct:.0f}% | {halt_pct:.0f}% | {avg_attempts:.1f} "
-        f"| {format_duration(avg_elapsed)} "
+        "| Ticket/Task Runs | Approved | First-Pass Yield | HALT Rate | Avg Attempts "
+        "| Avg Duration | Total Agent Calls | Total Tokens (in / out) | Tracked Cost |\n"
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        f"| {ticket_total} | {approved} | {ticket_fpy} | {ticket_halt} | {ticket_att} "
+        f"| {ticket_dur} | {total_calls} "
         f"| {format_tokens(total_in)} / {format_tokens(total_out)} "
         f"| {format_cost(total_cost)} |\n\n"
+        "## Usage by Period\n\n"
+        "| Period | Runs | Agent Calls | Total Time | Tokens (in / out) | Total Tokens "
+        "| Tracked Cost |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        f"{period_rows}\n\n"
         "## Breakdown by Role and Model\n\n"
-        "| Role | Model | Calls | Total Time | Tokens (in / out) | Tracked Cost |\n"
-        "| --- | --- | ---: | ---: | ---: | ---: |\n"
-        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | - |'}\n\n"
-        "## Recent Ticket Runs\n\n"
-        "| Issue | Outcome | Attempts | First-Pass | Duration | Tokens (in / out) "
-        "| Cost | PR |\n"
-        "| --- | --- | ---: | --- | ---: | ---: | ---: | --- |\n"
+        "| Role | Model (Adapter) | Calls | Total Time | Tokens (in / out) "
+        "| Total Tokens | Tracked Cost |\n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |\n"
+        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | - |'}\n\n"
+        "## Recent Runs\n\n"
+        "| Timestamp (UTC) | Run | Outcome | Attempts | First-Pass | Duration "
+        "| Tokens (in / out) | Cost | PR |\n"
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- |\n"
         f"{recent_rows}\n"
     )
