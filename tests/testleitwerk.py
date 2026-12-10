@@ -2024,3 +2024,23 @@ def test_codex_adapter_jsonl_parsing_and_auth_staging(
         assert (staged.agent_home / ".codex/auth.json").is_file()
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
+
+    from leitwerk.adapters import extract_cli_error, strictify_schema_for_openai
+
+    raw_schema = {
+        "type": "object",
+        "required": ["role"],
+        "properties": {
+            "role": {"const": "reviewer"},
+            "req_ids": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+    strict = strictify_schema_for_openai(raw_schema)
+    assert strict["required"] == ["req_ids", "role"]
+    assert strict["additionalProperties"] is False
+
+    err_jsonl = (
+        '{"type":"thread.started","thread_id":"t-1"}\n'
+        '{"type":"turn.failed","error":{"message":"Invalid schema: missing req_ids"}}\n'
+    )
+    assert extract_cli_error(err_jsonl) == "Invalid schema: missing req_ids"

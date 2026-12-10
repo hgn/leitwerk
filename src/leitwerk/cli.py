@@ -19,7 +19,9 @@ from leitwerk.adapters import (
     UsageMetrics,
     detect_auth_expired,
     detect_quota_or_rate_limit,
+    extract_cli_error,
     get_adapter,
+    strictify_schema_for_openai,
 )
 from leitwerk.autopilot import run_autopilot, update_flight_config
 from leitwerk.config import (
@@ -745,16 +747,6 @@ def _execute_role(
     issue_hint = f" Issue #{issue}." if issue else ""
     full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
     effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
-    inner_cmd = adapter.build_command(
-        InvocationSpec(
-            role=role,
-            model_cfg=model_cfg,
-            prompt=full_prompt,
-            schema_path=effective_schema,
-            schema_json=schema_json,
-        )
-    )
-
     needs_holdout = any(
         p == "holdout" or p.startswith("holdout/") for p in (*card.mount_ro, *card.mount_rw)
     )
@@ -769,6 +761,30 @@ def _execute_role(
         card,
         holdout_root=effective_holdout,
         adapter=None if backend == "unboxed" else model_cfg.adapter,
+    )
+    if model_cfg.adapter == "codex" and host_schema_path is not None and host_schema_path.is_file():
+        strict_schema = strictify_schema_for_openai(
+            json.loads(host_schema_path.read_text(encoding="utf-8"))
+        )
+        strict_json = json.dumps(strict_schema, indent=2) + "\n"
+        if backend == "unboxed" or staged.agent_home is None:
+            codex_schema_host = staged.root / "codex-output-schema.json"
+            codex_schema_host.write_text(strict_json, encoding="utf-8")
+            effective_schema = codex_schema_host
+        else:
+            codex_schema_host = staged.agent_home / ".codex/output-schema.json"
+            codex_schema_host.parent.mkdir(parents=True, exist_ok=True)
+            codex_schema_host.write_text(strict_json, encoding="utf-8")
+            effective_schema = Path("/home/agent/.codex/output-schema.json")
+
+    inner_cmd = adapter.build_command(
+        InvocationSpec(
+            role=role,
+            model_cfg=model_cfg,
+            prompt=full_prompt,
+            schema_path=effective_schema,
+            schema_json=schema_json,
+        )
     )
     commit_msg: str | None = None
     plan_persist_auth = False
@@ -813,7 +829,7 @@ def _execute_role(
             quota_hit = detect_quota_or_rate_limit(combined)
             if quota_hit is not None:
                 raise QuotaExceededError(quota_hit)
-            raise RuntimeError(combined or f"exit code {proc.returncode}")
+            raise RuntimeError(extract_cli_error(combined) or f"exit code {proc.returncode}")
         result, usage = adapter.parse_output_with_usage(
             role,
             proc.stdout,

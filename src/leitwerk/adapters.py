@@ -348,6 +348,44 @@ class ClaudeAdapter(_BaseJsonAdapter):
         return cmd
 
 
+def strictify_schema_for_openai(schema: Any) -> Any:
+    """Return a copy of a JSON schema compliant with OpenAI strict response_format rules."""
+    if isinstance(schema, list):
+        return [strictify_schema_for_openai(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {k: strictify_schema_for_openai(v) for k, v in schema.items()}
+    if out.get("type") == "object" and isinstance(out.get("properties"), dict):
+        props = out["properties"]
+        out["additionalProperties"] = False
+        out["required"] = sorted(props.keys())
+    return out
+
+
+def extract_cli_error(combined: str) -> str:
+    """Extract the most actionable error line from adapter stdout/stderr (incl. Codex JSONL)."""
+    codex_errors: list[str] = []
+    for line in combined.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            event = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "turn.failed" and isinstance(event.get("error"), dict):
+            msg = event["error"].get("message")
+            if isinstance(msg, str) and msg.strip():
+                codex_errors.append(msg.strip())
+        elif event.get("type") == "error" and isinstance(event.get("message"), str):
+            codex_errors.append(event["message"].strip())
+    if codex_errors:
+        return codex_errors[-1]
+    return combined
+
+
 def _extract_codex_jsonl(raw_stdout: str) -> tuple[str, UsageMetrics] | None:
     """Parse `codex exec --json` JSONL events into final agent text and summed token usage."""
     last_message: str | None = None
