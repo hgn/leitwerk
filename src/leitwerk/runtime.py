@@ -183,8 +183,17 @@ def build_bwrap_command(
     if staged.cli_binary is not None:
         host_bin, container_bin = staged.cli_binary
         bin_name = Path(container_bin).name
-        cmd.extend(["--tmpfs", "/leitwerk-bin"])
-        cmd.extend(["--ro-bind", str(host_bin), f"/leitwerk-bin/{bin_name}"])
+        # Keep system-installed wrappers (like npm /usr/local/bin/codex) at their real path
+        # inside --ro-bind /usr so relative package imports resolve cleanly.
+        resolved_host = host_bin.resolve()
+        system_matches = any(
+            (Path(sys_dir) / bin_name).resolve() == resolved_host
+            for sys_dir in ("/usr/local/bin", "/usr/bin", "/bin")
+            if (Path(sys_dir) / bin_name).exists()
+        )
+        if not system_matches:
+            cmd.extend(["--tmpfs", "/leitwerk-bin"])
+            cmd.extend(["--ro-bind", str(host_bin), f"/leitwerk-bin/{bin_name}"])
 
     cmd.extend(["--chdir", "/workspace"])
     cmd.extend(["--setenv", "HOME", "/home/agent"])
