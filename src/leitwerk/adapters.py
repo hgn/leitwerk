@@ -355,6 +355,24 @@ def strictify_schema_for_openai(schema: Any) -> Any:
     if not isinstance(schema, dict):
         return schema
     out: dict[str, Any] = {k: strictify_schema_for_openai(v) for k, v in schema.items()}
+    if "const" in out:
+        val = out.pop("const")
+        out["enum"] = [val]
+        if "type" not in out:
+            if isinstance(val, bool):
+                out["type"] = "boolean"
+            elif isinstance(val, int):
+                out["type"] = "integer"
+            elif isinstance(val, float):
+                out["type"] = "number"
+            elif isinstance(val, str):
+                out["type"] = "string"
+            elif val is None:
+                out["type"] = "null"
+    if "enum" in out and "type" not in out and isinstance(out["enum"], list) and out["enum"]:
+        first = out["enum"][0]
+        if isinstance(first, str):
+            out["type"] = "string"
     if out.get("type") == "object" and isinstance(out.get("properties"), dict):
         props = out["properties"]
         out["additionalProperties"] = False

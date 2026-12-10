@@ -2038,6 +2038,7 @@ def test_codex_adapter_jsonl_parsing_and_auth_staging(
     strict = strictify_schema_for_openai(raw_schema)
     assert strict["required"] == ["req_ids", "role"]
     assert strict["additionalProperties"] is False
+    assert strict["properties"]["role"] == {"type": "string", "enum": ["reviewer"]}
 
     err_jsonl = (
         '{"type":"thread.started","thread_id":"t-1"}\n'
