@@ -2074,3 +2074,88 @@ def test_progress_reporter_emits_goal_status_and_next_to_stderr(
     with quiet.step("noop", goal="Nothing") as s2:
         s2.ok("done")
     assert capsys.readouterr().err == ""
+
+
+def test_cli_path_guard_enforces_role_boundaries(demo_project: Path) -> None:
+    runner = CliRunner()
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
+    )
+    base_sha = subprocess.check_output(
+        ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    (demo_project / "product" / "app.txt").write_text("ok\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-m", "product edit"],
+        check=True,
+        capture_output=True,
+    )
+    ok_sha = subprocess.check_output(
+        ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    res_ok = runner.invoke(
+        cli_app,
+        [
+            "path-guard",
+            "--role",
+            "implementer",
+            "--base",
+            base_sha,
+            "--head",
+            ok_sha,
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    assert "matches path guard" in res_ok.output
+
+    (demo_project / "specs" / "rogue.txt").write_text("nope\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-m", "spec edit"],
+        check=True,
+        capture_output=True,
+    )
+    bad_sha = subprocess.check_output(
+        ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    res_bad = runner.invoke(
+        cli_app,
+        [
+            "path-guard",
+            "--role",
+            "implementer",
+            "--base",
+            base_sha,
+            "--head",
+            bad_sha,
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert res_bad.exit_code == 1
+    assert "Path guard violated" in res_bad.output
+
+    res_human = runner.invoke(
+        cli_app,
+        [
+            "path-guard",
+            "--role",
+            "human",
+            "--base",
+            base_sha,
+            "--head",
+            bad_sha,
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert res_human.exit_code == 0, res_human.output

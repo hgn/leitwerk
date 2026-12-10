@@ -377,13 +377,7 @@ def validate(
     raise typer.Exit(code=1)
 
 
-@app.command("validate-diff")
-def validate_diff(
-    role: Annotated[str, typer.Option("--role")],
-    base: Annotated[str, typer.Option("--base")],
-    head: Annotated[str, typer.Option("--head")],
-    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
-) -> None:
+def _run_path_guard(role: str, base: str, head: str, repo_root: Path | None) -> None:
     root = _root(repo_root)
     violations = validate_git_diff(root, role, base, head)
     if not violations:
@@ -392,6 +386,27 @@ def validate_diff(
     for item in violations:
         typer.echo(f"ERROR: {item}", err=True)
     raise typer.Exit(code=1)
+
+
+@app.command("validate-diff")
+def validate_diff(
+    role: Annotated[str, typer.Option("--role")],
+    base: Annotated[str, typer.Option("--base")],
+    head: Annotated[str, typer.Option("--head")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    _run_path_guard(role, base, head, repo_root)
+
+
+@app.command("path-guard")
+def path_guard(
+    role: Annotated[str, typer.Option("--role")],
+    base: Annotated[str, typer.Option("--base")],
+    head: Annotated[str, typer.Option("--head")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Enforce role write boundaries on a git diff range."""
+    _run_path_guard(role, base, head, repo_root)
 
 
 @ratchet_app.command("check")
