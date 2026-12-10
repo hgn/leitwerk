@@ -1036,10 +1036,13 @@ def _run_role(
         )
         try:
             with review_ctx:
+                # An inherited open stdin pipe makes agent CLIs such as "codex exec" wait for
+                # extra input forever, so a run hung until its timeout.
                 proc = subprocess.run(
                     plan.argv,
                     cwd=str(plan.cwd) if plan.cwd is not None else None,
                     env=plan.env,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     check=False,
