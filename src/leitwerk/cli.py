@@ -32,6 +32,7 @@ from leitwerk.config import (
     load_role_cards,
     load_roles_config,
 )
+from leitwerk.dashboard import write_dashboard_html
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
@@ -47,15 +48,13 @@ from leitwerk.github import (
     mark_issue_halt,
     post_pr_comment,
     set_issue_status,
-    sync_kpi_dashboard_issue,
+    sync_status_issue,
     update_pr_body,
 )
 from leitwerk.loop import StrikeTracker
 from leitwerk.metrics import (
     StepMetric,
     build_ticket_metric,
-    format_kpi_dashboard,
-    load_ticket_metrics,
     record_ticket_metric,
 )
 from leitwerk.models import PLANNED_FORGES, SUPPORTED_FORGES, ForgeBackend, RuntimeBackend
@@ -96,15 +95,14 @@ from leitwerk.scaffold import (
 from leitwerk.selftest import run_selftest
 from leitwerk.status import (
     collect_project_snapshot,
-    format_mission_control_markdown,
+    format_status_markdown,
     format_status_text,
-    write_dashboard_html,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
 
 app = typer.Typer(
     name="leitwerk",
-    help="Reusable agentic software factory engine (Rootless Podman, Holdouts, Mission Control).",
+    help="Reusable agentic software factory engine (Rootless Podman, Holdouts, Project Status).",
     no_args_is_help=True,
 )
 gate_app = typer.Typer(help="Deterministic gates (entry, ticket, exit).")
@@ -939,7 +937,7 @@ def run(
         step_ui.ok(
             f"{run_status} - {changed_note}. {summary_short}".strip(),
             usage=usage.format_compact(),
-            next_step="Check `leitwerk status` or `leitwerk kpi` for current project state.",
+            next_step="Check `leitwerk status` or `leitwerk dashboard --open` for project state.",
         )
     elapsed = time.monotonic() - started
     label = f"{role}/{skill}" if skill else role
@@ -1040,9 +1038,9 @@ def ticket(
         if not no_github:
             try:
                 snap = collect_project_snapshot(root, include_github=True)
-                sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
+                sync_status_issue(root, format_status_markdown(snap))
             except RuntimeError as kpi_exc:
-                typer.echo(f"WARNING: failed to sync Mission Control issue: {kpi_exc}", err=True)
+                typer.echo(f"WARNING: failed to sync project status issue: {kpi_exc}", err=True)
 
     def halt_on_step_error(role: str, started_at: float, attempt_num: int, exc: Exception) -> None:
         cfg = roles_cfg.roles[role]
@@ -1551,7 +1549,7 @@ def ticket(
 def status(
     sync_github: Annotated[
         bool,
-        typer.Option("--sync-github", help="Update the pinned [DASHBOARD] Factory Mission Control"),
+        typer.Option("--sync-github", help="Update the pinned [DASHBOARD] Project Status"),
     ] = False,
     offline: Annotated[
         bool,
@@ -1565,18 +1563,18 @@ def status(
     typer.echo(format_status_text(snap))
     if sync_github:
         try:
-            url = sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
+            url = sync_status_issue(root, format_status_markdown(snap))
         except RuntimeError as exc:
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
-        typer.echo(f"Synced Mission Control issue: {url}", err=True)
+        typer.echo(f"Synced project status issue: {url}", err=True)
 
 
 @app.command()
 def dashboard(
     open_browser: Annotated[
         bool,
-        typer.Option("--open", help="Open the generated HTML Mission Control in your browser"),
+        typer.Option("--open", help="Open the generated HTML status report in your browser"),
     ] = False,
     offline: Annotated[
         bool,
@@ -1585,35 +1583,13 @@ def dashboard(
     out_file: Annotated[Path | None, typer.Option("--out-file")] = None,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Generate a self-contained single-file HTML Mission Control dashboard outside Git."""
+    """Generate a self-contained single-file HTML project status dashboard outside Git."""
     root = _root(repo_root)
     snap = collect_project_snapshot(root, include_github=not offline)
     target = write_dashboard_html(root, snap, out_file=out_file)
     typer.echo(f"Dashboard written to: {target}")
     if open_browser:
         webbrowser.open(target.resolve().as_uri())
-
-
-@app.command()
-def kpi(
-    sync_github: Annotated[
-        bool,
-        typer.Option("--sync-github", help="Update the pinned [DASHBOARD] Factory Mission Control"),
-    ] = False,
-    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
-) -> None:
-    """Display central factory KPIs (first-pass yield, HALT rate, durations, tokens, cost)."""
-    root = _root(repo_root)
-    metrics = load_ticket_metrics(root)
-    typer.echo(format_kpi_dashboard(root.name, metrics))
-    if sync_github:
-        try:
-            snap = collect_project_snapshot(root, include_github=True)
-            url = sync_kpi_dashboard_issue(root, format_mission_control_markdown(snap))
-        except RuntimeError as exc:
-            typer.echo(f"ERROR: {exc}", err=True)
-            raise typer.Exit(code=1) from None
-        typer.echo(f"Synced Mission Control issue: {url}", err=True)
 
 
 @app.command()

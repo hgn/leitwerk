@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -34,6 +35,7 @@ from leitwerk.config import (
     load_role_cards,
     load_roles_config,
 )
+from leitwerk.dashboard import render_dashboard_html, write_dashboard_html
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import GateResult, has_open_questions, run_entry_gate, run_exit_gate
@@ -53,6 +55,7 @@ from leitwerk.github import (
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.metrics import (
     StepMetric,
+    TicketRunMetric,
     build_ticket_metric,
     format_kpi_dashboard,
     load_ticket_metrics,
@@ -90,11 +93,13 @@ from leitwerk.runtime import (
 from leitwerk.scaffold import init_project, upgrade_project
 from leitwerk.selftest import run_selftest
 from leitwerk.status import (
+    HlrStatus,
+    ProjectSnapshot,
+    ReqStatus,
+    TicketStatus,
     collect_project_snapshot,
-    format_mission_control_markdown,
+    format_status_markdown,
     format_status_text,
-    render_dashboard_html,
-    write_dashboard_html,
 )
 from leitwerk.validate import validate_changed_paths, validate_repo
 
@@ -762,7 +767,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
     pr_comments: list[tuple[str, str]] = []
 
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
-    monkeypatch.setattr("leitwerk.cli.sync_kpi_dashboard_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
     monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
     monkeypatch.setattr(
         "leitwerk.cli.fetch_issue",
@@ -832,7 +837,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
     assert len(pr_comments) == 1
 
 
-def test_mission_control_status_mermaid_and_html_dashboard(
+def test_status_text_mermaid_and_html_dashboard(
     demo_project: Path, tmp_path: Path
 ) -> None:
     snap = collect_project_snapshot(
@@ -845,19 +850,19 @@ def test_mission_control_status_mermaid_and_html_dashboard(
     assert "NEXT ACTION:" in txt
     assert "RUN:" in txt
 
-    mc_md = format_mission_control_markdown(snap)
-    assert "# Factory Mission Control" in mc_md
+    mc_md = format_status_markdown(snap)
+    assert "# Project Status: demo-project" in mc_md
     assert "```mermaid" in mc_md
     assert "flowchart LR" in mc_md
 
     html_doc = render_dashboard_html(snap)
     assert "<!doctype html>" in html_doc
-    assert "Slice Kanban Board" in html_doc
-    assert "Requirements Traceability" in html_doc
+    assert "Delivery board" in html_doc
+    assert "Requirements traceability" in html_doc
 
     out = write_dashboard_html(demo_project, snap, out_file=tmp_path / "dash.html")
     assert out.is_file()
-    assert "Factory Mission Control" in out.read_text(encoding="utf-8")
+    assert "demo-project: Project Status" in out.read_text(encoding="utf-8")
 
 
 def test_bootstrap_skills_dry_run_and_ast10_validator(demo_project: Path) -> None:
@@ -2354,6 +2359,180 @@ def test_kpi_shows_cached_column_and_reads_old_lines(tmp_path: Path) -> None:
     dash = format_kpi_dashboard("demo-repo", loaded)
     assert "Cached" in dash
     assert "| 1.0k / 200 | 50.0k | 51.2k |" in dash
+
+
+def _sample_snapshot() -> ProjectSnapshot:
+    statuses = ["done", "done", "in-review", "open", "halted", "open"]
+    tickets = tuple(
+        TicketStatus(
+            number=str(i + 1),
+            title=f"[SLICE] Slice <{i + 1}>",
+            state="OPEN",
+            status=status,
+            url=f"https://github.com/o/r/issues/{i + 1}",
+            req_ids=(f"REQ-{2 * i + 1:04d}", f"REQ-{2 * i + 2:04d}"),
+            pr_number="9" if status == "in-review" else None,
+            pr_url="https://github.com/o/r/pull/9" if status == "in-review" else None,
+        )
+        for i, status in enumerate(statuses)
+    )
+    reqs = tuple(
+        ReqStatus(
+            req_id=f"REQ-{n:04d}",
+            parent_id=f"HLR-{(n - 1) // 4 + 1:03d}",
+            title=f"Requirement {n}",
+            verification="test",
+            status=statuses[(n - 1) // 2] if n <= 12 else "open",
+            tickets=(f"#{(n - 1) // 2 + 1}",) if n <= 12 else (),
+        )
+        for n in range(1, 15)
+    )
+    hlrs = tuple(
+        HlrStatus(hlr_id=f"HLR-{i:03d}", title=f"Need {i}", status="open") for i in range(1, 5)
+    )
+    metrics = (
+        TicketRunMetric(
+            timestamp="2026-12-09T20:00:00Z",
+            issue_number="1",
+            issue_title="[SLICE] Slice 1",
+            outcome="approved",
+            attempts=1,
+            first_pass=True,
+            elapsed_seconds=500.0,
+            input_tokens=1000,
+            output_tokens=200,
+            cost_usd=0.5,
+            cached_input_tokens=9000,
+            steps=(
+                StepMetric("reviewer", "claude", "haiku", "approved", 50.0, 1000, 200, 0.5, 9000),
+            ),
+        ),
+        TicketRunMetric(
+            timestamp="2026-12-10T10:00:00Z",
+            issue_number="run:reviewer",
+            issue_title="reviewer/review",
+            outcome="ok",
+            attempts=1,
+            first_pass=False,
+            elapsed_seconds=60.0,
+            input_tokens=3000,
+            output_tokens=100,
+            cost_usd=0.0,
+            kind="run",
+            steps=(StepMetric("reviewer", "codex", "gpt-6.2-sol", "ok", 60.0, 3000, 100, 0.0),),
+        ),
+    )
+    return ProjectSnapshot(
+        repo_name="demo",
+        generated_at="2026-12-10T12:00:00Z",
+        language="python",
+        baseline_name="baseline-1",
+        spec_open_questions=False,
+        component_test_files=1,
+        holdout_test_count=1,
+        phase_index=4,
+        phase_name="Build Vertical Slices",
+        next_action="Merge PR #9",
+        next_command="gh pr view 9 --web",
+        hlrs=hlrs,
+        reqs=reqs,
+        tickets=tickets,
+        metrics=metrics,
+        github_connected=True,
+    )
+
+
+def test_dashboard_report_content_and_tone() -> None:
+    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
+    doc = render_dashboard_html(_sample_snapshot(), now=now)
+    assert "<title>demo: Project Status</title>" in doc
+    assert "Baseline: baseline-1" in doc
+    for text in ("Next Action", "NEXT ACTION", "HLR Authoring", "stepper", "Mission Control"):
+        assert text not in doc
+    assert "2 of 6 slices are done (33%)" in doc
+    assert "2026-W50" in doc and "2026-12" in doc  # week and month rows
+    assert "Last 7 days" in doc and "Today (2026-12-10)" in doc
+    assert "Usage by role and model" in doc
+    assert "gpt-6.2-sol" in doc and "haiku" in doc
+    assert "Usage by task" in doc
+    assert "9,000" in doc  # cached tokens, thousands separator
+    assert "reviewer/review" in doc and "#1 Slice 1" in doc
+    assert "Codex reports none" in doc
+    assert "Slice &lt;3&gt;" in doc  # values are escaped
+    assert "<svg id=\"trace-svg\"" in doc
+    for status in ("Open", "In progress", "In review", "Done", "Blocked"):
+        assert f">{status}<" in doc
+
+
+def test_dashboard_is_self_contained() -> None:
+    doc = render_dashboard_html(_sample_snapshot())
+    for needle in ("<link", " src=", "@import", "url(", "<img", "<iframe"):
+        assert needle not in doc
+    assert doc.count("<script") == 1
+    # The only http(s) strings are navigation links to issues and pull requests.
+    assert all("href" in m for m in re.findall(r".{6}https?://", doc))
+
+
+def test_dashboard_traceability_graph_scales_and_links() -> None:
+    snap = _sample_snapshot()
+    doc = render_dashboard_html(snap)
+    assert doc.count('class="node"') == len(snap.hlrs) + len(snap.reqs) + len(snap.tickets)
+    assert 'data-a="h:HLR-001" data-b="r:REQ-0001"' in doc
+    assert 'data-a="r:REQ-0003" data-b="s:2"' in doc
+    big = ProjectSnapshot(
+        **{
+            **snap.__dict__,
+            "reqs": tuple(
+                ReqStatus(f"REQ-{n:04d}", f"HLR-{n % 4 + 1:03d}", "t", "test", "open")
+                for n in range(1, 37)
+            ),
+        }
+    )
+    def height(text: str) -> int:
+        match = re.search(r'viewBox="0 0 \d+ (\d+)"', text)
+        assert match
+        return int(match.group(1))
+
+    assert height(render_dashboard_html(big)) > height(doc)
+
+
+def test_dashboard_without_data_renders() -> None:
+    empty = ProjectSnapshot(
+        repo_name="empty",
+        generated_at="2026-12-10T12:00:00Z",
+        language="unconfigured",
+        baseline_name=None,
+        spec_open_questions=True,
+        component_test_files=0,
+        holdout_test_count=0,
+        phase_index=1,
+        phase_name="HLR Authoring",
+        next_action="x",
+        next_command="y",
+    )
+    doc = render_dashboard_html(empty)
+    assert "empty: Project Status" in doc
+    assert "No runs have been recorded" in doc
+    assert "GitHub could not be queried" in doc
+
+
+def test_kpi_command_is_gone_and_old_lines_still_parse(tmp_path: Path) -> None:
+    res = CliRunner().invoke(cli_app, ["kpi"])
+    assert res.exit_code != 0
+    assert "No such command" in res.output
+    repo = tmp_path / "demo-repo"
+    repo.mkdir()
+    store = tmp_path / "store"
+    path = metrics_file_for_repo(repo, metrics_dir=store)
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"timestamp": "2026-12-01T10:00:00Z", "issue_number": "3"}) + "\n",
+        encoding="utf-8",
+    )
+    old = load_ticket_metrics(repo, metrics_dir=store)
+    snap = _sample_snapshot()
+    doc = render_dashboard_html(ProjectSnapshot(**{**snap.__dict__, "metrics": tuple(old)}))
+    assert "2026-W49" in doc
 
 
 def _git(repo: Path, *args: str) -> None:

@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.7.3
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.4
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -390,18 +390,17 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 
 ---
 
-## 9. Visibility, Mission Control, and Central KPIs
+## 9. Visibility, Project Status, and KPIs
 
-See in 3 seconds where the project stands, what is done, what is blocked, and which single command comes next, with zero running servers and zero log bloat in Git:
+See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. Cost is only tracked for adapters that report it (Codex reports none):
 
 | View | Command | What It Shows |
 | :--- | :--- | :--- |
 | **Terminal compass** | `leitwerk status` | Current phase (1 to 5), active runtime & Flight Level, progress bar, HLR/REQ/ticket tree, KPIs, and the single next command |
-| **GitHub Mission Control** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Factory Mission Control`) updated in-place with a colored Mermaid traceability graph, ticket table, and KPIs |
-| **Local HTML Mission Control** | `leitwerk dashboard --open` | Self-contained single-file HTML dashboard (`~/.local/share/leitwerk/dashboards/`) with 5-phase stepper, KPI cards, Kanban board, and traceability matrix |
-| **Central KPI report** | `leitwerk kpi` | First-pass yield, HALT rate, average duration, token usage, and tracked cost from `~/.local/share/leitwerk/metrics/<repo>.jsonl` |
+| **GitHub status issue** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Project Status`) updated in place with a colored Mermaid traceability graph, ticket table, and KPI summary |
+| **Local HTML status report** | `leitwerk dashboard --open` | One self-contained HTML file (`~/.local/share/leitwerk/dashboards/<repo>/dashboard.html`) that works offline and can be sent to others. It holds an overview of slice and requirement progress, the slice board, an HLR to REQ to slice traceability graph, and the full KPI report: usage per day, week and month, per role and model, and per task, with first-pass yield, HALT rate, tokens and tracked cost |
 
-![Local HTML Mission Control dashboard showing next action, 5-phase stepper, KPI cards, slice Kanban board, and requirements traceability](assets/mission-control-dashboard.png)
+![Local HTML status report with slice board and requirements traceability](assets/mission-control-dashboard.png)
 
 Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in-place** (zero comment spam) with a status alert banner, KPI bar, pipeline timeline, changed files, and collapsible step notes:
 
@@ -478,7 +477,7 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 ### Control Plane and Git Forge
 | Status | Target | Details |
 | :---: | --- | --- |
-| ✅ | **GitHub** | `gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned Mission Control issue |
+| ✅ | **GitHub** | `gh` CLI, Issues, Labels, PRs, Auto-Merge, Reusable Workflows, pinned project status issue |
 | ❌ | **GitLab** | Not yet implemented (`--forge gitlab` reserved) |
 | ❌ | **Gitea / Forgejo** | Not yet implemented (`--forge gitea` reserved) |
 | ❌ | **Jira** | Not yet implemented (`--forge jira` reserved) |

@@ -26,8 +26,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 
 ## Standard Commands
 - Check project status: `leitwerk status`
-- Open HTML Mission Control: `leitwerk dashboard --open`
-- Show factory KPIs: `leitwerk kpi`
+- Open the HTML status report (progress, board, traceability, KPIs): `leitwerk dashboard --open`
 - Bootstrap stack skills: `leitwerk bootstrap-skills`
 - Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
 - Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`

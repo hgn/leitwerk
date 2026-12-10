@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import html
 import json
 import re
 import subprocess
@@ -16,14 +15,12 @@ from leitwerk.gates import has_open_questions
 from leitwerk.metrics import (
     TicketRunMetric,
     format_cost,
-    format_duration,
     format_kpi_dashboard,
     format_tokens,
     load_ticket_metrics,
 )
 from leitwerk.models import BaselineLock, HlrFile, HoldoutManifest, RequirementsFile
 
-FACTORY_DASHBOARDS_DIR = Path.home() / ".local/share/leitwerk"
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
 _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
 
@@ -528,8 +525,8 @@ def build_traceability_mermaid(snap: ProjectSnapshot) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_mission_control_markdown(snap: ProjectSnapshot) -> str:
-    """Render unified GitHub Mission Control issue (progress, Mermaid graph, tickets, KPIs)."""
+def format_status_markdown(snap: ProjectSnapshot) -> str:
+    """Render the pinned GitHub status issue (progress, Mermaid graph, tickets, KPIs)."""
     done_slices = sum(1 for t in snap.tickets if t.status == "done")
     total_slices = len(snap.tickets)
     done_reqs = sum(1 for r in snap.reqs if r.status == "done")
@@ -552,7 +549,7 @@ def format_mission_control_markdown(snap: ProjectSnapshot) -> str:
     kpi_body = kpi_section.split("\n\n", 2)[-1] if "\n\n" in kpi_section else kpi_section
 
     return (
-        f"# Factory Mission Control ({snap.repo_name})\n\n"
+        f"# Project Status: {snap.repo_name}\n\n"
         f"> [!IMPORTANT]\n"
         f"> **Next Action:** {snap.next_action}\n"
         f"> ```bash\n"
@@ -576,293 +573,3 @@ def format_mission_control_markdown(snap: ProjectSnapshot) -> str:
         "## Factory KPIs\n\n"
         f"{kpi_body}"
     )
-
-
-def _status_badge_html(status: str) -> str:
-    colors = {
-        "done": ("#DCFCE7", "#065F46", "#059669", "Done"),
-        "in-review": ("#FEF3C7", "#92400E", "#D97706", "In Review"),
-        "in-progress": ("#DBEAFE", "#1E40AF", "#1D4ED8", "In Progress"),
-        "halted": ("#FEE2E2", "#991B1B", "#DC2626", "Halted"),
-        "open": ("#F3F4F6", "#374151", "#6B7280", "Open"),
-    }
-    bg, fg, border, label = colors.get(status, colors["open"])
-    return (
-        f'<span class="badge" style="background:{bg};color:{fg};border-color:{border}">'
-        f"{html.escape(label)}</span>"
-    )
-
-
-def render_dashboard_html(snap: ProjectSnapshot) -> str:
-    """Render a self-contained single-file HTML Mission Control dashboard."""
-    done_slices = sum(1 for t in snap.tickets if t.status == "done")
-    total_slices = len(snap.tickets)
-    pct = round((done_slices / total_slices) * 100) if total_slices else 0
-
-    total_runs = len(snap.metrics)
-    fpy = (
-        round((sum(1 for m in snap.metrics if m.first_pass) / total_runs) * 100)
-        if total_runs
-        else 0
-    )
-    avg_dur = (
-        format_duration(sum(m.elapsed_seconds for m in snap.metrics) / total_runs)
-        if total_runs
-        else "-"
-    )
-    tot_in = sum(m.input_tokens for m in snap.metrics)
-    tot_out = sum(m.output_tokens for m in snap.metrics)
-    tot_cost = sum(m.cost_usd for m in snap.metrics)
-
-    stepper_parts: list[str] = []
-    for idx, name in enumerate(PHASES, start=1):
-        cls = "current" if idx == snap.phase_index else ("done" if idx < snap.phase_index else "")
-        stepper_parts.append(
-            f'<div class="step {cls}">'
-            f'<div class="step-num">{idx}</div>'
-            f'<div class="step-name">{html.escape(name)}</div></div>'
-        )
-    stepper_html = "".join(stepper_parts)
-
-    columns = [
-        ("Open", [t for t in snap.tickets if t.status == "open"]),
-        ("Active / Review", [t for t in snap.tickets if t.status in {"in-progress", "in-review"}]),
-        ("Halted", [t for t in snap.tickets if t.status == "halted"]),
-        ("Done", [t for t in snap.tickets if t.status == "done"]),
-    ]
-    kanban_html = ""
-    for col_title, items in columns:
-        cards = ""
-        for t in items:
-            reqs = " ".join(f'<span class="chip">{html.escape(r)}</span>' for r in t.req_ids)
-            pr_link = ""
-            if t.pr_url and t.pr_number:
-                pr_href = html.escape(t.pr_url)
-                pr_num = html.escape(t.pr_number)
-                pr_link = f'<a href="{pr_href}" target="_blank">PR #{pr_num}</a>'
-            title_clean = html.escape(t.title.removeprefix("[SLICE]").strip())
-            issue_href = html.escape(t.url)
-            issue_num = html.escape(t.number)
-            cards += (
-                '<div class="card-item">'
-                f'<div class="card-head"><a href="{issue_href}" target="_blank">#{issue_num}</a>'
-                f"{_status_badge_html(t.status)}</div>"
-                f'<div class="card-title">{title_clean}</div>'
-                f'<div class="card-meta">{reqs} {pr_link}</div></div>'
-            )
-        if not cards:
-            cards = '<div class="empty">None</div>'
-        kanban_html += (
-            f'<div class="col"><h3>{html.escape(col_title)} ({len(items)})</h3>{cards}</div>'
-        )
-
-    trace_rows = ""
-    for h in snap.hlrs:
-        children = [r for r in snap.reqs if r.parent_id == h.hlr_id]
-        req_list = "".join(
-            f'<div class="req-row">{_status_badge_html(r.status)} '
-            f'<code>{html.escape(r.req_id)}</code> {html.escape(r.title)} '
-            f'<span class="muted">{html.escape(" ".join(r.tickets))}</span></div>'
-            for r in children
-        ) or '<div class="muted">No derived requirements yet</div>'
-        hlr_id_esc = html.escape(h.hlr_id)
-        hlr_title_esc = html.escape(h.title)
-        trace_rows += (
-            "<tr>"
-            f'<td><strong>{hlr_id_esc}</strong><br>'
-            f'<span class="muted">{hlr_title_esc}</span></td>'
-            f"<td>{_status_badge_html(h.status)}</td>"
-            f"<td>{req_list}</td>"
-            "</tr>"
-        )
-    if not trace_rows:
-        trace_rows = '<tr><td colspan="3" class="muted">No HLRs in specs/hlr.yaml yet.</td></tr>'
-
-    tok_line = (
-        f"{html.escape(format_tokens(tot_in))} in / {html.escape(format_tokens(tot_out))} out"
-    )
-    meta_line = (
-        f"Language: <code>{html.escape(snap.language)}</code> · "
-        f'Baseline: <code>{html.escape(snap.baseline_name or "unfrozen")}</code> · '
-        f"Blind tests: {snap.component_test_files} component, {snap.holdout_test_count} holdout"
-    )
-
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Factory Mission Control - {html.escape(snap.repo_name)}</title>
-<style>
-  :root {{
-    --bg:#F7F8FA; --card:#FFFFFF; --ink:#1F2937; --muted:#6B7280; --border:#E5E7EB;
-    --blue:#1D4ED8; --blue-bg:#DBEAFE; --green:#059669; --green-bg:#DCFCE7;
-  }}
-  * {{ box-sizing:border-box; }}
-  body {{
-    margin:0; font-family:Inter,system-ui,-apple-system,sans-serif;
-    background:var(--bg); color:var(--ink);
-  }}
-  .wrap {{ max-width:1180px; margin:0 auto; padding:24px; }}
-  header {{
-    display:flex; justify-content:space-between; align-items:flex-end;
-    gap:16px; flex-wrap:wrap; margin-bottom:20px;
-  }}
-  h1 {{ margin:0; font-size:24px; letter-spacing:-0.02em; }}
-  h2 {{
-    margin:24px 0 12px; font-size:16px; text-transform:uppercase;
-    letter-spacing:0.04em; color:var(--muted);
-  }}
-  .muted {{ color:var(--muted); font-size:13px; }}
-  .next-box {{
-    background:#EFF6FF; border:1px solid #93C5FD;
-    border-radius:10px; padding:16px 20px; margin-bottom:20px;
-  }}
-  .next-box pre {{
-    margin:10px 0 0; padding:10px 12px; background:#111827;
-    color:#F9FAFB; border-radius:6px; overflow:auto; font-size:13px;
-  }}
-  .stepper {{ display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin-bottom:20px; }}
-  .step {{
-    background:var(--card); border:1px solid var(--border); border-radius:8px;
-    padding:10px 12px; display:flex; align-items:center; gap:10px;
-  }}
-  .step.done {{ background:var(--green-bg); border-color:var(--green); }}
-  .step.current {{ background:var(--blue-bg); border-color:var(--blue); font-weight:600; }}
-  .step-num {{
-    width:24px; height:24px; border-radius:50%; background:#E5E7EB;
-    display:flex; align-items:center; justify-content:center;
-    font-size:12px; font-weight:700; flex-shrink:0;
-  }}
-  .step.done .step-num {{ background:var(--green); color:#fff; }}
-  .step.current .step-num {{ background:var(--blue); color:#fff; }}
-  .step-name {{ font-size:13px; }}
-  .kpis {{ display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:20px; }}
-  .kpi {{
-    background:var(--card); border:1px solid var(--border);
-    border-radius:10px; padding:16px;
-  }}
-  .kpi-label {{
-    font-size:12px; color:var(--muted);
-    text-transform:uppercase; letter-spacing:0.04em;
-  }}
-  .kpi-val {{ font-size:24px; font-weight:700; margin-top:6px; }}
-  .bar {{
-    height:8px; background:#E5E7EB; border-radius:999px;
-    overflow:hidden; margin-top:8px;
-  }}
-  .bar > span {{ display:block; height:100%; background:var(--green); width:{pct}%; }}
-  .kanban {{ display:grid; grid-template-columns:repeat(4,1fr); gap:14px; }}
-  .col {{
-    background:#F1F5F9; border:1px solid var(--border);
-    border-radius:10px; padding:12px; min-height:140px;
-  }}
-  .col h3 {{ margin:0 0 10px; font-size:13px; color:var(--muted); text-transform:uppercase; }}
-  .card-item {{
-    background:var(--card); border:1px solid var(--border);
-    border-radius:8px; padding:10px 12px; margin-bottom:10px;
-  }}
-  .card-head {{
-    display:flex; justify-content:space-between; align-items:center;
-    margin-bottom:6px; font-size:13px; font-weight:600;
-  }}
-  .card-title {{ font-size:13px; margin-bottom:8px; }}
-  .card-meta {{ display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12px; }}
-  .chip {{
-    background:#EEF2FF; color:#3730A3; padding:2px 6px;
-    border-radius:4px; font-family:monospace; font-size:11px;
-  }}
-  .badge {{
-    display:inline-block; padding:2px 8px; border-radius:999px;
-    font-size:11px; font-weight:600; border:1px solid;
-  }}
-  .empty {{ color:var(--muted); font-size:13px; padding:8px 0; }}
-  table {{
-    width:100%; border-collapse:collapse; background:var(--card);
-    border:1px solid var(--border); border-radius:10px; overflow:hidden;
-  }}
-  th, td {{
-    text-align:left; padding:12px 14px; border-bottom:1px solid var(--border);
-    vertical-align:top; font-size:13px;
-  }}
-  th {{ background:#F9FAFB; font-size:12px; text-transform:uppercase; color:var(--muted); }}
-  .req-row {{ margin-bottom:6px; }}
-  a {{ color:var(--blue); text-decoration:none; }}
-  a:hover {{ text-decoration:underline; }}
-  @media (max-width:900px) {{ .stepper, .kpis, .kanban {{ grid-template-columns:1fr; }} }}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>Factory Mission Control · {html.escape(snap.repo_name)}</h1>
-      <div class="muted">{meta_line}</div>
-    </div>
-    <div class="muted">Generated {html.escape(snap.generated_at)}</div>
-  </header>
-
-  <div class="next-box">
-    <div><strong>Next Action:</strong> {html.escape(snap.next_action)}</div>
-    <pre>{html.escape(snap.next_command)}</pre>
-  </div>
-
-  <div class="stepper">{stepper_html}</div>
-
-  <div class="kpis">
-    <div class="kpi">
-      <div class="kpi-label">Slice Progress</div>
-      <div class="kpi-val">{done_slices} / {total_slices} ({pct}%)</div>
-      <div class="bar"><span></span></div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">First-Pass Yield</div>
-      <div class="kpi-val">{fpy}%</div>
-      <div class="muted">{total_runs} tracked run(s)</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Avg Ticket Duration</div>
-      <div class="kpi-val">{html.escape(avg_dur)}</div>
-      <div class="muted">Planner + Implementer + Reviewer</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Tokens &amp; Tracked Cost</div>
-      <div class="kpi-val">{html.escape(format_cost(tot_cost))}</div>
-      <div class="muted">{tok_line}</div>
-    </div>
-  </div>
-
-  <h2>Slice Kanban Board</h2>
-  <div class="kanban">{kanban_html}</div>
-
-  <h2>Requirements Traceability (HLR &rarr; REQ &rarr; Slices)</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>High-Level Requirement</th>
-        <th>Status</th>
-        <th>Derived Requirements &amp; Linked Slices</th>
-      </tr>
-    </thead>
-    <tbody>{trace_rows}</tbody>
-  </table>
-</div>
-</body>
-</html>
-"""
-
-
-def write_dashboard_html(
-    repo_root: Path,
-    snap: ProjectSnapshot,
-    *,
-    out_file: Path | None = None,
-) -> Path:
-    if out_file is None:
-        slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in repo_root.resolve().name)
-        target = FACTORY_DASHBOARDS_DIR / (slug or "factory") / "dashboard.html"
-    else:
-        target = out_file
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_dashboard_html(snap), encoding="utf-8")
-    return target

@@ -11,9 +11,9 @@ from leitwerk.config import factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens
 
-KPI_DASHBOARD_TITLE = "[DASHBOARD] Factory Mission Control"
+STATUS_ISSUE_TITLE = "[DASHBOARD] Project Status"
 _LEGACY_DASHBOARD_TITLES: frozenset[str] = frozenset(
-    {KPI_DASHBOARD_TITLE, "[DASHBOARD] Factory KPIs"}
+    {STATUS_ISSUE_TITLE, "[DASHBOARD] Factory Mission Control", "[DASHBOARD] Factory KPIs"}
 )
 
 FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
@@ -595,8 +595,8 @@ def post_pr_comment(repo_root: Path, pr_url: str, body: str) -> GhResult:
     return _run_gh(["pr", "comment", pr_url, "--body", body], cwd=repo_root)
 
 
-def sync_kpi_dashboard_issue(repo_root: Path, dashboard_md: str) -> str:
-    """Create or update the single pinned Factory KPI Dashboard issue in place."""
+def sync_status_issue(repo_root: Path, dashboard_md: str) -> str:
+    """Create or update the single pinned project status issue in place."""
     listed = _run_gh(
         [
             "issue",
@@ -625,14 +625,14 @@ def sync_kpi_dashboard_issue(repo_root: Path, dashboard_md: str) -> str:
                         "PATCH",
                         f"repos/{{owner}}/{{repo}}/issues/{number}",
                         "-f",
-                        f"title={KPI_DASHBOARD_TITLE}",
+                        f"title={STATUS_ISSUE_TITLE}",
                         "-f",
                         f"body={dashboard_md}",
                     ],
                     cwd=repo_root,
                 )
                 if not edit_res.ok:
-                    msg = f"Failed to update Mission Control issue #{number}: {edit_res.stderr}"
+                    msg = f"Failed to update project status issue #{number}: {edit_res.stderr}"
                     raise RuntimeError(msg)
                 return url
 
@@ -641,7 +641,7 @@ def sync_kpi_dashboard_issue(repo_root: Path, dashboard_md: str) -> str:
             "issue",
             "create",
             "--title",
-            KPI_DASHBOARD_TITLE,
+            STATUS_ISSUE_TITLE,
             "--label",
             "type:audit",
             "--body",
@@ -650,7 +650,7 @@ def sync_kpi_dashboard_issue(repo_root: Path, dashboard_md: str) -> str:
         cwd=repo_root,
     )
     if not created.ok:
-        msg = f"Failed to create KPI dashboard issue: {created.stderr.strip()}"
+        msg = f"Failed to create project status issue: {created.stderr.strip()}"
         raise RuntimeError(msg)
     return created.stdout.strip()
 

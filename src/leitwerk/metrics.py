@@ -230,7 +230,8 @@ def build_ticket_metric(
     )
 
 
-def _metric_local_date(ts: str, local_tz: Any) -> date | None:
+def metric_local_time(ts: str, local_tz: Any) -> datetime | None:
+    """Parse a stored UTC timestamp and convert it to local_tz; None if missing or malformed."""
     text = ts.strip()
     if not text:
         return None
@@ -240,7 +241,153 @@ def _metric_local_date(ts: str, local_tz: Any) -> date | None:
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(local_tz).date()
+    return parsed.astimezone(local_tz)
+
+
+def _metric_local_date(ts: str, local_tz: Any) -> date | None:
+    local = metric_local_time(ts, local_tz)
+    return local.date() if local else None
+
+
+def agent_calls(run: TicketRunMetric) -> int:
+    """Old lines carry no steps; they still count as one agent call."""
+    return max(1, len(run.steps))
+
+
+@dataclass(frozen=True)
+class UsageTotals:
+    runs: int = 0
+    calls: int = 0
+    seconds: float = 0.0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    gated_runs: int = 0  # ticket and task runs; standalone role runs have no yield or HALT
+    first_pass_runs: int = 0
+    halted_runs: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.cached_input_tokens + self.output_tokens
+
+    @property
+    def first_pass_yield(self) -> float | None:
+        return self.first_pass_runs / self.gated_runs if self.gated_runs else None
+
+    @property
+    def halt_rate(self) -> float | None:
+        return self.halted_runs / self.gated_runs if self.gated_runs else None
+
+
+def summarize_runs(runs: list[TicketRunMetric]) -> UsageTotals:
+    gated = [m for m in runs if m.kind != "run"]
+    return UsageTotals(
+        runs=len(runs),
+        calls=sum(agent_calls(m) for m in runs),
+        seconds=sum(m.elapsed_seconds for m in runs),
+        input_tokens=sum(m.input_tokens for m in runs),
+        cached_input_tokens=sum(m.cached_input_tokens for m in runs),
+        output_tokens=sum(m.output_tokens for m in runs),
+        cost_usd=sum(m.cost_usd for m in runs),
+        gated_runs=len(gated),
+        first_pass_runs=sum(1 for m in gated if m.first_pass),
+        halted_runs=sum(1 for m in gated if m.outcome == "halt"),
+    )
+
+
+@dataclass(frozen=True)
+class PeriodUsage:
+    recent: list[tuple[str, UsageTotals]]
+    weeks: list[tuple[str, UsageTotals]]
+    months: list[tuple[str, UsageTotals]]
+    all_time: UsageTotals
+
+
+def usage_by_period(metrics: list[TicketRunMetric], now: datetime) -> PeriodUsage:
+    """Group runs by local calendar day, ISO week and month; newest period first."""
+    local_tz = now.tzinfo or UTC
+    today = now.date()
+    week_start = today - timedelta(days=6)
+    dated = [(m, _metric_local_date(m.timestamp, local_tz)) for m in metrics]
+    by_week: dict[tuple[int, int], list[TicketRunMetric]] = {}
+    by_month: dict[tuple[int, int], list[TicketRunMetric]] = {}
+    for m, d in dated:
+        if d is None:
+            continue
+        iso = d.isocalendar()
+        by_week.setdefault((iso.year, iso.week), []).append(m)
+        by_month.setdefault((d.year, d.month), []).append(m)
+    recent = [
+        (f"Today ({today.isoformat()})", summarize_runs([m for m, d in dated if d == today])),
+        (
+            f"Last 7 days ({week_start.isoformat()} to {today.isoformat()})",
+            summarize_runs([m for m, d in dated if d and week_start <= d <= today]),
+        ),
+    ]
+    weeks = [
+        (
+            f"{year}-W{week:02d} (from {date.fromisocalendar(year, week, 1).isoformat()})",
+            summarize_runs(items),
+        )
+        for (year, week), items in sorted(by_week.items(), reverse=True)
+    ]
+    months = [
+        (f"{year}-{month:02d}", summarize_runs(items))
+        for (year, month), items in sorted(by_month.items(), reverse=True)
+    ]
+    return PeriodUsage(recent, weeks, months, summarize_runs(metrics))
+
+
+@dataclass(frozen=True)
+class RoleModelUsage:
+    role: str
+    adapter: str
+    model: str
+    calls: int
+    seconds: float
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    first_used: datetime | None
+    last_used: datetime | None
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.cached_input_tokens + self.output_tokens
+
+
+def usage_by_role_model(metrics: list[TicketRunMetric], local_tz: Any) -> list[RoleModelUsage]:
+    """One row per role, adapter and model; ordered by role, then first use."""
+    groups: dict[tuple[str, str, str], list[tuple[StepMetric, datetime | None]]] = {}
+    for run in metrics:
+        when = metric_local_time(run.timestamp, local_tz)
+        for step in run.steps:
+            groups.setdefault((step.role, step.adapter, step.model), []).append((step, when))
+    rows: list[RoleModelUsage] = []
+    for (role, adapter, model), items in groups.items():
+        times = [t for _, t in items if t is not None]
+        steps = [s for s, _ in items]
+        rows.append(
+            RoleModelUsage(
+                role=role,
+                adapter=adapter,
+                model=model,
+                calls=len(steps),
+                seconds=sum(s.elapsed_seconds for s in steps),
+                input_tokens=sum(s.input_tokens for s in steps),
+                cached_input_tokens=sum(s.cached_input_tokens for s in steps),
+                output_tokens=sum(s.output_tokens for s in steps),
+                cost_usd=sum(s.cost_usd for s in steps),
+                first_used=min(times) if times else None,
+                last_used=max(times) if times else None,
+            )
+        )
+    rows.sort(
+        key=lambda r: (r.role, r.first_used or datetime.max.replace(tzinfo=UTC), r.adapter, r.model)
+    )
+    return rows
 
 
 def format_kpi_dashboard(
