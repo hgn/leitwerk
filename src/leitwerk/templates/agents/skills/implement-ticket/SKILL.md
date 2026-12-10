@@ -1,7 +1,7 @@
 ---
 name: implement-ticket
 description: >-
-  Implement one vertical slice ticket in product/ using ticket-level test-first
+  Implement one Feature Slice ticket in product/ using ticket-level test-first
   discipline, systematic debugging on failure, and fresh verification before handoff.
 ---
 

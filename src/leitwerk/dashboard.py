@@ -9,11 +9,13 @@ from leitwerk.metrics import (
     RoleModelUsage,
     TicketRunMetric,
     UsageTotals,
+    format_cache_hit,
     metric_local_time,
     summarize_runs,
     usage_by_period,
     usage_by_role_model,
 )
+from leitwerk.models import strip_ticket_prefix
 from leitwerk.status import ProjectSnapshot, ReqStatus, TicketStatus
 
 FACTORY_DASHBOARDS_DIR = Path.home() / ".local/share/leitwerk"
@@ -33,10 +35,14 @@ BOARD_ORDER = ("open", "in-progress", "in-review", "done", "halted")
 TERMS: tuple[tuple[str, str], ...] = (
     ("HLR", "High-level requirement: a business or product need written in specs/hlr.yaml."),
     ("REQ", "Requirement derived from exactly one HLR, with a stated way of verifying it."),
-    ("Slice", "A vertical ticket (GitHub issue) that implements one or more REQs end to end."),
+    (
+        "Feature Slice",
+        "One ticket (GitHub issue) that delivers a small feature end to end through all layers, "
+        "so it can be tested and merged on its own.",
+    ),
     (
         "Covered",
-        "A REQ is covered when all slices linked to it are done; an HLR when all its "
+        "A REQ is covered when all Feature Slices linked to it are done; an HLR when all its "
         "REQs are covered.",
     ),
     ("Run", "One recorded execution of the agent workflow: a ticket, a task, or a single role."),
@@ -44,11 +50,20 @@ TERMS: tuple[tuple[str, str], ...] = (
     ("First-pass yield", "Share of ticket and task runs approved on the first attempt."),
     ("HALT", "A run stopped by a gate or by exhausted retries; a human has to intervene."),
     ("Cached input", "Input tokens served from the provider's prompt cache, counted separately."),
+    (
+        "Cache hit rate",
+        "Cached input divided by all input (uncached plus cached); n/a when no run "
+        "recorded cache usage.",
+    ),
 )
 
 
 def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+def _hit(rate: float | None) -> str:
+    return format_cache_hit(rate)
 
 
 def _n(value: int) -> str:
@@ -97,7 +112,7 @@ def _badge(status: str) -> str:
 
 
 def _ticket_title(ticket: TicketStatus) -> str:
-    return ticket.title.removeprefix("[SLICE]").strip()
+    return strip_ticket_prefix(ticket.title)
 
 
 def _truncate(text: str, width_px: int, font_px: float, bold: bool) -> str:
@@ -150,59 +165,59 @@ def _overview(snap: ProjectSnapshot) -> str:
     if done_numbers:
         latest = next(t for t in tickets if t.number == str(max(done_numbers)))
 
-    slice_word = _plural(total, "slice", "slices")
+    slice_word = _plural(total, "Feature Slice", "Feature Slices")
     req_word = _plural(len(snap.reqs), "requirement", "requirements")
     hlr_word = _plural(len(snap.hlrs), "high-level requirement", "high-level requirements")
     unsliced = (
-        f"{reqs_unsliced} {'has' if reqs_unsliced == 1 else 'have'} no slice yet"
+        f"{reqs_unsliced} {'has' if reqs_unsliced == 1 else 'have'} no Feature Slice yet"
         if reqs_unsliced
-        else "every requirement is linked to a slice"
+        else "every requirement is linked to a Feature Slice"
     )
     sentences = [
         f"{done} of {slice_word} {'is' if done == 1 else 'are'} done ({pct}%); "
         f"{by_status['in-review']} in review, {by_status['in-progress']} in progress, "
         f"{by_status['open']} open, {by_status['halted']} blocked.",
         f"{reqs_done} of {req_word} {'is' if reqs_done == 1 else 'are'} covered by completed "
-        f"slices; {unsliced}. "
+        f"Feature Slices; {unsliced}. "
         f"{hlrs_done} of {hlr_word} {'is' if hlrs_done == 1 else 'are'} fully covered.",
     ]
     if not snap.github_connected:
         sentences.append(
-            "GitHub could not be queried (offline run or gh not configured), so slice, pull "
-            "request and coverage figures are empty."
+            "GitHub could not be queried (offline run or gh not configured), so Feature Slice, "
+            "pull request and coverage figures are empty."
         )
     sentence_html = "".join(f"<p>{_esc(s)}</p>" for s in sentences)
 
     tiles = "".join(
         [
-            _tile("Slices done", f"{done} / {total}", f"{pct}% of all slices"),
+            _tile("Feature Slices done", f"{done} / {total}", f"{pct}% of all Feature Slices"),
             _tile(
                 "In progress or review",
                 str(by_status["in-progress"] + by_status["in-review"]),
-                "slices",
+                "Feature Slices",
             ),
-            _tile("Open", str(by_status["open"]), "slices not started"),
-            _tile("Blocked", str(by_status["halted"]), "slices halted or labelled blocked"),
+            _tile("Open", str(by_status["open"]), "Feature Slices not started"),
+            _tile("Blocked", str(by_status["halted"]), "Feature Slices halted or labelled blocked"),
             _tile(
                 "Requirements covered",
                 f"{reqs_done} / {len(snap.reqs)}",
-                "REQs with all slices done",
+                "REQs with all Feature Slices done",
             ),
             _tile(
                 "HLRs fully covered", f"{hlrs_done} / {len(snap.hlrs)}", "all derived REQs covered"
             ),
-            _tile("Open pull requests", str(len(open_prs)), "linked to a slice"),
+            _tile("Open pull requests", str(len(open_prs)), "linked to a Feature Slice"),
             _tile(
-                "Latest completed slice",
+                "Latest completed Feature Slice",
                 f"#{latest.number}" if latest else "-",
-                _ticket_title(latest) if latest else "no slice done yet",
+                _ticket_title(latest) if latest else "no Feature Slice done yet",
             ),
         ]
     )
     bar = (
-        f'<div class="bar" role="img" aria-label="{pct}% of slices done">'
+        f'<div class="bar" role="img" aria-label="{pct}% of Feature Slices done">'
         f'<span style="width:{pct}%"></span></div>'
-        f'<div class="bar-caption">{done} of {total} slices done ({pct}%)</div>'
+        f'<div class="bar-caption">{done} of {total} Feature Slices done ({pct}%)</div>'
     )
     return _section(
         "overview",
@@ -269,6 +284,11 @@ def _key_tiles(metrics: list[TicketRunMetric]) -> str:
                 f"{_n(total.input_tokens)} in, {_n(total.cached_input_tokens)} cached, "
                 f"{_n(total.output_tokens)} out",
             ),
+            _tile(
+                "Cache hit rate",
+                _hit(total.cache_hit_rate),
+                "cached share of all input tokens",
+            ),
             _tile("Tracked cost", _cost(total.cost_usd), "adapters that report cost only"),
         ]
     )
@@ -281,6 +301,7 @@ def _totals_cells(t: UsageTotals) -> str:
         _duration(t.seconds),
         _n(t.input_tokens),
         _n(t.cached_input_tokens),
+        _hit(t.cache_hit_rate),
         _n(t.output_tokens),
         _n(t.total_tokens),
         _cost(t.cost_usd),
@@ -299,7 +320,7 @@ def _period_table(metrics: list[TicketRunMetric], now: datetime) -> str:
     )
     body = ""
     for title, rows in groups:
-        body += f'<tr class="group"><th colspan="11">{_esc(title)}</th></tr>'
+        body += f'<tr class="group"><th colspan="12">{_esc(title)}</th></tr>'
         body += "".join(f"<tr><th>{_esc(label)}</th>{_totals_cells(t)}</tr>" for label, t in rows)
     headers = [("Period", False)] + [
         (h, True)
@@ -309,6 +330,7 @@ def _period_table(metrics: list[TicketRunMetric], now: datetime) -> str:
             "Wall time",
             "Input (uncached)",
             "Input (cached)",
+            "Cache hit",
             "Output",
             "Total tokens",
             "Tracked cost",
@@ -321,7 +343,9 @@ def _period_table(metrics: list[TicketRunMetric], now: datetime) -> str:
         '<p class="explain">How much work was done and what it consumed, per day range, week '
         "and month. Wall time is the sum of run durations. First-pass yield and HALT rate count "
         "ticket and task runs only; a dash means no such run in the period. "
-        "Cached input reads 0 for runs recorded before cache tracking existed.</p>"
+        "Cached input reads 0 for runs recorded before cache tracking existed. Cache hit is "
+        "cached input divided by all input (uncached plus cached); it is n/a when no run in the "
+        "row recorded cache usage, and runs from before cache tracking are left out of it.</p>"
         + _table(headers, body)
     )
 
@@ -335,6 +359,7 @@ def _role_model_table(rows: list[RoleModelUsage]) -> str:
                 _duration(r.seconds),
                 _n(r.input_tokens),
                 _n(r.cached_input_tokens),
+                _hit(r.cache_hit_rate),
                 _n(r.output_tokens),
                 _n(r.total_tokens),
                 _cost(r.cost_usd),
@@ -343,7 +368,7 @@ def _role_model_table(rows: list[RoleModelUsage]) -> str:
             + f'<td class="nw">{_day(r.last_used)}</td></tr>'
             for r in rows
         )
-        or '<tr><td colspan="12" class="muted">No agent calls recorded.</td></tr>'
+        or '<tr><td colspan="13" class="muted">No agent calls recorded.</td></tr>'
     )
     headers = (
         [("Role", False), ("Model", False), ("Adapter", False)]
@@ -354,6 +379,7 @@ def _role_model_table(rows: list[RoleModelUsage]) -> str:
                 "Time",
                 "Input (uncached)",
                 "Input (cached)",
+                "Cache hit",
                 "Output",
                 "Total tokens",
                 "Tracked cost",
@@ -370,7 +396,7 @@ def _role_model_table(rows: list[RoleModelUsage]) -> str:
 
 
 def _task_label(run: TicketRunMetric) -> str:
-    title = run.issue_title.removeprefix("[SLICE]").strip()
+    title = strip_ticket_prefix(run.issue_title)
     if run.kind == "run":
         return title or run.issue_number
     prefix = f"#{run.issue_number}" if run.kind == "ticket" else f"task {run.issue_number}"
@@ -425,6 +451,7 @@ def _task_table(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
             f'<td class="num">{_duration(run.elapsed_seconds)}</td>'
             f'<td class="num">{_n(run.input_tokens)}</td>'
             f'<td class="num">{_n(run.cached_input_tokens)}</td>'
+            f'<td class="num">{_hit(run.cache_hit_rate)}</td>'
             f'<td class="num">{_n(run.output_tokens)}</td>'
             f'<td class="num">{_cost(run.cost_usd)}</td><td>{_roles_cell(run)}</td></tr>'
         )
@@ -437,6 +464,7 @@ def _task_table(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
                 "Duration",
                 "Input (uncached)",
                 "Input (cached)",
+                "Cache hit",
                 "Output",
                 "Cost",
             )
@@ -448,7 +476,7 @@ def _task_table(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
         '<p class="explain">One row per recorded run, newest first: tickets and tasks that went '
         "through the full plan, implement and review loop, and single role runs such as slicing "
         "or test authoring. Times are local.</p>"
-        + _table(headers, rows or '<tr><td colspan="11" class="muted">No runs recorded.</td></tr>')
+        + _table(headers, rows or '<tr><td colspan="12" class="muted">No runs recorded.</td></tr>')
     )
 
 
@@ -462,7 +490,7 @@ def _metrics_section(snap: ProjectSnapshot, now: datetime) -> str:
         )
     else:
         body = (
-            f'<div class="tiles tiles-3">{_key_tiles(metrics)}</div>'
+            f'<div class="tiles tiles-5">{_key_tiles(metrics)}</div>'
             + _cost_note(metrics)
             + _period_table(metrics, now)
             + _role_model_table(usage_by_role_model(metrics, now.tzinfo or UTC))
@@ -508,8 +536,8 @@ def _board(snap: ProjectSnapshot) -> str:
     return _section(
         "board",
         "2. Delivery board",
-        "Every slice ticket by its current state, derived from GitHub labels, issue state and "
-        "open pull requests.",
+        "Every Feature Slice ticket by its current state, derived from GitHub labels, issue "
+        "state and open pull requests.",
         f'<div class="board">{columns}</div>',
     )
 
@@ -557,7 +585,7 @@ def _svg_node(
 
 def _trace_graph(snap: ProjectSnapshot) -> str:
     if not (snap.hlrs or snap.reqs or snap.tickets):
-        return '<p class="muted">No requirements or slices exist yet.</p>'
+        return '<p class="muted">No requirements or Feature Slices exist yet.</p>'
 
     req_by_id = {r.req_id: r for r in snap.reqs}
     groups: list[tuple[str | None, list[str]]] = []
@@ -661,12 +689,12 @@ def _trace_graph(snap: ProjectSnapshot) -> str:
         for k, label in (
             ("h", "HIGH-LEVEL REQUIREMENTS"),
             ("r", "REQUIREMENTS"),
-            ("s", "SLICE TICKETS"),
+            ("s", "FEATURE SLICES"),
         )
     )
     return (
         _legend() + f'<svg id="trace-svg" viewBox="0 0 {width} {height}" role="img" '
-        'aria-label="Traceability from high-level requirements to requirements to slices" '
+        'aria-label="Traceability from high-level requirements to requirements to Feature Slices" '
         f">{heads}{''.join(edges)}{''.join(nodes)}</svg>"
         '<p class="hint">Hover a box to highlight everything connected to it. '
         "The table below lists the same links in full.</p>"
@@ -682,7 +710,7 @@ def _edge(id_a: str, x1: float, y1: float, id_b: str, x2: float, y2: float) -> s
 
 
 def _req_row(req: ReqStatus) -> str:
-    linked = " ".join(req.tickets) or "no slice"
+    linked = " ".join(req.tickets) or "no Feature Slice"
     return (
         f'<div class="req-row">{_badge(req.status)} <code>{_esc(req.req_id)}</code> '
         f'{_esc(req.title)} <span class="muted">{_esc(linked)}</span></div>'
@@ -707,7 +735,7 @@ def _trace_table(snap: ProjectSnapshot) -> str:
     headers = [
         ("High-level requirement", False),
         ("Status", False),
-        ("Derived requirements and linked slices", False),
+        ("Derived requirements and linked Feature Slices", False),
     ]
     return "<h3>Reference table</h3>" + _table(headers, body, "trace")
 
@@ -717,7 +745,7 @@ def _traceability(snap: ProjectSnapshot) -> str:
         "traceability",
         "3. Requirements traceability",
         "How each high-level requirement (HLR) breaks down into requirements (REQ) and which "
-        "slice tickets implement them.",
+        "Feature Slice tickets implement them.",
         _trace_graph(snap) + _trace_table(snap),
     )
 
@@ -753,7 +781,7 @@ h3 { margin:26px 0 4px; font-size:15px; }
 .muted { font-size:12px; }
 .prose p { margin:6px 0; max-width:960px; }
 .tiles { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
-.tiles-3 { grid-template-columns:repeat(3,1fr); }
+.tiles-5 { grid-template-columns:repeat(5,1fr); }
 .tile { background:var(--card); border:1px solid var(--line); border-top:3px solid var(--accent);
   border-radius:4px; padding:12px 14px; }
 .tile-label { font-size:11px; letter-spacing:0.05em; text-transform:uppercase; color:var(--muted); }
@@ -815,7 +843,7 @@ footer { margin-top:36px; color:var(--muted); font-size:12px; border-top:1px sol
 @media (max-width:1100px) { .board { grid-template-columns:repeat(3,1fr); } }
 @media (max-width:900px) {
   .wrap { padding:16px; }
-  .tiles, .tiles-3 { grid-template-columns:repeat(2,1fr); }
+  .tiles, .tiles-5 { grid-template-columns:repeat(2,1fr); }
   .board { grid-template-columns:repeat(2,1fr); }
 }
 @media print {

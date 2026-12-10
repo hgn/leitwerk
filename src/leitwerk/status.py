@@ -14,12 +14,20 @@ from leitwerk.config import factory_state_dir, load_budgets_config, load_product
 from leitwerk.gates import has_open_questions
 from leitwerk.metrics import (
     TicketRunMetric,
+    aggregate_cache_hit_rate,
+    format_cache_hit,
     format_cost,
     format_kpi_dashboard,
     format_tokens,
     load_ticket_metrics,
 )
-from leitwerk.models import BaselineLock, HlrFile, HoldoutManifest, RequirementsFile
+from leitwerk.models import (
+    BaselineLock,
+    HlrFile,
+    HoldoutManifest,
+    RequirementsFile,
+    strip_ticket_prefix,
+)
 
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
 _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
@@ -81,8 +89,8 @@ class ProjectSnapshot:
 PHASES: tuple[str, ...] = (
     "HLR Authoring",
     "Spec & Gate 1 Freeze",
-    "Slicing & Blind Tests",
-    "Build Vertical Slices",
+    "Feature Slices & Blind Tests",
+    "Build Feature Slices",
     "Exit Gate & Release",
 )
 
@@ -207,9 +215,9 @@ def _compute_phase_and_next(
         return (
             3,
             PHASES[2],
-            "Slice frozen specs into vertical GitHub issues and author blind tests.",
+            "Cut frozen specs into Feature Slice issues and author blind tests.",
             "leitwerk run ticket-slicer --skill slice-tickets "
-            "--prompt \"Slice frozen specs/ into vertical tickets.\"",
+            "--prompt \"Slice frozen specs/ into Feature Slice tickets.\"",
         )
 
     halted = [t for t in tickets if t.status == "halted"]
@@ -253,7 +261,8 @@ def _compute_phase_and_next(
         return (
             4,
             PHASES[3],
-            f"Build next vertical slice: Issue #{first.number} ({first.title}).",
+            f"Build next Feature Slice: Issue #{first.number} "
+            f"({strip_ticket_prefix(first.title)}).",
             f"leitwerk ticket --issue {first.number} --no-auto-merge",
         )
 
@@ -423,7 +432,7 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"FACTORY STATUS: {snap.repo_name} ({snap.language})",
         f"Phase {snap.phase_index}/5: {snap.phase_name}",
         f"Baseline: {snap.baseline_name or 'unfrozen'} | "
-        f"Slices: {_progress_bar(done_slices, total_slices)} | "
+        f"Feature Slices: {_progress_bar(done_slices, total_slices)} | "
         f"REQs: {done_reqs}/{len(snap.reqs)} done",
         f"Blind tests: {snap.component_test_files} component file(s), "
         f"{snap.holdout_test_count} holdout test(s) | "
@@ -443,21 +452,26 @@ def format_status_text(snap: ProjectSnapshot) -> str:
 
     if snap.tickets:
         lines.append("")
-        lines.append("Slice Tickets:")
+        lines.append("Feature Slice Tickets:")
         for t in snap.tickets:
             pr_hint = f" -> PR #{t.pr_number}" if t.pr_number else ""
-            lines.append(f"  [{t.status.upper():<11}] #{t.number} {t.title}{pr_hint}")
+            lines.append(
+                f"  [{t.status.upper():<11}] #{t.number} {strip_ticket_prefix(t.title)}{pr_hint}"
+            )
 
     if snap.metrics:
         total_runs = len(snap.metrics)
         fpy = round((sum(1 for m in snap.metrics if m.first_pass) / total_runs) * 100)
         tot_in = sum(m.input_tokens for m in snap.metrics)
         tot_out = sum(m.output_tokens for m in snap.metrics)
+        tot_cached = sum(m.cached_input_tokens for m in snap.metrics)
+        hit = format_cache_hit(aggregate_cache_hit_rate(snap.metrics))
         tot_cost = sum(m.cost_usd for m in snap.metrics)
         lines.append("")
         lines.append(
             f"KPIs: {total_runs} run(s) | First-Pass Yield: {fpy}% | "
             f"Tokens: {format_tokens(tot_in)} in / {format_tokens(tot_out)} out | "
+            f"Cached: {format_tokens(tot_cached)} (hit {hit}) | "
             f"Cost: {format_cost(tot_cost)}"
         )
 
@@ -490,7 +504,7 @@ def build_traceability_mermaid(snap: ProjectSnapshot) -> str:
         return (
             "```mermaid\n"
             "flowchart LR\n"
-            '  EMPTY["No HLRs or slices yet. Draft specs/hlr.yaml to begin."]\n'
+            '  EMPTY["No HLRs or Feature Slices yet. Draft specs/hlr.yaml to begin."]\n'
             "```\n"
         )
 
@@ -516,7 +530,7 @@ def build_traceability_mermaid(snap: ProjectSnapshot) -> str:
     for t in snap.tickets:
         tid = f"GH_{t.number}"
         pr_suffix = f" / PR #{t.pr_number}" if t.pr_number else ""
-        short_title = _mermaid_safe(t.title.removeprefix("[SLICE]").strip())
+        short_title = _mermaid_safe(strip_ticket_prefix(t.title))
         label = f"Issue #{t.number}{pr_suffix}: {short_title}"
         lines.append(f'  {tid}["{label}"]:::{_mermaid_class(t.status)}')
         for req_id in t.req_ids:
@@ -539,11 +553,11 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
     )
 
     ticket_rows = "\n".join(
-        f"| [#{t.number}]({t.url}) | {t.title} | `{t.status}` "
+        f"| [#{t.number}]({t.url}) | {strip_ticket_prefix(t.title)} | `{t.status}` "
         f"| {', '.join(f'`{r}`' for r in t.req_ids) or '-'} "
         f"| {f'[PR #{t.pr_number}]({t.pr_url})' if t.pr_url else '-'} |"
         for t in snap.tickets
-    ) or "| - | No slice issues yet | - | - | - |"
+    ) or "| - | No Feature Slice issues yet | - | - | - |"
 
     kpi_section = format_kpi_dashboard(snap.repo_name, list(snap.metrics))
     kpi_body = kpi_section.split("\n\n", 2)[-1] if "\n\n" in kpi_section else kpi_section
@@ -556,18 +570,18 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
         f"> {snap.next_command}\n"
         f"> ```\n\n"
         f"**Phase {snap.phase_index}/5:** {stepper}\n\n"
-        "| Baseline | Slice Progress | Requirements Done | Blind Tests | Updated |\n"
+        "| Baseline | Feature Slice Progress | Requirements Done | Blind Tests | Updated |\n"
         "| --- | --- | ---: | --- | --- |\n"
         f"| `{snap.baseline_name or 'unfrozen'}` | `{_progress_bar(done_slices, total_slices)}` "
         f"| {done_reqs} / {len(snap.reqs)} "
         f"| {snap.component_test_files} component, {snap.holdout_test_count} holdout "
         f"| `{snap.generated_at}` |\n\n"
-        "## Traceability Map (HLR -> REQ -> Slice / PR)\n\n"
+        "## Traceability Map (HLR -> REQ -> Feature Slice / PR)\n\n"
         "Legend: Green = Done, Amber = In Review, Blue = In Progress, "
         "Red = Halted, Gray = Open.\n\n"
         f"{build_traceability_mermaid(snap)}\n"
-        "## Vertical Slices and Pull Requests\n\n"
-        "| Issue | Slice | Status | Requirements | Pull Request |\n"
+        "## Feature Slices and Pull Requests\n\n"
+        "| Issue | Feature Slice | Status | Requirements | Pull Request |\n"
         "| --- | --- | --- | --- | --- |\n"
         f"{ticket_rows}\n\n"
         "## Factory KPIs\n\n"

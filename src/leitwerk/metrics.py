@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -21,10 +22,16 @@ class StepMetric:
     cost_usd: float = 0.0
     cached_input_tokens: int = 0
     cache_creation_tokens: int = 0
+    # False for lines written before cache tracking existed; their cache counts are unknown.
+    cache_tracked: bool = True
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.cached_input_tokens + self.output_tokens
+
+    @property
+    def cache_hit_rate(self) -> float | None:
+        return aggregate_cache_hit_rate([self])
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,11 @@ class TicketRunMetric:
     kind: str = "ticket"
     cached_input_tokens: int = 0
     cache_creation_tokens: int = 0
+    cache_tracked: bool = True
+
+    @property
+    def cache_hit_rate(self) -> float | None:
+        return aggregate_cache_hit_rate([self])
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,6 +105,7 @@ class TicketRunMetric:
                 cost_usd=float(item.get("cost_usd", 0.0)),
                 cached_input_tokens=int(item.get("cached_input_tokens", 0)),
                 cache_creation_tokens=int(item.get("cache_creation_tokens", 0)),
+                cache_tracked="cached_input_tokens" in item,
             )
             for item in raw_steps
             if isinstance(item, dict)
@@ -113,7 +126,26 @@ class TicketRunMetric:
             kind=str(raw.get("kind", "ticket") or "ticket"),
             cached_input_tokens=int(raw.get("cached_input_tokens", 0)),
             cache_creation_tokens=int(raw.get("cache_creation_tokens", 0)),
+            cache_tracked="cached_input_tokens" in raw,
         )
+
+
+def cache_hit_rate(uncached_input: int, cached_input: int) -> float | None:
+    """Share of input tokens served from the prompt cache; None when there was no input."""
+    total = uncached_input + cached_input
+    return cached_input / total if total > 0 else None
+
+
+def aggregate_cache_hit_rate(items: Iterable[StepMetric | TicketRunMetric]) -> float | None:
+    """Hit rate over the records that track the cache; None if none of them does."""
+    tracked = [i for i in items if i.cache_tracked]
+    return cache_hit_rate(
+        sum(i.input_tokens for i in tracked), sum(i.cached_input_tokens for i in tracked)
+    )
+
+
+def format_cache_hit(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate * 100:.1f}%"
 
 
 def format_duration(seconds: float) -> str:
@@ -266,6 +298,7 @@ class UsageTotals:
     gated_runs: int = 0  # ticket and task runs; standalone role runs have no yield or HALT
     first_pass_runs: int = 0
     halted_runs: int = 0
+    cache_hit_rate: float | None = None  # None: no run tracked the cache
 
     @property
     def total_tokens(self) -> int:
@@ -293,6 +326,7 @@ def summarize_runs(runs: list[TicketRunMetric]) -> UsageTotals:
         gated_runs=len(gated),
         first_pass_runs=sum(1 for m in gated if m.first_pass),
         halted_runs=sum(1 for m in gated if m.outcome == "halt"),
+        cache_hit_rate=aggregate_cache_hit_rate(runs),
     )
 
 
@@ -352,6 +386,7 @@ class RoleModelUsage:
     cost_usd: float
     first_used: datetime | None
     last_used: datetime | None
+    cache_hit_rate: float | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -382,6 +417,7 @@ def usage_by_role_model(metrics: list[TicketRunMetric], local_tz: Any) -> list[R
                 cost_usd=sum(s.cost_usd for s in steps),
                 first_used=min(times) if times else None,
                 last_used=max(times) if times else None,
+                cache_hit_rate=aggregate_cache_hit_rate(steps),
             )
         )
     rows.sort(
@@ -419,6 +455,7 @@ def format_kpi_dashboard(
     total_in = sum(m.input_tokens for m in metrics)
     total_out = sum(m.output_tokens for m in metrics)
     total_cached = sum(m.cached_input_tokens for m in metrics)
+    total_hit = format_cache_hit(aggregate_cache_hit_rate(metrics))
     total_cost = sum(m.cost_usd for m in metrics)
     total_calls = sum(max(1, len(m.steps)) for m in metrics)
 
@@ -433,12 +470,13 @@ def format_kpi_dashboard(
         p_in = sum(m.input_tokens for m in subset)
         p_out = sum(m.output_tokens for m in subset)
         p_cached = sum(m.cached_input_tokens for m in subset)
+        p_hit = format_cache_hit(aggregate_cache_hit_rate(subset))
         p_cost = sum(m.cost_usd for m in subset)
         p_time = sum(m.elapsed_seconds for m in subset)
         return (
             f"| {label} | {len(subset)} | {calls} | {format_duration(p_time)} "
             f"| {format_tokens(p_in)} / {format_tokens(p_out)} | {format_tokens(p_cached)} "
-            f"| {format_tokens(p_in + p_cached + p_out)} | {format_cost(p_cost)} |"
+            f"| {p_hit} | {format_tokens(p_in + p_cached + p_out)} | {format_cost(p_cost)} |"
         )
 
     dated = [(m, _metric_local_date(m.timestamp, local_tz)) for m in metrics]
@@ -473,6 +511,7 @@ def format_kpi_dashboard(
         f"| {format_tokens(sum(s.input_tokens for s in items))} / "
         f"{format_tokens(sum(s.output_tokens for s in items))} "
         f"| {format_tokens(sum(s.cached_input_tokens for s in items))} "
+        f"| {format_cache_hit(aggregate_cache_hit_rate(items))} "
         f"| {format_tokens(sum(s.total_tokens for s in items))} "
         f"| {format_cost(sum(s.cost_usd for s in items))} |"
         for (role, model, adapter), items in sorted_roles
@@ -491,6 +530,7 @@ def format_kpi_dashboard(
         f"| {format_duration(m.elapsed_seconds)} "
         f"| {format_tokens(m.input_tokens)} / {format_tokens(m.output_tokens)} "
         f"| {format_tokens(m.cached_input_tokens)} "
+        f"| {format_cache_hit(m.cache_hit_rate)} "
         f"| {format_cost(m.cost_usd)} "
         f"| {f'[PR]({m.pr_url})' if m.pr_url else '-'} |"
         for m in reversed(metrics[-20:])
@@ -510,25 +550,25 @@ def format_kpi_dashboard(
         "## Key Metrics\n\n"
         "| Ticket/Task Runs | Approved | First-Pass Yield | HALT Rate | Avg Attempts "
         "| Avg Duration | Total Agent Calls | Total Tokens (in / out) | Cached Tokens "
-        "| Tracked Cost |\n"
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| Cache Hit | Tracked Cost |\n"
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"| {ticket_total} | {approved} | {ticket_fpy} | {ticket_halt} | {ticket_att} "
         f"| {ticket_dur} | {total_calls} "
         f"| {format_tokens(total_in)} / {format_tokens(total_out)} "
-        f"| {format_tokens(total_cached)} | {format_cost(total_cost)} |\n\n"
+        f"| {format_tokens(total_cached)} | {total_hit} | {format_cost(total_cost)} |\n\n"
         "## Usage by Period\n\n"
         "| Period | Runs | Agent Calls | Total Time | Tokens (in / out) | Cached "
-        "| Total Tokens | Tracked Cost |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| Cache Hit | Total Tokens | Tracked Cost |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"{period_rows}\n\n"
         "## Breakdown by Role and Model\n\n"
         "| Role | Model (Adapter) | Calls | Total Time | Tokens (in / out) | Cached "
-        "| Total Tokens | Tracked Cost |\n"
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
-        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | 0 | - |'}\n\n"
+        "| Cache Hit | Total Tokens | Tracked Cost |\n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | n/a | 0 | - |'}\n\n"
         "## Recent Runs\n\n"
         "| Timestamp (UTC) | Run | Outcome | Attempts | First-Pass | Duration "
-        "| Tokens (in / out) | Cached | Cost | PR |\n"
-        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | --- |\n"
+        "| Tokens (in / out) | Cached | Cache Hit | Cost | PR |\n"
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |\n"
         f"{recent_rows}\n"
     )

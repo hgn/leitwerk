@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -62,13 +63,22 @@ from leitwerk.mergegate import (
 from leitwerk.metrics import (
     StepMetric,
     TicketRunMetric,
+    aggregate_cache_hit_rate,
     build_ticket_metric,
+    cache_hit_rate,
+    format_cache_hit,
     format_kpi_dashboard,
     load_ticket_metrics,
     metrics_file_for_repo,
     record_ticket_metric,
 )
-from leitwerk.models import AdrFrontmatter, HlrFile, ProductCommands, RoleModelConfig
+from leitwerk.models import (
+    AdrFrontmatter,
+    HlrFile,
+    ProductCommands,
+    RoleModelConfig,
+    strip_ticket_prefix,
+)
 from leitwerk.podman import (
     FORBIDDEN_ENV_KEYS,
     StagedWorkspace,
@@ -255,7 +265,7 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     assert "| \u274c | **GitLab** |" in readme
     assert "| \u274c | **Gitea / Forgejo** |" in readme
     assert "| \u274c | **Jira** |" in readme
-    assert "| \u2705 | **Parallel DAG slice execution** |" in readme
+    assert "| \u2705 | **Parallel DAG Feature Slice execution** |" in readme
     assert "| \u2705 | **Bubblewrap (`bwrap`)** |" in readme
     assert "| \u2705 | **Unboxed Mode (`unboxed`)** |" in readme
     assert "| \u2705 | **Fast-track one-shot maintenance mode** |" in readme
@@ -1944,9 +1954,11 @@ def test_kpi_period_role_model_and_run_recording(
         now=datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC),
     )
     assert "## Usage by Period" in md
-    assert "| Today (2026-12-10) | 1 | 1 | 1m 0s | 4.0k / 1.0k | 0 | 5.0k | $0.05 |" in md
-    assert "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 0 | 25.0k | $0.12 |" in md
-    assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 0 | 30.0k | $0.17 |" in md
+    assert "| Today (2026-12-10) | 1 | 1 | 1m 0s | 4.0k / 1.0k | 0 | 0.0% | 5.0k | $0.05 |" in md
+    assert (
+        "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 0 | 0.0% | 25.0k | $0.12 |" in md
+    )
+    assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 0 | 0.0% | 30.0k | $0.17 |" in md
     assert "| `implementer` | `gemini-4-hydrogen-high` (agy) |" in md
     assert "| `spec-auditor` | `sonnet` (claude) |" in md
     assert "| 1 | 1 | 100% | 0% | 1.0 |" in md  # standalone run does not distort ticket yield
@@ -2364,7 +2376,7 @@ def test_kpi_shows_cached_column_and_reads_old_lines(tmp_path: Path) -> None:
     assert [m.cached_input_tokens for m in loaded] == [50000, 0]
     dash = format_kpi_dashboard("demo-repo", loaded)
     assert "Cached" in dash
-    assert "| 1.0k / 200 | 50.0k | 51.2k |" in dash
+    assert "| 1.0k / 200 | 50.0k | 98.0% | 51.2k |" in dash
 
 
 def _sample_snapshot() -> ProjectSnapshot:
@@ -2455,7 +2467,7 @@ def test_dashboard_report_content_and_tone() -> None:
     assert "Baseline: baseline-1" in doc
     for text in ("Next Action", "NEXT ACTION", "HLR Authoring", "stepper", "Mission Control"):
         assert text not in doc
-    assert "2 of 6 slices are done (33%)" in doc
+    assert "2 of 6 Feature Slices are done (33%)" in doc
     assert "2026-W50" in doc and "2026-12" in doc  # week and month rows
     assert "Last 7 days" in doc and "Today (2026-12-10)" in doc
     assert "Usage by role and model" in doc
@@ -2995,3 +3007,156 @@ def test_pr_gate_workflows_grant_statuses_write() -> None:
     assert "statuses: write" in reusable
     assert "statuses: write" in wrapper
     assert "review-status --skip-unreviewed" in reusable
+
+
+@pytest.mark.parametrize(
+    ("uncached", "cached", "expected"),
+    [(1000, 3000, 0.75), (500, 0, 0.0), (0, 400, 1.0), (0, 0, None)],
+)
+def test_cache_hit_rate_normal_zero_and_empty(
+    uncached: int, cached: int, expected: float | None
+) -> None:
+    assert cache_hit_rate(uncached, cached) == expected
+
+
+def test_cache_hit_format_one_decimal_and_na() -> None:
+    assert format_cache_hit(0.69230) == "69.2%"
+    assert format_cache_hit(0.0) == "0.0%"
+    assert format_cache_hit(None) == "n/a"
+
+
+def test_cache_hit_rate_treats_old_lines_as_unknown() -> None:
+    old = TicketRunMetric.from_dict(
+        {"issue_number": "1", "input_tokens": 5000, "output_tokens": 10, "steps": [{"role": "x"}]}
+    )
+    new = TicketRunMetric.from_dict(
+        {"issue_number": "2", "input_tokens": 1000, "cached_input_tokens": 3000}
+    )
+    assert old.cache_tracked is False and old.steps[0].cache_tracked is False
+    assert old.cache_hit_rate is None
+    assert new.cache_hit_rate == 0.75
+    # The old line has 5000 uncached input but must not drag the rate down.
+    assert aggregate_cache_hit_rate([old, new]) == 0.75
+    assert aggregate_cache_hit_rate([old]) is None
+    assert aggregate_cache_hit_rate([]) is None
+
+
+def test_cache_hit_in_markdown_kpis_and_status_text() -> None:
+    snap = _sample_snapshot()
+    md = format_kpi_dashboard("demo", list(snap.metrics))
+    assert md.count("Cache Hit") == 4  # key metrics, period, role and model, recent runs
+    assert "| 69.2% |" in md  # 9000 / (1000 + 3000 + 9000) over all runs
+    assert "| 90.0% |" in md  # the run with a warm cache
+    assert "Cached: 9.0k (hit 69.2%)" in format_status_text(snap)
+    assert "Cache Hit" in format_status_markdown(snap)
+
+
+def test_cache_hit_in_dashboard_html() -> None:
+    doc = render_dashboard_html(_sample_snapshot())
+    assert doc.count(">Cache hit<") == 3  # period, role and model, per-task tables
+    assert "Cache hit rate" in doc and "69.2%" in doc and "90.0%" in doc
+    assert "cached input divided by all input" in doc
+
+
+def test_cache_hit_is_na_when_all_runs_predate_tracking() -> None:
+    old = TicketRunMetric.from_dict(
+        {
+            "timestamp": "2026-12-10T10:00:00Z",
+            "issue_number": "1",
+            "input_tokens": 5000,
+            "output_tokens": 10,
+            "steps": [{"role": "planner", "model": "m", "input_tokens": 5000}],
+        }
+    )
+    snap = dataclasses.replace(_sample_snapshot(), metrics=(old,))
+    doc = render_dashboard_html(snap)
+    assert "n/a" in doc and "0.0%" not in doc
+    tile = doc.split("Cache hit rate", 1)[1][:200]
+    assert "n/a" in tile
+    assert "| n/a |" in format_kpi_dashboard("demo", [old])
+    assert "(hit n/a)" in format_status_text(snap)
+
+
+@pytest.mark.parametrize("prefix", ["[FEATURE SLICE]", "[SLICE]", "[feature slice]"])
+def test_ticket_prefix_is_stripped_for_both_spellings(prefix: str) -> None:
+    assert strip_ticket_prefix(f"{prefix} Core ID generator") == "Core ID generator"
+    assert strip_ticket_prefix("Plain title") == "Plain title"
+
+
+@pytest.mark.parametrize("prefix", ["[FEATURE SLICE]", "[SLICE]"])
+def test_ticket_prefix_accepted_by_dashboard_and_autopilot(prefix: str) -> None:
+    snap = _sample_snapshot()
+    ticket = dataclasses.replace(snap.tickets[0], title=f"{prefix} Shown title")
+    doc = render_dashboard_html(dataclasses.replace(snap, tickets=(ticket, *snap.tickets[1:])))
+    assert "Shown title" in doc and f"{prefix} Shown title" not in doc
+    run = dataclasses.replace(snap.metrics[0], issue_title=f"{prefix} Task title")
+    doc = render_dashboard_html(dataclasses.replace(snap, metrics=(run,)))
+    assert "#1 Task title" in doc
+    parsed = parse_slice_ticket({"number": 7, "title": f"{prefix} Parse ReqIF XML", "body": ""})
+    assert parsed.slug == "parse-reqif-xml"
+
+
+def test_new_issues_use_feature_slice_prefix(demo_project: Path, tmp_path: Path) -> None:
+    slices = tmp_path / "slices.json"
+    slices.write_text(
+        '{"slices": [{"slug": "a", "title": "Tracer", "req_ids": ["REQ-0001"], '
+        '"depends_on": [], "acceptance_criteria": ["x"], "test_seam": "CLI", '
+        '"allowed_paths": ["product/src"]}]}',
+        encoding="utf-8",
+    )
+    dry = create_slice_issues(demo_project, slices, "baseline-1", dry_run=True)
+    assert "'[FEATURE SLICE] Tracer'" in dry[0]
+    template = (TEMPLATES / "github/ISSUE_TEMPLATE/slice.yml").read_text("utf-8")
+    assert 'title: "[FEATURE SLICE] "' in template and "type:slice" in template
+
+
+def _write_fitness_project(root: Path, scan_roots_line: str) -> None:
+    (root / ".leitwerk/config").mkdir(parents=True)
+    (root / ".leitwerk/config/fitness.toml").write_text(
+        f"{scan_roots_line}\n[security]\nblock_secrets = true\n", encoding="utf-8"
+    )
+
+
+TEMPLATES = Path(__file__).resolve().parent.parent / "src/leitwerk/templates"
+FAKE_AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+
+
+def test_fitness_scan_roots_default_to_product_and_component_tests(tmp_path: Path) -> None:
+    _write_fitness_project(tmp_path, "")
+    for rel in ("product/a.py", "tests/component/b.py", "tests/scenarios/c.py", "other/d.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(f'KEY = "{FAKE_AWS_KEY}"\n', encoding="utf-8")
+    report = run_fitness_checks(tmp_path, run_commands=False)
+    assert report.checked_files == 2
+    assert {v.path for v in report.violations} == {"product/a.py", "tests/component/b.py"}
+
+
+def test_fitness_custom_scan_roots_find_secret_in_scenarios(tmp_path: Path) -> None:
+    _write_fitness_project(tmp_path, 'scan_roots = ["product", "tests/scenarios"]')
+    scenario = tmp_path / "tests/scenarios/acme/workspace.py"
+    scenario.parent.mkdir(parents=True)
+    scenario.write_text(f'KEY = "{FAKE_AWS_KEY}"\n', encoding="utf-8")
+    (tmp_path / "tests/component").mkdir(parents=True)
+    (tmp_path / "tests/component/skipped.py").write_text(f'K = "{FAKE_AWS_KEY}"\n', "utf-8")
+    report = run_fitness_checks(tmp_path, run_commands=False)
+    assert [v.path for v in report.violations] == ["tests/scenarios/acme/workspace.py"]
+    assert report.violations[0].category == "secret"
+
+
+def test_fitness_missing_scan_root_is_skipped(tmp_path: Path) -> None:
+    _write_fitness_project(tmp_path, 'scan_roots = ["product", "does/not/exist"]')
+    (tmp_path / "product").mkdir()
+    (tmp_path / "product/ok.py").write_text("x = 1\n", encoding="utf-8")
+    report = run_fitness_checks(tmp_path, run_commands=False)
+    assert report.ok and report.checked_files == 1
+
+
+def test_fitness_scan_roots_must_stay_inside_repo(tmp_path: Path) -> None:
+    _write_fitness_project(tmp_path, 'scan_roots = ["../elsewhere"]')
+    with pytest.raises(ValueError, match="inside the repository"):
+        run_fitness_checks(tmp_path, run_commands=False)
+
+
+def test_fitness_template_lists_scenarios_root() -> None:
+    template = (TEMPLATES / "config/fitness.toml").read_text(encoding="utf-8")
+    assert 'scan_roots = ["product", "tests/component", "tests/scenarios"]' in template

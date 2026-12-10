@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from leitwerk.config import factory_state_dir, load_budgets_config
-from leitwerk.models import FlightConfig, FlightLevel
+from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
 from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
 
 
@@ -61,7 +61,7 @@ class AutopilotReport:
 
 
 def _slugify(text: str) -> str:
-    cleaned = re.sub(r"^\[SLICE\]\s*", "", text.strip(), flags=re.I)
+    cleaned = strip_ticket_prefix(text)
     return re.sub(r"[^a-z0-9-]+", "-", cleaned.lower()).strip("-")
 
 

@@ -90,13 +90,13 @@ def check_fast_track_scope(
     if len(changed_files) > max_files:
         violations.append(
             f"Changed {len(changed_files)} files (fast-track limit: {max_files}). "
-            "Use the full spec + slice workflow for larger changes."
+            "Use the full spec + Feature Slice workflow for larger changes."
         )
     diff_lines = measure_changed_diff_lines(repo_root, changed_files)
     if diff_lines > max_diff_lines:
         violations.append(
             f"Changed {diff_lines} lines (fast-track limit: {max_diff_lines}). "
-            "Use the full spec + slice workflow for larger changes."
+            "Use the full spec + Feature Slice workflow for larger changes."
         )
     return violations
 

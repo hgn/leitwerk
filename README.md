@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.7.5
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.6
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -83,7 +83,7 @@ Complete these manual preparation steps after installing `leitwerk` and running 
    - `leitwerk init` installs thin reusable workflow wrappers (`pr-gate.yml`, `ci.yml`, `nightly.yml`, `release.yml`, `dispatch.yml`). Review your pre-existing `.github/workflows/` files to avoid duplicate CI jobs or conflicting required check names.
    - Push the isolated orphan branch `holdout/main` (`git push origin holdout/main`).
 5. **Start conservatively:**
-   - Start with small maintenance PRs via `leitwerk task` or manual slices (`leitwerk ticket --issue <nr> --no-auto-merge`) until the contract, toolchain, and review loop are proven on your codebase.
+   - Start with small maintenance PRs via `leitwerk task` or manual Feature Slices (`leitwerk ticket --issue <nr> --no-auto-merge`) until the contract, toolchain, and review loop are proven on your codebase.
 
 ### Upgrading Leitwerk in Any Project
 Pull future factory improvements without touching `specs/`, `product/`, `Containerfile.toolchain`, `product.toml`, `fitness.toml`, `ratchet.json`, or custom skills:
@@ -102,7 +102,7 @@ Not every change needs a full specification freeze. Leitwerk gives you two disci
 | Mode | Command | Best For | Pipeline | Merge Policy |
 | :--- | :--- | :--- | :--- | :--- |
 | **Fast-Track (One-Shot)** | `leitwerk task "..."` or `leitwerk task --issue <nr>` | Small bugfixes, chores, refactors (`<= 8` files, `<= 300` diff lines) | `implementer` -> scope guard -> `fitness` & secret scan -> second-model `reviewer` (max 2 attempts) | **Always human merge** (`require_human_merge = true`) |
-| **Full Spec Workflow** | `leitwerk ticket --issue <nr>` or `leitwerk fly` | New features, baselines, multi-slice architecture work | Frozen `specs/` -> `planner` -> `implementer` -> `fitness` & secret scan -> second-model `reviewer` -> hidden `holdout/main` at release | Manual (`--no-auto-merge`) or auto-merge on approval |
+| **Full Spec Workflow** | `leitwerk ticket --issue <nr>` or `leitwerk fly` | New features, baselines, multi-Feature-Slice architecture work | Frozen `specs/` -> `planner` -> `implementer` -> `fitness` & secret scan -> second-model `reviewer` -> hidden `holdout/main` at release | Manual (`--no-auto-merge`) or auto-merge on approval |
 
 ### Fast-Track One-Shot Tasks (`leitwerk task`)
 Fix a bug or run a small refactor in a single command without running `ticket-slicer`, without re-freezing `baseline.lock.json`, and without a separate planner step:
@@ -132,7 +132,7 @@ Fast-track is **never** an unguarded backdoor:
 | **Below the specification threshold** (no change to external behavior, interfaces, or architecture) | **Fast-Track** (`leitwerk task`) | - Fix a crash on empty CSV input + regression test<br>- Fix an off-by-one bug against an existing requirement<br>- Split an oversized internal file or clean up helper functions<br>- Fix a flaky unit test or compiler warning | `specs/` stays `:ro`; second-model reviewer states `Spec/ADR impact`; human merge checklist confirms zero drift |
 | **New feature or changed external behavior** (CLI flags, APIs, file formats, user flows) | **Full Spec Workflow** (start at `specs/hlr.yaml`) | - Add a new `export --format reqif` command<br>- Change an existing API schema or error contract<br>- Add a new UI view or search filter | Update `specs/hlr.yaml` -> `leitwerk grill` -> `consistency-check` -> freeze next baseline (`baseline-2`) -> slice & blind tests -> `leitwerk ticket` / `leitwerk fly` |
 | **Architectural or dependency change** (new database, framework, library, or module boundary) | **Full Spec Workflow** (start with an ADR) | - Introduce SQLite or Postgres storage<br>- Add a major third-party library<br>- Split a monolith into `core/` and `ui/` layers | Write or supersede an ADR in `specs/adr/` -> add deterministic boundary rule in `.leitwerk/config/fitness.toml` -> freeze baseline -> run tickets |
-| **Large multi-module refactoring** (`> 8` files or `> 300` diff lines) | **Full Spec Workflow** (sliced tickets) | - Reorganize package layout across 20 files<br>- Migrate internal data structures across modules | Break into small dependency-ordered slice tickets so each PR stays reviewable and testable |
+| **Large multi-module refactoring** (`> 8` files or `> 300` diff lines) | **Full Spec Workflow** (Feature Slice tickets) | - Reorganize package layout across 20 files<br>- Migrate internal data structures across modules | Break into small dependency-ordered slice tickets so each PR stays reviewable and testable |
 | **Fast-track task unexpectedly grows into a spec/ADR change** | **Escalate to Full Spec Workflow** | - A "quick bugfix" reveals an undefined edge case or requires a new dependency | Agent/reviewer halts (or you spot it in the PR checklist) -> record the decision in `specs/` or `specs/adr/` first, then continue |
 
 ---
@@ -304,6 +304,10 @@ High agent throughput creates a well-known risk: over months of PRs, coding agen
 Leitwerk enforces **project-owned, polyglot architectural fitness functions** in `.leitwerk/config/fitness.toml` (never overwritten by `leitwerk upgrade`):
 
 ```toml
+# Directories scanned for line caps, pattern rules and secrets (this is the default pair;
+# missing directories are skipped). Add more, for example "tests/scenarios".
+scan_roots = ["product", "tests/component"]
+
 [size_limits]
 max_file_lines = 600
 exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
@@ -388,7 +392,7 @@ Out of the box, Leitwerk starts at Flight Level **`manual`**. Nothing runs on it
 
 | Flight Level | Execution Model | Parallelism | Default Auto-Merge | Best Used For |
 | :--- | :--- | :---: | :---: | :--- |
-| **`manual`** *(default)* | Explicit single ticket (`leitwerk ticket --issue <nr>`) | `1` | Off | First 5 slices of a project, risky architecture tasks, learning the workflow |
+| **`manual`** *(default)* | Explicit single ticket (`leitwerk ticket --issue <nr>`) | `1` | Off | First 5 Feature Slices of a project, risky architecture tasks, learning the workflow |
 | **`queue`** | Sequential autopilot (`leitwerk fly`): works through all open, unblocked dependency-graph tickets one after another | `1` | Off | Hands-off overnight runs with zero parallel merge-conflict risk |
 | **`fleet`** | Parallel autopilot (`leitwerk fly`): runs independent tickets concurrently in isolated `git worktrees` | `max_parallel` (default `2`, up to `8`) | On | Larger baselines with multiple independent modules |
 
@@ -416,15 +420,15 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 
 ## 9. Visibility, Project Status, and KPIs
 
-See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. Cost is only tracked for adapters that report it (Codex reports none):
+A **Feature Slice** is one ticket that delivers a small feature end to end, through all layers, so it can be tested and merged on its own. See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. The cache hit rate is cached input divided by all input (uncached plus cached); runs recorded before cache tracking show n/a. Cost is only tracked for adapters that report it (Codex reports none):
 
 | View | Command | What It Shows |
 | :--- | :--- | :--- |
 | **Terminal compass** | `leitwerk status` | Current phase (1 to 5), active runtime & Flight Level, progress bar, HLR/REQ/ticket tree, KPIs, and the single next command |
 | **GitHub status issue** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Project Status`) updated in place with a colored Mermaid traceability graph, ticket table, and KPI summary |
-| **Local HTML status report** | `leitwerk dashboard --open` | One self-contained HTML file (`~/.local/share/leitwerk/dashboards/<repo>/dashboard.html`) that works offline and can be sent to others. It holds an overview of slice and requirement progress, the slice board, an HLR to REQ to slice traceability graph, and the full KPI report: usage per day, week and month, per role and model, and per task, with first-pass yield, HALT rate, tokens and tracked cost |
+| **Local HTML status report** | `leitwerk dashboard --open` | One self-contained HTML file (`~/.local/share/leitwerk/dashboards/<repo>/dashboard.html`) that works offline and can be sent to others. It holds an overview of Feature Slice and requirement progress, the Feature Slice board, an HLR to REQ to Feature Slice traceability graph, and the full KPI report: usage per day, week and month, per role and model, and per task, with first-pass yield, HALT rate, tokens, cached input, cache hit rate and tracked cost |
 
-![Local HTML status report with slice board and requirements traceability](assets/mission-control-dashboard.png)
+![Local HTML status report with Feature Slice board and requirements traceability](assets/mission-control-dashboard.png)
 
 Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in-place** (zero comment spam) with a status alert banner, KPI bar, pipeline timeline, changed files, and collapsible step notes:
 
@@ -542,7 +546,7 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Executed Exit Gate holdouts** | `leitwerk gate exit` builds the release candidate, runs all `holdout/main:manifest.yaml` tests against it, blocks empty manifests/skipped tests, and writes auditable `evidence.json` |
 | ✅ | **Deterministic architectural fitness functions** | `leitwerk fitness` + project-owned `fitness.toml` (file size limits, polyglot ADR boundary rules, anti-patterns, native tool hooks, `--metrics-file` ratchet) |
 | ✅ | **Built-in secret scanner on `product/` and `tests/`** | Deterministic pre-push and PR CI scan for AWS keys, GitHub tokens, private keys, and API keys |
-| ✅ | **Parallel DAG slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
+| ✅ | **Parallel DAG Feature Slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
 | ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
 | ❌ | **Service sidecars / Digital Twins** | No built-in multi-container database, browser, or mock-API sidecar runner yet |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |

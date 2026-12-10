@@ -12,7 +12,7 @@ description: >-
    *Done when:* exact target requirements and ADRs are identified.
 2. Locate only the relevant files in `product/` and `tests/component/` using targeted search.
    *Done when:* every module, public interface, and existing test touching the ticket seam is mapped by exact path and line range.
-3. Trace the data flow and list existing invariants (types, file formats, exit codes, error handling) that the new slice must preserve.
+3. Trace the data flow and list existing invariants (types, file formats, exit codes, error handling) that the new Feature Slice must preserve.
    *Done when:* all touch points, caller boundaries, and test commands are verified from actual files (zero guesses).
 4. Flag any contradiction between existing code and `specs/` immediately (`status: "halt"`, `kind: "clarification"`).
 

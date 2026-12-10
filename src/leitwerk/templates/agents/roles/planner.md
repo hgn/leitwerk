@@ -1,6 +1,6 @@
 ---
 role: planner
-trigger: Start of an open slice ticket (fresh context)
+trigger: Start of an open Feature Slice ticket (fresh context)
 mount_ro: [specs, product, tests/component]
 mount_rw: []
 hidden: [holdout]

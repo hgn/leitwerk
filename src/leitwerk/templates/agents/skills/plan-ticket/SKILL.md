@@ -1,7 +1,7 @@
 ---
 name: plan-ticket
 description: >-
-  Produce a minimal, file-exact test-first implementation plan for one slice
+  Produce a minimal, file-exact test-first implementation plan for one Feature Slice
   ticket in a fresh context, using research-codebase output when product/ is non-empty.
 ---
 

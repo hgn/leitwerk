@@ -10,6 +10,6 @@ skills: [slice-tickets]
 
 # Role: Ticket Slicer
 
-- **Purpose:** Split the frozen spec into small, vertically testable slice tickets (GitHub Issues).
-- **Output:** Structured JSON of vertical slices (`req_ids`, `depends_on`, `acceptance_criteria`, `test_seam`, `allowed_paths`).
+- **Purpose:** Split the frozen spec into small, vertically testable Feature Slice tickets (GitHub Issues).
+- **Output:** Structured JSON of Feature Slices (`req_ids`, `depends_on`, `acceptance_criteria`, `test_seam`, `allowed_paths`).
 - **Forbidden:** Emit tickets without `req_id`; create horizontal layer tickets; write product code.

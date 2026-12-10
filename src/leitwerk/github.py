@@ -10,6 +10,7 @@ from typing import Any
 from leitwerk.config import factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens
+from leitwerk.models import FEATURE_SLICE_PREFIX, strip_ticket_prefix
 
 STATUS_ISSUE_TITLE = "[DASHBOARD] Project Status"
 _LEGACY_DASHBOARD_TITLES: frozenset[str] = frozenset(
@@ -22,7 +23,7 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("status:in-review", "1d76db", "PR in independent second-model review"),
     ("status:done", "5319e7", "Ticket verified and merged"),
     ("status:blocked", "d93f0b", "Ticket blocked by clarification or dependency"),
-    ("type:slice", "0052cc", "Vertical feature slice"),
+    ("type:slice", "0052cc", "Feature Slice (vertical slice)"),
     ("type:defect", "b60205", "Defect found after integration or release"),
     ("type:clarification", "e99695", "Contradiction or question for human operator"),
     ("type:audit", "bfdadc", "Finding from periodic multi-role audit"),
@@ -178,7 +179,7 @@ def create_slice_issues(
 
     created: list[str] = []
     for item in slices_raw:
-        title = f"[SLICE] {item['title']}"
+        title = f"{FEATURE_SLICE_PREFIX} {item['title']}"
         body = format_slice_issue_body(item)
         if dry_run:
             created.append(f"DRY-RUN: would create '{title}' ({item['slug']}) in {milestone}")
@@ -522,7 +523,7 @@ def commit_and_open_ticket_pr(
         text=True,
     )
     if status.stdout.strip():
-        clean_title = issue_title.removeprefix("[SLICE]").strip()
+        clean_title = strip_ticket_prefix(issue_title)
         subject = f"product: {clean_title.lower()}"[:72].rstrip(".")
         git_commit(
             repo_root,

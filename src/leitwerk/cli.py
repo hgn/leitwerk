@@ -71,7 +71,13 @@ from leitwerk.metrics import (
     build_ticket_metric,
     record_ticket_metric,
 )
-from leitwerk.models import PLANNED_FORGES, SUPPORTED_FORGES, ForgeBackend, RuntimeBackend
+from leitwerk.models import (
+    FEATURE_SLICE_PREFIX,
+    PLANNED_FORGES,
+    SUPPORTED_FORGES,
+    ForgeBackend,
+    RuntimeBackend,
+)
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
     FACTORY_CLAUDE_HOME,
@@ -1164,7 +1170,7 @@ def ticket(
     journal_steps: list[JournalStep] = []
     ticket_start = time.monotonic()
 
-    issue_title = f"[SLICE] Issue #{issue}"
+    issue_title = f"{FEATURE_SLICE_PREFIX} Issue #{issue}"
     issue_context = f"GitHub issue #{issue}"
     branch = f"ticket/gh-{issue}"
     pr_url = ""

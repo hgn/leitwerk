@@ -1,6 +1,6 @@
-name: Vertical Slice (Ticket)
-description: End-to-end testable capability slice linked to requirements.
-title: "[SLICE] "
+name: Feature Slice (Ticket)
+description: One small feature, delivered end to end and testable on its own, linked to requirements.
+title: "[FEATURE SLICE] "
 labels: ["type:slice", "status:open"]
 body:
   - type: input

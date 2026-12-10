@@ -1,9 +1,23 @@
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+FEATURE_SLICE_PREFIX = "[FEATURE SLICE]"
+# Issues created before the rename keep the short prefix, so both must stay recognised.
+_TICKET_TITLE_PREFIXES = (FEATURE_SLICE_PREFIX, "[SLICE]")
+
+
+def strip_ticket_prefix(title: str) -> str:
+    """Drop a leading [FEATURE SLICE] or legacy [SLICE] marker (case-insensitive) and trim."""
+    text = title.strip()
+    for prefix in _TICKET_TITLE_PREFIXES:
+        if text.upper().startswith(prefix):
+            return text[len(prefix) :].strip()
+    return text
 
 
 class StrictModel(BaseModel):
@@ -195,12 +209,26 @@ class CommandCheckRule(StrictModel):
     command: list[str] = Field(min_length=1)
 
 
+DEFAULT_FITNESS_SCAN_ROOTS: tuple[str, ...] = ("product", "tests/component")
+
+
 class FitnessConfig(StrictModel):
+    scan_roots: list[str] = Field(default_factory=lambda: list(DEFAULT_FITNESS_SCAN_ROOTS))
     size_limits: SizeLimitsConfig = Field(default_factory=SizeLimitsConfig)
     security: SecurityFitnessConfig = Field(default_factory=SecurityFitnessConfig)
     boundary_rules: list[BoundaryRule] = Field(default_factory=list)
     pattern_rules: list[PatternRule] = Field(default_factory=list)
     command_checks: list[CommandCheckRule] = Field(default_factory=list)
+
+    @field_validator("scan_roots")
+    @classmethod
+    def _roots_stay_inside_repo(cls, roots: list[str]) -> list[str]:
+        for root in roots:
+            parts = Path(root).parts
+            if not root.strip() or Path(root).is_absolute() or ".." in parts:
+                msg = f"scan_roots entry {root!r} must be a non-empty path inside the repository."
+                raise ValueError(msg)
+        return roots
 
 
 DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (

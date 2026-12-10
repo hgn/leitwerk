@@ -4,6 +4,7 @@ import fnmatch
 import os
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -91,7 +92,7 @@ def _matches_any_glob(rel_posix: str, patterns: list[str]) -> bool:
 
 def _iter_source_files(
     repo_root: Path,
-    roots: tuple[str, ...] = ("product", "tests/component"),
+    roots: Sequence[str],
 ) -> list[Path]:
     files: list[Path] = []
     for rel_root in roots:
@@ -126,7 +127,7 @@ def run_fitness_checks(
     *,
     run_commands: bool = True,
 ) -> FitnessReport:
-    """Run deterministic architectural fitness functions and secret scans on product/ and tests/."""
+    """Run deterministic architectural fitness functions and secret scans on the scan roots."""
     cfg = load_fitness_config(repo_root)
     report = FitnessReport()
 
@@ -151,7 +152,7 @@ def run_fitness_checks(
         for rule in cfg.pattern_rules
     ]
 
-    for file_path in _iter_source_files(repo_root):
+    for file_path in _iter_source_files(repo_root, cfg.scan_roots):
         rel = file_path.relative_to(repo_root).as_posix()
         text = _read_text_if_source(file_path)
         if text is None:
