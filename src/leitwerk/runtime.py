@@ -193,11 +193,26 @@ def build_bwrap_command(
 
     for forbidden in FORBIDDEN_ENV_KEYS:
         cmd.extend(["--unsetenv", forbidden])
+    if staged.start_keyring:
+        cmd.extend(["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"])
+        cmd.extend(["--setenv", "XDG_RUNTIME_DIR", "/tmp/leitwerk-runtime"])
     for key, val in (extra_env or {}).items():
         cmd.extend(["--setenv", key, val])
 
     if staged.start_keyring and shutil.which("dbus-run-session") is not None:
-        cmd.extend(["--", "dbus-run-session", "--", *inner_cmd])
+        if shutil.which("gnome-keyring-daemon") is not None:
+            unlock_script = (
+                'mkdir -p "${HOME}/.local/share/keyrings" "${XDG_RUNTIME_DIR}"; '
+                'chmod 700 "${XDG_RUNTIME_DIR}"; '
+                'eval "$(printf \'factory-keyring\\n\' | '
+                'gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"; '
+                'exec "$@"'
+            )
+            cmd.extend(
+                ["--", "dbus-run-session", "--", "sh", "-c", unlock_script, "_", *inner_cmd]
+            )
+        else:
+            cmd.extend(["--", "dbus-run-session", "--", *inner_cmd])
     else:
         cmd.extend(["--", *inner_cmd])
     return cmd

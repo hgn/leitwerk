@@ -1258,6 +1258,21 @@ def test_bwrap_command_builder_and_live_kernel_isolation(
             cli_proc = subprocess.run(cli_cmd, capture_output=True, text=True, check=False)
             assert cli_proc.returncode == 0, cli_proc.stderr
             assert cli_proc.stdout == "cli-bound-ok"
+
+            staged_keyring = StagedWorkspace(
+                root=staged.root,
+                ro_mounts=staged.ro_mounts,
+                rw_mounts=staged.rw_mounts,
+                before_hashes=staged.before_hashes,
+                agent_home=staged.agent_home,
+                cli_binary=None,
+                start_keyring=True,
+            )
+            kr_cmd = build_bwrap_command(card, staged_keyring, ["true"])
+            assert "DBUS_SESSION_BUS_ADDRESS" in kr_cmd
+            assert "/tmp/leitwerk-runtime" in kr_cmd
+            if shutil.which("dbus-run-session") and shutil.which("gnome-keyring-daemon"):
+                assert any("gnome-keyring-daemon --unlock" in part for part in kr_cmd)
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
 
