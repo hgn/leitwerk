@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.7.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.1
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -262,7 +262,7 @@ leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints war
 
 ![Factory roles, model independence, gates, and feedback loops](assets/roles-and-loops.png)
 
-Hard rule: **Author != Verifier != Merger**, and **builder model family != verifier and test-author model family** (enforced deterministically by `leitwerk validate` from `.leitwerk/config/roles.toml`). Model Family A (`agy` / Gemini) handles specs, planning, and implementation; Model Family B (`claude` / Sonnet) handles independent audits, blind tests, and PR reviews.
+Hard rule: **Author != Verifier != Merger**, and **builder model family != verifier and test-author model family** (enforced deterministically by `leitwerk validate` from `.leitwerk/config/roles.toml`). Each role picks an adapter (`agy`, `claude`, or `codex`), a model, and a family. The default template uses Model Family A (`agy` / Gemini) for specs, planning, and implementation and Model Family B (`claude` / Sonnet) for independent audits, blind tests, and PR reviews. Any other pairing works as long as the two families differ, for example `claude` as builder and `codex` as verifier.
 
 ![Inner ticket loop handoff across trigger, host orchestrator, ephemeral Podman containers, and GitHub outcomes](assets/inner-loop-handoff.png)
 
@@ -344,6 +344,8 @@ component_test = [["cargo", "test", "--test", "component"]]
 ```
 
 - Run checks locally on host or inside the project toolchain container: `leitwerk product-check --in-container --build`.
+- The verify container runs with `--network=none` unless `[commands].setup` is non-empty. Put every dependency download into `setup` (for example `cargo fetch --locked`, `npm ci`, or `uv sync`); a non-empty `setup` stage gives the whole check run network access.
+- The verify container runs as the calling non-root user. Toolchain caches that the image puts under a root-owned path (for example `CARGO_HOME=/usr/local/cargo`) are read-only there, so point them to a writable location such as `/tmp` in `Containerfile.toolchain`.
 - GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips in < 1 second while `[commands]` is still empty).
 - Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during staging, change hashing, host apply, `leitwerk fitness`, and `leitwerk validate`.
 
@@ -501,7 +503,8 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | :---: | --- | --- |
 | ✅ | **Google Gemini 4 (`agy` CLI)** | Isolated persistent OAuth keyring |
 | ✅ | **Anthropic Claude Code (`claude` CLI)** | Isolated persistent OAuth credentials and strict JSON schema enforcement |
-| ❌ | **OpenAI / OpenAI-compatible HTTP API** | Not yet implemented (only a legacy `codex` CLI stub exists) |
+| ✅ | **OpenAI Codex (`codex` CLI)** | `codex exec` with strict output schema, per-role model and reasoning effort, JSONL error extraction |
+| ❌ | **OpenAI-compatible HTTP API** | Not yet implemented (only the `codex` CLI adapter exists) |
 | ❌ | **Ollama / Local Models** | Not yet implemented |
 | ❌ | **OpenRouter** | Not yet implemented |
 

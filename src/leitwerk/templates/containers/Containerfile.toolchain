@@ -15,6 +15,9 @@ FROM ${BASE_IMAGE}
 # COPY --from=docker.io/library/rust:1.85-slim-bookworm /usr/local/cargo /usr/local/cargo
 # COPY --from=docker.io/library/rust:1.85-slim-bookworm /usr/local/rustup /usr/local/rustup
 # ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:${PATH}
+# RUN rustup component add clippy rustfmt
+# Product checks run as a non-root user; keep the crate cache in a writable place.
+# ENV CARGO_HOME=/tmp/cargo-home
 #
 # --- Go ---
 # COPY --from=docker.io/library/golang:1.24-bookworm /usr/local/go /usr/local/go
