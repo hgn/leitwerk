@@ -9,6 +9,16 @@ description: >-
 
 Run Stage 1 and Stage 2 strictly in order. Never skip Stage 1 for clean-looking code.
 
+## Start Here
+The host prepares a read-only review context. This sandbox has no git and no GitHub access.
+1. Read `.review/ticket.md` (issue text) and `.review/changed-files.txt`.
+2. Read `.review/diff.patch`. Review the changed lines and their direct context.
+3. Open other files only when needed to judge a change (a called function, a spec section, a test).
+4. Report findings on unchanged code only when it is a real defect that the change depends on.
+5. If `diff.patch` ends with a TRUNCATED marker, read the remaining changed files directly.
+6. If `ticket.md` says the issue could not be read, use the review prompt for the scope.
+Do not read the whole tree. Do not review code outside the change.
+
 ## Stage 1: Spec Compliance (Hard Gate)
 1. Compare the diff against the ticket issue, linked `REQ-*` in `specs/requirements.yaml`, and `specs/spec.md`.
 2. Verify every required behavior for this ticket's `REQ-*` is present and nothing outside `allowed_paths` or ticket scope was added.

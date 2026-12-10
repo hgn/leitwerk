@@ -15,7 +15,11 @@ _QUOTA_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(usage|plan|session)[\s_-]*limit[\s_-]*reached", re.IGNORECASE),
     re.compile(r"too many requests|credit balance|overloaded_error", re.IGNORECASE),
     re.compile(r"limit reached.*resets", re.IGNORECASE),
+    # Codex: "You've hit your usage limit ... try again at 4:58 PM" (apostrophe may be U+2019).
+    re.compile(r"hit your usage limit", re.IGNORECASE),
+    re.compile(r"usage limit.*try again", re.IGNORECASE),
 )
+_RETRY_AT = re.compile(r"try again at (\d{1,2}:\d{2}\s*[AP]M)", re.IGNORECASE)
 
 
 _AUTH_EXPIRED_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -41,7 +45,11 @@ def detect_quota_or_rate_limit(output_text: str) -> str | None:
         if not stripped:
             continue
         if any(pattern.search(stripped) for pattern in _QUOTA_PATTERNS):
-            return stripped[:200]
+            hit = stripped[:200]
+            retry = _RETRY_AT.search(stripped)
+            if retry is not None and retry.group(1) not in hit:
+                hit += f" (retry at {retry.group(1)})"
+            return hit
     return None
 
 
@@ -67,14 +75,23 @@ class InvocationSpec:
 
 @dataclass(frozen=True)
 class UsageMetrics:
+    """Token usage with one meaning across adapters.
+
+    input_tokens is the uncached input only. Cache reads go to cached_input_tokens and cache
+    writes (Claude only) to cache_creation_tokens, so totals compare across adapters.
+    """
+
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+    cached_input_tokens: int | None = None
+    cache_creation_tokens: int | None = None
 
     def format_compact(self) -> str:
         parts: list[str] = []
         if self.input_tokens is not None or self.output_tokens is not None:
-            parts.append(f"{self.input_tokens or 0}in/{self.output_tokens or 0}out")
+            cached = f"{self.cached_input_tokens}cached/" if self.cached_input_tokens else ""
+            parts.append(f"{self.input_tokens or 0}in/{cached}{self.output_tokens or 0}out")
         if self.cost_usd is not None:
             parts.append(f"${self.cost_usd:.4f}")
         return " ".join(parts) if parts else "-"
@@ -197,17 +214,23 @@ def _parse_json_object_text(text: str) -> dict[str, Any]:
     return dict(parsed)
 
 
+def _int_or_none(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
 def _extract_usage(envelope: dict[str, Any]) -> UsageMetrics:
     usage_raw = envelope.get("usage")
     in_tok: int | None = None
     out_tok: int | None = None
+    cached_tok: int | None = None
+    created_tok: int | None = None
     if isinstance(usage_raw, dict):
-        raw_in = usage_raw.get("input_tokens")
-        raw_out = usage_raw.get("output_tokens")
-        if isinstance(raw_in, int) and not isinstance(raw_in, bool):
-            in_tok = raw_in
-        if isinstance(raw_out, int) and not isinstance(raw_out, bool):
-            out_tok = raw_out
+        in_tok = _int_or_none(usage_raw.get("input_tokens"))
+        out_tok = _int_or_none(usage_raw.get("output_tokens"))
+        cached_tok = _int_or_none(usage_raw.get("cache_read_input_tokens"))
+        created_tok = _int_or_none(usage_raw.get("cache_creation_input_tokens"))
 
     cost: float | None = None
     for key in ("total_cost_usd", "cost_usd"):
@@ -216,7 +239,13 @@ def _extract_usage(envelope: dict[str, Any]) -> UsageMetrics:
             cost = float(raw_cost)
             break
 
-    return UsageMetrics(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
+    return UsageMetrics(
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cost_usd=cost,
+        cached_input_tokens=cached_tok,
+        cache_creation_tokens=created_tok,
+    )
 
 
 def _extract_payload_and_usage(raw_stdout: str) -> tuple[dict[str, Any], UsageMetrics]:
@@ -408,6 +437,7 @@ def _extract_codex_jsonl(raw_stdout: str) -> tuple[str, UsageMetrics] | None:
     """Parse `codex exec --json` JSONL events into final agent text and summed token usage."""
     last_message: str | None = None
     in_tokens = 0
+    cached_tokens = 0
     out_tokens = 0
     saw_event = False
     for line in raw_stdout.splitlines():
@@ -432,8 +462,12 @@ def _extract_codex_jsonl(raw_stdout: str) -> tuple[str, UsageMetrics] | None:
             saw_event = True
             usage = event.get("usage")
             if isinstance(usage, dict):
+                # Codex input_tokens includes cached_input_tokens; split them like Claude does.
+                raw_cached = usage.get("cached_input_tokens")
+                cached = raw_cached if isinstance(raw_cached, int) else 0
                 if isinstance(usage.get("input_tokens"), int):
-                    in_tokens += usage["input_tokens"]
+                    in_tokens += max(0, usage["input_tokens"] - cached)
+                cached_tokens += cached
                 if isinstance(usage.get("output_tokens"), int):
                     out_tokens += usage["output_tokens"]
         elif ev_type in ("thread.started", "turn.started"):
@@ -443,6 +477,7 @@ def _extract_codex_jsonl(raw_stdout: str) -> tuple[str, UsageMetrics] | None:
     usage_metrics = UsageMetrics(
         input_tokens=in_tokens if in_tokens > 0 else None,
         output_tokens=out_tokens if out_tokens > 0 else None,
+        cached_input_tokens=cached_tokens if cached_tokens > 0 else None,
     )
     return last_message, usage_metrics
 

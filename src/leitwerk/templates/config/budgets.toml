@@ -38,3 +38,7 @@ max_changed_files = 8
 max_diff_lines = 300
 max_iterations = 2
 require_human_merge = true
+
+[git]
+# Stamp weekday commits made inside 07:00-21:00 local time with an evening time (opt-in).
+off_hours = false

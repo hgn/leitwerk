@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
 from leitwerk.validate import sha256_file, validate_changed_paths
 
@@ -398,6 +399,10 @@ def apply_verified_changes(
     holdout_root: Path | None = None,
 ) -> list[str]:
     changed = collect_staged_changes(staged, card)
+    for rel in changed:
+        if rel == ".review" or rel.startswith(".review/"):
+            msg = f"Path guard violation during apply: '{rel}' is host-written review context."
+            raise PermissionError(msg)
     violations = validate_changed_paths(repo_root, card.role, changed)
     if violations:
         msg = "Path guard violation during apply:\n" + "\n".join(violations)
@@ -457,9 +462,8 @@ def cleanup_holdout_worktree(repo_root: Path, wt_dir: Path, *, commit_message: s
             )
             if status.stdout.strip():
                 subprocess.run(["git", "-C", str(wt_dir), "add", "-A"], check=True)
-                subprocess.run(
-                    ["git", "-C", str(wt_dir), "commit", "-s", "-m", commit_message],
-                    check=True,
+                git_commit(
+                    wt_dir, ["-s", "-m", commit_message], off_hours=off_hours_enabled(repo_root)
                 )
     finally:
         subprocess.run(

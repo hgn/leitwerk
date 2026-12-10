@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
+from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.models import (
     PLANNED_FORGES,
@@ -201,11 +202,10 @@ def ensure_holdout_branch(target_dir: Path) -> str:
             encoding="utf-8",
         )
         subprocess.run(["git", "-C", str(wt_dir), "add", "-A"], check=True)
-        subprocess.run(
-            ["git", "-C", str(wt_dir), "commit", "-s", "-m", "holdout: initialize orphan branch"],
-            check=True,
-            capture_output=True,
-            text=True,
+        git_commit(
+            wt_dir,
+            ["-s", "-m", "holdout: initialize orphan branch"],
+            off_hours=off_hours_enabled(target_dir),
         )
         return "Created isolated orphan branch holdout/main with empty manifest.yaml."
     finally:

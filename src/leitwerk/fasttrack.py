@@ -12,6 +12,7 @@ from pathlib import Path
 from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
 from leitwerk.config import load_budgets_config, load_roles_config
 from leitwerk.fitness import run_fitness_checks
+from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import (
     JournalStep,
     _run_gh,
@@ -131,10 +132,10 @@ def commit_fast_track_pr(
     )
     if staged_diff.returncode != 0:
         subject = f"product: {title.strip().lower()}"[:72].rstrip(".")
-        commit_cmd = ["git", "-C", str(repo_root), "commit", "-s", "-m", subject]
+        commit_args = ["-s", "-m", subject]
         if issue_number:
-            commit_cmd.extend(["-m", f"Closes #{issue_number}"])
-        subprocess.run(commit_cmd, check=True, capture_output=True, text=True)
+            commit_args.extend(["-m", f"Closes #{issue_number}"])
+        git_commit(repo_root, commit_args, off_hours=off_hours_enabled(repo_root))
 
     if not push_and_pr:
         return ""
@@ -254,6 +255,8 @@ def run_fast_track_task(
                     elapsed_seconds=s.elapsed_seconds,
                     input_tokens=s.input_tokens,
                     output_tokens=s.output_tokens,
+                    cached_input_tokens=s.cached_input_tokens,
+                    cache_creation_tokens=s.cache_creation_tokens,
                     cost_usd=s.cost_usd,
                 )
                 for s in journal_steps
@@ -312,6 +315,8 @@ def run_fast_track_task(
                 usage=impl_usage.format_compact(),
                 input_tokens=impl_usage.input_tokens or 0,
                 output_tokens=impl_usage.output_tokens or 0,
+                cached_input_tokens=impl_usage.cached_input_tokens or 0,
+                cache_creation_tokens=impl_usage.cache_creation_tokens or 0,
                 cost_usd=impl_usage.cost_usd or 0.0,
             )
         )
@@ -402,6 +407,8 @@ def run_fast_track_task(
                 usage=rev_usage.format_compact(),
                 input_tokens=rev_usage.input_tokens or 0,
                 output_tokens=rev_usage.output_tokens or 0,
+                cached_input_tokens=rev_usage.cached_input_tokens or 0,
+                cache_creation_tokens=rev_usage.cache_creation_tokens or 0,
                 cost_usd=rev_usage.cost_usd or 0.0,
             )
         )

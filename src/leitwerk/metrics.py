@@ -19,6 +19,12 @@ class StepMetric:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    cached_input_tokens: int = 0
+    cache_creation_tokens: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.cached_input_tokens + self.output_tokens
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,8 @@ class TicketRunMetric:
     pr_url: str = ""
     steps: tuple[StepMetric, ...] = field(default_factory=tuple)
     kind: str = "ticket"
+    cached_input_tokens: int = 0
+    cache_creation_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +57,8 @@ class TicketRunMetric:
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "cached_input_tokens": self.cached_input_tokens,
+            "cache_creation_tokens": self.cache_creation_tokens,
             "cost_usd": round(self.cost_usd, 6),
             "pr_url": self.pr_url,
             "steps": [
@@ -60,6 +70,8 @@ class TicketRunMetric:
                     "elapsed_seconds": round(s.elapsed_seconds, 2),
                     "input_tokens": s.input_tokens,
                     "output_tokens": s.output_tokens,
+                    "cached_input_tokens": s.cached_input_tokens,
+                    "cache_creation_tokens": s.cache_creation_tokens,
                     "cost_usd": round(s.cost_usd, 6),
                 }
                 for s in self.steps
@@ -79,6 +91,8 @@ class TicketRunMetric:
                 input_tokens=int(item.get("input_tokens", 0)),
                 output_tokens=int(item.get("output_tokens", 0)),
                 cost_usd=float(item.get("cost_usd", 0.0)),
+                cached_input_tokens=int(item.get("cached_input_tokens", 0)),
+                cache_creation_tokens=int(item.get("cache_creation_tokens", 0)),
             )
             for item in raw_steps
             if isinstance(item, dict)
@@ -97,6 +111,8 @@ class TicketRunMetric:
             pr_url=str(raw.get("pr_url", "")),
             steps=steps,
             kind=str(raw.get("kind", "ticket") or "ticket"),
+            cached_input_tokens=int(raw.get("cached_input_tokens", 0)),
+            cache_creation_tokens=int(raw.get("cache_creation_tokens", 0)),
         )
 
 
@@ -209,6 +225,8 @@ def build_ticket_metric(
         pr_url=pr_url,
         steps=tuple(steps),
         kind=kind,
+        cached_input_tokens=sum(s.cached_input_tokens for s in steps),
+        cache_creation_tokens=sum(s.cache_creation_tokens for s in steps),
     )
 
 
@@ -253,6 +271,7 @@ def format_kpi_dashboard(
 
     total_in = sum(m.input_tokens for m in metrics)
     total_out = sum(m.output_tokens for m in metrics)
+    total_cached = sum(m.cached_input_tokens for m in metrics)
     total_cost = sum(m.cost_usd for m in metrics)
     total_calls = sum(max(1, len(m.steps)) for m in metrics)
 
@@ -266,12 +285,13 @@ def format_kpi_dashboard(
         calls = sum(max(1, len(m.steps)) for m in subset)
         p_in = sum(m.input_tokens for m in subset)
         p_out = sum(m.output_tokens for m in subset)
+        p_cached = sum(m.cached_input_tokens for m in subset)
         p_cost = sum(m.cost_usd for m in subset)
         p_time = sum(m.elapsed_seconds for m in subset)
         return (
             f"| {label} | {len(subset)} | {calls} | {format_duration(p_time)} "
-            f"| {format_tokens(p_in)} / {format_tokens(p_out)} "
-            f"| {format_tokens(p_in + p_out)} | {format_cost(p_cost)} |"
+            f"| {format_tokens(p_in)} / {format_tokens(p_out)} | {format_tokens(p_cached)} "
+            f"| {format_tokens(p_in + p_cached + p_out)} | {format_cost(p_cost)} |"
         )
 
     dated = [(m, _metric_local_date(m.timestamp, local_tz)) for m in metrics]
@@ -295,7 +315,7 @@ def format_kpi_dashboard(
     sorted_roles = sorted(
         by_role.items(),
         key=lambda item: (
-            -(sum(s.input_tokens + s.output_tokens for s in item[1])),
+            -(sum(s.total_tokens for s in item[1])),
             item[0][0],
             item[0][1],
         ),
@@ -305,7 +325,8 @@ def format_kpi_dashboard(
         f"| {format_duration(sum(s.elapsed_seconds for s in items))} "
         f"| {format_tokens(sum(s.input_tokens for s in items))} / "
         f"{format_tokens(sum(s.output_tokens for s in items))} "
-        f"| {format_tokens(sum(s.input_tokens + s.output_tokens for s in items))} "
+        f"| {format_tokens(sum(s.cached_input_tokens for s in items))} "
+        f"| {format_tokens(sum(s.total_tokens for s in items))} "
         f"| {format_cost(sum(s.cost_usd for s in items))} |"
         for (role, model, adapter), items in sorted_roles
     )
@@ -322,6 +343,7 @@ def format_kpi_dashboard(
         f"| {'-' if m.kind == 'run' else ('yes' if m.first_pass else 'no')} "
         f"| {format_duration(m.elapsed_seconds)} "
         f"| {format_tokens(m.input_tokens)} / {format_tokens(m.output_tokens)} "
+        f"| {format_tokens(m.cached_input_tokens)} "
         f"| {format_cost(m.cost_usd)} "
         f"| {f'[PR]({m.pr_url})' if m.pr_url else '-'} |"
         for m in reversed(metrics[-20:])
@@ -340,25 +362,26 @@ def format_kpi_dashboard(
         f"Last updated: `{updated}`.\n\n"
         "## Key Metrics\n\n"
         "| Ticket/Task Runs | Approved | First-Pass Yield | HALT Rate | Avg Attempts "
-        "| Avg Duration | Total Agent Calls | Total Tokens (in / out) | Tracked Cost |\n"
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| Avg Duration | Total Agent Calls | Total Tokens (in / out) | Cached Tokens "
+        "| Tracked Cost |\n"
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"| {ticket_total} | {approved} | {ticket_fpy} | {ticket_halt} | {ticket_att} "
         f"| {ticket_dur} | {total_calls} "
         f"| {format_tokens(total_in)} / {format_tokens(total_out)} "
-        f"| {format_cost(total_cost)} |\n\n"
+        f"| {format_tokens(total_cached)} | {format_cost(total_cost)} |\n\n"
         "## Usage by Period\n\n"
-        "| Period | Runs | Agent Calls | Total Time | Tokens (in / out) | Total Tokens "
-        "| Tracked Cost |\n"
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        "| Period | Runs | Agent Calls | Total Time | Tokens (in / out) | Cached "
+        "| Total Tokens | Tracked Cost |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"{period_rows}\n\n"
         "## Breakdown by Role and Model\n\n"
-        "| Role | Model (Adapter) | Calls | Total Time | Tokens (in / out) "
+        "| Role | Model (Adapter) | Calls | Total Time | Tokens (in / out) | Cached "
         "| Total Tokens | Tracked Cost |\n"
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: |\n"
-        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | - |'}\n\n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+        f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | 0 | - |'}\n\n"
         "## Recent Runs\n\n"
         "| Timestamp (UTC) | Run | Outcome | Attempts | First-Pass | Duration "
-        "| Tokens (in / out) | Cost | PR |\n"
-        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- |\n"
+        "| Tokens (in / out) | Cached | Cost | PR |\n"
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | --- |\n"
         f"{recent_rows}\n"
     )

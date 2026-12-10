@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from leitwerk.config import factory_state_dir
+from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens
 
 KPI_DASHBOARD_TITLE = "[DASHBOARD] Factory Mission Control"
@@ -223,6 +224,8 @@ class JournalStep:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    cached_input_tokens: int = 0
+    cache_creation_tokens: int = 0
 
 
 def fetch_issue(repo_root: Path, issue_number: str) -> TicketIssue:
@@ -520,21 +523,10 @@ def commit_and_open_ticket_pr(
     if status.stdout.strip():
         clean_title = issue_title.removeprefix("[SLICE]").strip()
         subject = f"product: {clean_title.lower()}"[:72].rstrip(".")
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "commit",
-                "-s",
-                "-m",
-                subject,
-                "-m",
-                f"Closes #{issue_number}",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
+        git_commit(
+            repo_root,
+            ["-s", "-m", subject, "-m", f"Closes #{issue_number}"],
+            off_hours=off_hours_enabled(repo_root),
         )
     subprocess.run(
         ["git", "-C", str(repo_root), "push", "-u", "origin", branch],

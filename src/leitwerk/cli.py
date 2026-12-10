@@ -79,6 +79,7 @@ from leitwerk.product import (
 )
 from leitwerk.progress import ProgressReporter
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
+from leitwerk.review import stage_review_context
 from leitwerk.runtime import (
     build_runtime_plan,
     bwrap_available,
@@ -786,6 +787,8 @@ def _execute_role(
         holdout_root=effective_holdout,
         adapter=None if backend == "unboxed" else model_cfg.adapter,
     )
+    if role == "reviewer":
+        stage_review_context(root, card, staged, issue=issue, fetch_ticket=not dry_run)
     if model_cfg.adapter == "codex" and host_schema_path is not None and host_schema_path.is_file():
         strict_schema = strictify_schema_for_openai(
             json.loads(host_schema_path.read_text(encoding="utf-8"))
@@ -948,6 +951,8 @@ def run(
         elapsed_seconds=elapsed,
         input_tokens=usage.input_tokens or 0,
         output_tokens=usage.output_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_creation_tokens=usage.cache_creation_tokens or 0,
         cost_usd=usage.cost_usd or 0.0,
     )
     record_ticket_metric(
@@ -1016,6 +1021,8 @@ def ticket(
                 elapsed_seconds=s.elapsed_seconds,
                 input_tokens=s.input_tokens,
                 output_tokens=s.output_tokens,
+                cached_input_tokens=s.cached_input_tokens,
+                cache_creation_tokens=s.cache_creation_tokens,
                 cost_usd=s.cost_usd,
             )
             for s in journal_steps
@@ -1176,6 +1183,8 @@ def ticket(
             usage=plan_usage.format_compact(),
             input_tokens=plan_usage.input_tokens or 0,
             output_tokens=plan_usage.output_tokens or 0,
+            cached_input_tokens=plan_usage.cached_input_tokens or 0,
+            cache_creation_tokens=plan_usage.cache_creation_tokens or 0,
             cost_usd=plan_usage.cost_usd or 0.0,
         )
     )
@@ -1284,6 +1293,8 @@ def ticket(
                 usage=impl_usage.format_compact(),
                 input_tokens=impl_usage.input_tokens or 0,
                 output_tokens=impl_usage.output_tokens or 0,
+                cached_input_tokens=impl_usage.cached_input_tokens or 0,
+                cache_creation_tokens=impl_usage.cache_creation_tokens or 0,
                 cost_usd=impl_usage.cost_usd or 0.0,
             )
         )
@@ -1432,6 +1443,8 @@ def ticket(
                 usage=rev_usage.format_compact(),
                 input_tokens=rev_usage.input_tokens or 0,
                 output_tokens=rev_usage.output_tokens or 0,
+                cached_input_tokens=rev_usage.cached_input_tokens or 0,
+                cache_creation_tokens=rev_usage.cache_creation_tokens or 0,
                 cost_usd=rev_usage.cost_usd or 0.0,
             )
         )

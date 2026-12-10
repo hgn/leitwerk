@@ -140,12 +140,17 @@ class FastTrackBudget(StrictModel):
     require_human_merge: bool = True
 
 
+class GitConfig(StrictModel):
+    off_hours: bool = False
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
     line_limits: LineLimits
     flight: FlightConfig = Field(default_factory=FlightConfig)
     fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
+    git: GitConfig = Field(default_factory=GitConfig)
 
 
 class SizeLimitsConfig(StrictModel):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -36,6 +37,7 @@ from leitwerk.config import (
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import GateResult, has_open_questions, run_entry_gate, run_exit_gate
+from leitwerk.gitcommit import git_commit, off_hours_stamp
 from leitwerk.github import (
     GhResult,
     JournalStep,
@@ -54,6 +56,7 @@ from leitwerk.metrics import (
     build_ticket_metric,
     format_kpi_dashboard,
     load_ticket_metrics,
+    metrics_file_for_repo,
     record_ticket_metric,
 )
 from leitwerk.models import AdrFrontmatter, HlrFile, ProductCommands, RoleModelConfig
@@ -74,12 +77,14 @@ from leitwerk.product import (
     run_product_checks,
 )
 from leitwerk.regression import run_fail_to_pass_probe
+from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
 from leitwerk.runtime import (
     UNBOXED_WARNING,
     build_bwrap_command,
     build_unboxed_plan,
     bwrap_available,
     make_writable_tree,
+    prepare_unboxed_workspace,
     update_runtime_config,
 )
 from leitwerk.scaffold import init_project, upgrade_project
@@ -1928,9 +1933,9 @@ def test_kpi_period_role_model_and_run_recording(
         now=datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC),
     )
     assert "## Usage by Period" in md
-    assert "| Today (2026-12-10) | 1 | 1 | 1m 0s | 4.0k / 1.0k | 5.0k | $0.05 |" in md
-    assert "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 25.0k | $0.12 |" in md
-    assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 30.0k | $0.17 |" in md
+    assert "| Today (2026-12-10) | 1 | 1 | 1m 0s | 4.0k / 1.0k | 0 | 5.0k | $0.05 |" in md
+    assert "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 0 | 25.0k | $0.12 |" in md
+    assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 0 | 30.0k | $0.17 |" in md
     assert "| `implementer` | `gemini-4-hydrogen-high` (agy) |" in md
     assert "| `spec-auditor` | `sonnet` (claude) |" in md
     assert "| 1 | 1 | 100% | 0% | 1.0 |" in md  # standalone run does not distort ticket yield
@@ -2211,3 +2216,237 @@ def test_format_stage_empty_is_noop(demo_project: Path) -> None:
     report = run_format_stage(demo_project)
     assert report.steps == []
     assert report.changed == []
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\N{RIGHT SINGLE QUOTATION MARK}"])
+def test_codex_usage_limit_detected_with_retry_time(apostrophe: str) -> None:
+    text = (
+        f"You{apostrophe}ve hit your usage limit. Upgrade to Pro "
+        "(https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage "
+        "to purchase more credits or try again at 4:58 PM."
+    )
+    hit = detect_quota_or_rate_limit(text)
+    assert hit is not None
+    assert "4:58 PM" in hit
+    assert detect_quota_or_rate_limit("the usage limit of the buffer is 4") is None
+
+
+CEST = dt.timezone(dt.timedelta(hours=2))
+
+
+def _at(day: int, hour: int, minute: int = 0, second: int = 0) -> dt.datetime:
+    # December 2026: the 10th is a Thursday, the 12th a Saturday.
+    return dt.datetime(2026, 12, day, hour, minute, second, tzinfo=CEST)
+
+
+@pytest.mark.parametrize(
+    ("now", "previous", "expected"),
+    [
+        (_at(10, 11, 5, 3), None, _at(10, 21)),
+        (_at(12, 11), None, None),
+        (_at(10, 22, 15), None, None),
+        (_at(10, 6, 59, 59), None, None),
+        (_at(10, 11), _at(10, 23, 30), _at(10, 23, 30, 1)),
+        (_at(10, 11), _at(10, 23, 59, 59), _at(11, 0, 0, 0)),
+        (_at(10, 22, 0), _at(10, 22, 0), _at(10, 22, 0, 1)),
+        (_at(10, 11), _at(10, 21), _at(10, 21, 0, 1)),
+        # previous + 1s would land at 07:00 on a weekday, so it moves to the evening
+        (_at(11, 6, 0), _at(11, 6, 59, 59), _at(11, 21)),
+    ],
+)
+def test_off_hours_stamp(
+    now: dt.datetime, previous: dt.datetime | None, expected: dt.datetime | None
+) -> None:
+    assert off_hours_stamp(now, previous) == expected
+
+
+def test_git_commit_uses_off_hours_stamp(tmp_path: Path) -> None:
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "config", "user.email", "a@b.c"], check=True)
+    subprocess.run([*git, "config", "user.name", "A"], check=True)
+    (tmp_path / "f").write_text("1\n", encoding="utf-8")
+    subprocess.run([*git, "add", "f"], check=True)
+    git_commit(tmp_path, ["-m", "one"], off_hours=True, now=_at(10, 11))
+    (tmp_path / "f").write_text("2\n", encoding="utf-8")
+    subprocess.run([*git, "add", "f"], check=True)
+    git_commit(tmp_path, ["-m", "two"], off_hours=True, now=_at(10, 11, 30))
+    (tmp_path / "f").write_text("3\n", encoding="utf-8")
+    subprocess.run([*git, "add", "f"], check=True)
+    git_commit(tmp_path, ["-m", "three"], off_hours=False, now=_at(10, 11, 40))
+    log = subprocess.run(
+        [*git, "log", "--format=%aI|%cI"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert log[-1] == "2026-12-10T21:00:00+02:00|2026-12-10T21:00:00+02:00"
+    assert log[-2] == "2026-12-10T21:00:01+02:00|2026-12-10T21:00:01+02:00"
+    assert not log[0].startswith("2026-12-10T21")  # disabled: real time, not stamped
+
+
+def test_claude_usage_records_cache_fields() -> None:
+    envelope = {
+        "usage": {
+            "input_tokens": 246,
+            "output_tokens": 900,
+            "cache_read_input_tokens": 120000,
+            "cache_creation_input_tokens": 8000,
+        },
+        "total_cost_usd": 0.5,
+        "structured_output": {"role": "reviewer", "status": "ok", "summary": "fine"},
+    }
+    _, usage = get_adapter("claude").parse_output_with_usage("reviewer", json.dumps(envelope))
+    assert usage.input_tokens == 246
+    assert usage.cached_input_tokens == 120000
+    assert usage.cache_creation_tokens == 8000
+    assert usage.format_compact() == "246in/120000cached/900out $0.5000"
+
+
+def test_codex_usage_splits_cached_from_uncached_input() -> None:
+    message = json.dumps({"role": "reviewer", "status": "ok", "summary": "fine"})
+    events = [
+        {"type": "thread.started", "thread_id": "t"},
+        {
+            "type": "turn.completed",
+            "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50},
+        },
+        {"type": "item.completed", "item": {"type": "agent_message", "text": message}},
+        {
+            "type": "turn.completed",
+            "usage": {"input_tokens": 2000, "cached_input_tokens": 1500, "output_tokens": 70},
+        },
+    ]
+    stdout = "\n".join(json.dumps(e) for e in events)
+    _, usage = get_adapter("codex").parse_output_with_usage("reviewer", stdout)
+    assert usage.input_tokens == 700
+    assert usage.cached_input_tokens == 2300
+    assert usage.output_tokens == 120
+
+
+def test_kpi_shows_cached_column_and_reads_old_lines(tmp_path: Path) -> None:
+    repo = tmp_path / "demo-repo"
+    repo.mkdir()
+    metrics_dir = tmp_path / "store"
+    new = build_ticket_metric(
+        issue_number="1",
+        issue_title="New",
+        outcome="approved",
+        attempts=1,
+        elapsed_seconds=10.0,
+        pr_url="",
+        steps=[
+            StepMetric(
+                "reviewer", "codex", "gpt", "ok", 5.0, 1000, 200, 0.0, cached_input_tokens=50000
+            )
+        ],
+    )
+    record_ticket_metric(repo, new, metrics_dir=metrics_dir)
+    path = metrics_file_for_repo(repo, metrics_dir=metrics_dir)
+    old_line = {
+        "timestamp": "2026-12-01T10:00:00Z",
+        "issue_number": "0",
+        "steps": [{"role": "planner", "input_tokens": 10, "output_tokens": 5}],
+        "input_tokens": 10,
+        "output_tokens": 5,
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(old_line) + "\n")
+    loaded = load_ticket_metrics(repo, metrics_dir=metrics_dir)
+    assert [m.cached_input_tokens for m in loaded] == [50000, 0]
+    dash = format_kpi_dashboard("demo-repo", loaded)
+    assert "Cached" in dash
+    assert "| 1.0k / 200 | 50.0k | 51.2k |" in dash
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+@pytest.fixture()
+def review_project(demo_project: Path) -> Path:
+    (demo_project / "product").mkdir(exist_ok=True)
+    (demo_project / "product/app.py").write_text("print('old')\n", encoding="utf-8")
+    _git(demo_project, "add", "-A")
+    _git(demo_project, "commit", "-q", "-m", "base")
+    _git(demo_project, "checkout", "-q", "-b", "ticket/gh-7")
+    (demo_project / "product/app.py").write_text("print('new')\n", encoding="utf-8")
+    _git(demo_project, "commit", "-q", "-am", "committed change")
+    (demo_project / "product/app.py").write_text("print('newer')\n", encoding="utf-8")
+    (demo_project / "product/fresh.py").write_text("FRESH = 1\n", encoding="utf-8")
+    (demo_project / "product/target").mkdir()
+    (demo_project / "product/target/junk.txt").write_text("junk\n", encoding="utf-8")
+    (demo_project / "holdout").mkdir()
+    (demo_project / "holdout/secret.txt").write_text("HOLDOUT-SECRET\n", encoding="utf-8")
+    (demo_project / "docs-outside.txt").write_text("outside mounts\n", encoding="utf-8")
+    return demo_project
+
+
+def test_review_context_has_diff_files_and_ticket_fallback(
+    review_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_gh(_root: Path, _issue: str) -> TicketIssue:
+        raise RuntimeError("gh is not available")
+
+    monkeypatch.setattr("leitwerk.review.fetch_issue", no_gh)
+    card = load_role_cards(review_project)["reviewer"]
+    staged = stage_workspace(review_project, card)
+    out = stage_review_context(review_project, card, staged, issue="7")
+
+    assert (out, "/workspace/.review") in staged.ro_mounts
+    diff = (out / "diff.patch").read_text(encoding="utf-8")
+    assert "-print('old')" in diff  # committed and uncommitted changes against the base
+    assert "+print('newer')" in diff
+    assert "+++ b/product/fresh.py" in diff and "new file mode" in diff
+    assert "junk" not in diff
+    assert "HOLDOUT-SECRET" not in diff and "outside mounts" not in diff
+    changed = (out / "changed-files.txt").read_text(encoding="utf-8").splitlines()
+    assert changed == ["product/app.py", "product/fresh.py"]
+    ticket = (out / "ticket.md").read_text(encoding="utf-8")
+    assert "#7" in ticket and "could not be read" in ticket
+
+
+def test_review_context_ticket_text_and_no_issue(
+    review_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "leitwerk.review.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="Add thing", body="Do the thing.", labels=()),
+    )
+    card = load_role_cards(review_project)["reviewer"]
+    staged = stage_workspace(review_project, card)
+    out = stage_review_context(review_project, card, staged, issue="7")
+    assert (out / "ticket.md").read_text(encoding="utf-8").startswith("# Ticket #7: Add thing")
+    out2 = stage_review_context(review_project, card, staged, issue=None)
+    assert "No issue number" in (out2 / "ticket.md").read_text(encoding="utf-8")
+
+
+def test_review_context_is_never_applied_back(review_project: Path) -> None:
+    card = load_role_cards(review_project)["reviewer"]
+    staged = stage_workspace(review_project, card)
+    stage_review_context(review_project, card, staged, issue=None, fetch_ticket=False)
+    (staged.root / "review/diff.patch").write_text("tampered\n", encoding="utf-8")
+    assert apply_verified_changes(review_project, card, staged) == []
+    assert not (review_project / ".review").exists()
+    # a card that made .review writable is refused outright
+    rw_card = card.model_copy(update={"mount_rw": [".review"]})
+    rw_staged = stage_workspace(review_project, rw_card)
+    (rw_staged.root / "rw/.review/x").write_text("x\n", encoding="utf-8")
+    with pytest.raises(PermissionError, match="review context"):
+        apply_verified_changes(review_project, rw_card, rw_staged)
+
+
+def test_review_context_is_read_only_in_unboxed_workspace(review_project: Path) -> None:
+    card = load_role_cards(review_project)["reviewer"]
+    staged = stage_workspace(review_project, card)
+    stage_review_context(review_project, card, staged, issue=None, fetch_ticket=False)
+    ws = prepare_unboxed_workspace(staged)
+    patch = ws / ".review/diff.patch"
+    assert patch.is_file()
+    assert not os.access(patch, os.W_OK) or os.geteuid() == 0
+    make_writable_tree(staged.root)
+
+
+def test_review_diff_is_capped() -> None:
+    big = "+x\n" * MAX_DIFF_BYTES
+    capped = cap_diff(big)
+    assert len(capped.encode()) < MAX_DIFF_BYTES + 300
+    assert "TRUNCATED" in capped
+    assert cap_diff("+small\n") == "+small\n"
