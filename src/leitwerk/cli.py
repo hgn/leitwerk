@@ -75,6 +75,7 @@ from leitwerk.product import (
     build_layered_images,
     run_product_checks,
 )
+from leitwerk.progress import ProgressReporter
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.runtime import (
     build_runtime_plan,
@@ -856,36 +857,62 @@ def run(
     issue: Annotated[str | None, typer.Option("--issue")] = None,
     holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
+    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
-    started = time.monotonic()
-    try:
-        payload, changed, usage = _execute_role(
-            root,
-            role,
-            prompt,
-            skill=skill,
-            issue=issue,
-            holdout_root=holdout_root,
-            dry_run=dry_run,
-        )
-    except AuthExpiredError as exc:
-        typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<adapter>): {exc}", err=True)
-        raise typer.Exit(code=4) from None
-    except QuotaExceededError as exc:
-        typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        raise typer.Exit(code=3) from None
-    except (ValueError, RuntimeError, PermissionError) as exc:
-        typer.echo(f"ERROR: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    if dry_run:
-        typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
-        return
-    elapsed = time.monotonic() - started
     roles_cfg = load_roles_config(root)
     role_cfg = roles_cfg.roles.get(role)
-    run_status = str(payload.get("status", "ok"))
+    runtime_name = load_budgets_config(root).container.runtime
+    progress = ProgressReporter(enabled=(not quiet and not dry_run))
+    model_tag = f"{role_cfg.adapter}/{role_cfg.model}" if role_cfg else "unknown"
+    skill_part = f" ({skill})" if skill else ""
+    goal_text = f"Execute role '{role}'{skill_part} inside isolated {runtime_name} workspace."
+    started = time.monotonic()
+    with progress.step(f"{role}{skill_part} [{model_tag}]", goal=goal_text) as step_ui:
+        try:
+            payload, changed, usage = _execute_role(
+                root,
+                role,
+                prompt,
+                skill=skill,
+                issue=issue,
+                holdout_root=holdout_root,
+                dry_run=dry_run,
+            )
+        except AuthExpiredError as exc:
+            adapter_name = role_cfg.adapter if role_cfg else "agy"
+            step_ui.fail(
+                f"auth expired: {exc}",
+                next_step=f"Re-run `leitwerk auth-{adapter_name}` and retry.",
+            )
+            typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<adapter>): {exc}", err=True)
+            raise typer.Exit(code=4) from None
+        except QuotaExceededError as exc:
+            step_ui.fail(
+                f"quota/rate-limit: {exc}",
+                next_step="Wait for provider quota reset or switch role model in roles.toml.",
+            )
+            typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
+            raise typer.Exit(code=3) from None
+        except (ValueError, RuntimeError, PermissionError) as exc:
+            step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        if dry_run:
+            typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
+            return
+        run_status = str(payload.get("status", "ok"))
+        summary_short = str(payload.get("summary", ""))[:140]
+        changed_note = f"{len(changed)} file(s) updated" if changed else "read-only (0 files)"
+        step_ui.ok(
+            f"{run_status} - {changed_note}. {summary_short}".strip(),
+            usage=usage.format_compact(),
+            next_step="Check `leitwerk status` or `leitwerk kpi` for current project state.",
+        )
+    elapsed = time.monotonic() - started
     label = f"{role}/{skill}" if skill else role
     step = StepMetric(
         role=role,
@@ -923,6 +950,9 @@ def ticket(
     no_auto_merge: Annotated[
         bool, typer.Option("--no-auto-merge", help="Leave approved PR open for human inspection")
     ] = False,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
+    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     """Run one vertical slice (planner -> implementer -> PR -> reviewer) with 3-strikes HALT."""
@@ -934,7 +964,9 @@ def ticket(
         raise typer.Exit(code=1)
 
     roles_cfg = load_roles_config(root)
-    loop_budget = load_budgets_config(root).loop
+    budgets_cfg = load_budgets_config(root)
+    loop_budget = budgets_cfg.loop
+    progress = ProgressReporter(enabled=(not quiet and not dry_run))
     tracker = StrikeTracker(max_strikes=loop_budget.max_strikes_same_finding)
     journal_steps: list[JournalStep] = []
     ticket_start = time.monotonic()
@@ -1012,35 +1044,79 @@ def ticket(
         raise typer.Exit(code=2)
 
     if not dry_run and not no_github:
+        progress.info(f"Fetching GitHub issue #{issue} and marking status:in-progress...")
         gh_issue = fetch_issue(root, issue)
         issue_title = gh_issue.title
         issue_context = f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}"
         set_issue_status(root, issue, "status:in-progress")
 
+    progress.banner(
+        f"Issue #{issue}: {issue_title}",
+        goal=(
+            "Plan test-first slice, implement in product/, run fitness gate, "
+            "open PR, and pass independent review."
+        ),
+        runtime=budgets_cfg.container.runtime,
+    )
+
+    plan_cfg = roles_cfg.roles["planner"]
+    impl_cfg = roles_cfg.roles["implementer"]
+    rev_cfg = roles_cfg.roles["reviewer"]
     t0 = time.monotonic()
-    try:
-        plan_payload, _, plan_usage = _execute_role(
-            root,
-            "planner",
-            f"Research codebase and produce a minimal test-first plan for:\n\n{issue_context}",
-            skill="plan-ticket",
-            issue=issue,
-            dry_run=dry_run,
-        )
-    except AuthExpiredError as exc:
-        typer.echo(
-            f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
-            err=True,
-        )
-        raise typer.Exit(code=4) from None
-    except QuotaExceededError as exc:
-        typer.echo(
-            f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
-            err=True,
-        )
-        raise typer.Exit(code=3) from None
-    except (RuntimeError, ValueError, PermissionError) as exc:
-        halt_on_step_error("planner", t0, 0, exc)
+    with progress.step(
+        f"[1/3] planner [{plan_cfg.adapter}/{plan_cfg.model}]",
+        goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
+    ) as plan_ui:
+        try:
+            plan_payload, _, plan_usage = _execute_role(
+                root,
+                "planner",
+                f"Research codebase and produce a minimal test-first plan for:\n\n{issue_context}",
+                skill="plan-ticket",
+                issue=issue,
+                dry_run=dry_run,
+            )
+        except AuthExpiredError as exc:
+            plan_ui.fail(
+                f"auth expired: {exc}",
+                next_step=f"Run `leitwerk auth-{plan_cfg.adapter}` and retry.",
+            )
+            typer.echo(
+                f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=4) from None
+        except QuotaExceededError as exc:
+            plan_ui.fail(
+                f"quota/rate-limit: {exc}",
+                next_step="Wait for quota reset or switch planner model in roles.toml.",
+            )
+            typer.echo(
+                f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
+                err=True,
+            )
+            raise typer.Exit(code=3) from None
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            plan_ui.fail(
+                str(exc).splitlines()[0][:160],
+                next_step=f"Fix the planner error, remove gate:halt on issue #{issue}, and retry.",
+            )
+            halt_on_step_error("planner", t0, 0, exc)
+        if not dry_run:
+            if plan_payload.get("status") == "halt":
+                plan_ui.fail(
+                    str(plan_payload.get("summary", "planner halted"))[:160],
+                    next_step=f"Resolve the clarification on issue #{issue} and remove gate:halt.",
+                )
+            else:
+                plan_ui.ok(
+                    str(plan_payload.get("summary", "Plan ready"))[:160],
+                    usage=plan_usage.format_compact(),
+                    next_step=(
+                        f"Start [2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] "
+                        "to build and test product/."
+                    ),
+                )
     if dry_run:
         impl_payload, _, _ = _execute_role(
             root,
@@ -1094,8 +1170,6 @@ def ticket(
         raise typer.Exit(code=2)
 
     feedback = ""
-    impl_cfg = roles_cfg.roles["implementer"]
-    rev_cfg = roles_cfg.roles["reviewer"]
 
     for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
         elapsed_total = time.monotonic() - ticket_start
@@ -1117,24 +1191,60 @@ def ticket(
             f"Implement {issue_context}\n\nApproved plan:\n{json.dumps(plan_payload)}"
             + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
         )
-        try:
-            impl_payload, changed, impl_usage = _execute_role(
-                root, "implementer", impl_prompt, issue=issue
+        max_it = loop_budget.max_iterations_per_ticket
+        impl_goal = (
+            f"Fix findings from previous attempt (attempt {attempt}/{max_it})."
+            if feedback
+            else (
+                f"Write tests and implement issue #{issue} in product/ "
+                f"(attempt {attempt}/{max_it})."
             )
-        except AuthExpiredError as exc:
-            typer.echo(
-                f"PAUSED (auth expired) in implementer for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=4) from None
-        except QuotaExceededError as exc:
-            typer.echo(
-                f"PAUSED (quota/rate-limit) in implementer for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=3) from None
-        except (RuntimeError, ValueError, PermissionError) as exc:
-            halt_on_step_error("implementer", t_impl, attempt, exc)
+        )
+        with progress.step(
+            f"[2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] (attempt {attempt})",
+            goal=impl_goal,
+        ) as impl_ui:
+            try:
+                impl_payload, changed, impl_usage = _execute_role(
+                    root, "implementer", impl_prompt, issue=issue
+                )
+            except AuthExpiredError as exc:
+                impl_ui.fail(
+                    f"auth expired: {exc}",
+                    next_step=f"Run `leitwerk auth-{impl_cfg.adapter}` and retry.",
+                )
+                typer.echo(
+                    f"PAUSED (auth expired) in implementer for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=4) from None
+            except QuotaExceededError as exc:
+                impl_ui.fail(
+                    f"quota/rate-limit: {exc}",
+                    next_step="Wait for quota reset or adjust implementer model in roles.toml.",
+                )
+                typer.echo(
+                    f"PAUSED (quota/rate-limit) in implementer for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=3) from None
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                impl_ui.fail(
+                    str(exc).splitlines()[0][:160],
+                    next_step=f"Inspect error, remove gate:halt on issue #{issue}, and retry.",
+                )
+                halt_on_step_error("implementer", t_impl, attempt, exc)
+            if impl_payload.get("status") == "halt":
+                impl_ui.fail(
+                    str(impl_payload.get("summary", "implementer halted"))[:160],
+                    next_step=f"Inspect issue #{issue} (gate:halt) and clarify before retrying.",
+                )
+            else:
+                impl_ui.ok(
+                    f"{len(changed)} file(s) changed. {str(impl_payload.get('summary', ''))[:140]}",
+                    usage=impl_usage.format_compact(),
+                    next_step="Run `leitwerk fitness` & secret scan, then push PR for review.",
+                )
         all_changed.update(changed)
         tracked_files = sorted(all_changed)
         journal_steps.append(
@@ -1168,6 +1278,7 @@ def ticket(
             raise typer.Exit(code=2)
 
         # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
+        progress.info("Running deterministic `leitwerk fitness` and secret scan...")
         fit_report = run_fitness_checks(root)
         if not fit_report.ok:
             fit_feedback = fit_report.format_feedback()
@@ -1185,12 +1296,21 @@ def ticket(
                     )
                     mark_issue_halt(root, issue, "fitness", reason, journal_md=journal_md)
                 record_kpi("halt", attempt)
+                progress.finish(
+                    "HALT",
+                    summary=f"Fitness/security gate failed ({strikes} strikes).",
+                    next_step=f"Review violations on issue #{issue}, fix, then re-run.",
+                )
                 typer.echo(f"HALT in fitness gate: {reason}", err=True)
                 raise typer.Exit(code=2)
+            progress.info(
+                "Fitness gate flagged violations; looping back to implementer (0 review tokens)."
+            )
             feedback = "Fix these deterministic fitness/security violations:\n" + fit_feedback
             continue
 
         if not no_github:
+            progress.info(f"Fitness gate passed. Pushing branch {branch} and updating PR...")
             set_issue_status(root, issue, "status:in-review")
             journal_md = format_execution_journal(
                 issue,
@@ -1215,28 +1335,66 @@ def ticket(
             f"Review changes ({files_hint}) for:\n\n{issue_context}\n\n"
             "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
         )
-        try:
-            rev_payload, _, rev_usage = _execute_role(
-                root,
-                "reviewer",
-                rev_prompt,
-                skill="review-pr",
-                issue=issue,
-            )
-        except AuthExpiredError as exc:
-            typer.echo(
-                f"PAUSED (auth expired) in reviewer for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=4) from None
-        except QuotaExceededError as exc:
-            typer.echo(
-                f"PAUSED (quota/rate-limit) in reviewer for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=3) from None
-        except (RuntimeError, ValueError, PermissionError) as exc:
-            halt_on_step_error("reviewer", t_rev, attempt, exc)
+        with progress.step(
+            f"[3/3] reviewer [{rev_cfg.adapter}/{rev_cfg.model}] (attempt {attempt})",
+            goal=f"Independently audit PR against specs and code quality for issue #{issue}.",
+        ) as rev_ui:
+            try:
+                rev_payload, _, rev_usage = _execute_role(
+                    root,
+                    "reviewer",
+                    rev_prompt,
+                    skill="review-pr",
+                    issue=issue,
+                )
+            except AuthExpiredError as exc:
+                rev_ui.fail(
+                    f"auth expired: {exc}",
+                    next_step=f"Run `leitwerk auth-{rev_cfg.adapter}` and retry.",
+                )
+                typer.echo(
+                    f"PAUSED (auth expired) in reviewer for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=4) from None
+            except QuotaExceededError as exc:
+                rev_ui.fail(
+                    f"quota/rate-limit: {exc}",
+                    next_step="Wait for quota reset or switch reviewer model in roles.toml.",
+                )
+                typer.echo(
+                    f"PAUSED (quota/rate-limit) in reviewer for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=3) from None
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                rev_ui.fail(
+                    str(exc).splitlines()[0][:160],
+                    next_step=f"Fix reviewer error, remove gate:halt on issue #{issue}, and retry.",
+                )
+                halt_on_step_error("reviewer", t_rev, attempt, exc)
+            rev_verdict = str(rev_payload.get("status", "unknown"))
+            if rev_verdict == "ok":
+                rev_ui.ok(
+                    f"Approved! {str(rev_payload.get('summary', ''))[:140]}",
+                    usage=rev_usage.format_compact(),
+                    next_step=(
+                        f"Inspect and merge {pr_url or branch}, then run `leitwerk status`."
+                        if no_auto_merge
+                        else f"Enable auto-merge on {pr_url or branch}."
+                    ),
+                )
+            else:
+                raw_f = rev_payload.get("findings")
+                n_find = len(raw_f) if isinstance(raw_f, list) else 0
+                rev_sum = str(rev_payload.get("summary", ""))[:120]
+                rev_ui.warn(
+                    f"{rev_verdict} ({n_find} finding(s)): {rev_sum}",
+                    usage=rev_usage.format_compact(),
+                    next_step=(
+                        f"Looping findings back to implementer (attempt {attempt + 1}/{max_it})."
+                    ),
+                )
         journal_steps.append(
             JournalStep(
                 role="reviewer",
@@ -1285,6 +1443,16 @@ def ticket(
                         )
                         raise typer.Exit(code=1)
             record_kpi("approved", attempt)
+            next_hint = (
+                f"Inspect and merge {pr_url or branch}, then run `leitwerk status`."
+                if no_auto_merge
+                else "Monitor PR checks on GitHub or run `leitwerk status`."
+            )
+            progress.finish(
+                "APPROVED",
+                summary=f"Issue #{issue} passed independent review on attempt {attempt}.",
+                next_step=next_hint,
+            )
             suffix = (
                 " (awaiting human merge)."
                 if no_auto_merge
@@ -1478,15 +1646,43 @@ def task(
         int | None,
         typer.Option("--max-lines", help="Override fast_track.max_diff_lines limit"),
     ] = None,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
+    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     """Run a fast-track one-shot bugfix or maintenance task (implement -> fitness -> review)."""
     root = _root(repo_root)
+    roles_cfg = load_roles_config(root)
+    runtime_name = load_budgets_config(root).container.runtime
+    progress = ProgressReporter(enabled=(not quiet and not dry_run))
+    if not dry_run:
+        task_label = f"Issue #{issue}" if issue else (prompt or "maintenance task")[:60]
+        progress.banner(
+            f"Fast-Track Task: {task_label}",
+            goal="Implement bounded fix, run fitness & regression checks, and pass review.",
+            runtime=runtime_name,
+        )
 
     def _exec(
         r: Path, role: str, role_prompt: str, issue_nr: str | None
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-        return _execute_role(r, role, role_prompt, issue=issue_nr)
+        cfg = roles_cfg.roles.get(role)
+        tag = f"{cfg.adapter}/{cfg.model}" if cfg else "unknown"
+        goal = (
+            "Implement bounded changes and tests inside product/."
+            if role == "implementer"
+            else "Audit fast-track diff against specs, fitness, and regression results."
+        )
+        with progress.step(f"{role} [{tag}]", goal=goal) as step_ui:
+            payload, changed_files, usage = _execute_role(r, role, role_prompt, issue=issue_nr)
+            st = str(payload.get("status", "ok"))
+            summary_line = str(payload.get("summary", ""))[:140]
+            if st in {"ok", "approved"}:
+                step_ui.ok(summary_line, usage=usage.format_compact())
+            else:
+                step_ui.warn(f"{st}: {summary_line}", usage=usage.format_compact())
+            return payload, changed_files, usage
 
     try:
         res = run_fast_track_task(

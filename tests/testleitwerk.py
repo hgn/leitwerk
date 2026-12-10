@@ -2045,3 +2045,32 @@ def test_codex_adapter_jsonl_parsing_and_auth_staging(
         '{"type":"turn.failed","error":{"message":"Invalid schema: missing req_ids"}}\n'
     )
     assert extract_cli_error(err_jsonl) == "Invalid schema: missing req_ids"
+
+
+def test_progress_reporter_emits_goal_status_and_next_to_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from leitwerk.progress import ProgressReporter
+
+    rep = ProgressReporter(enabled=True)
+    rep.banner("Issue #1: Demo", goal="Plan, build, and review.", runtime="bwrap")
+    with rep.step("[1/3] planner [claude/opus]", goal="Design test-first plan.") as step:
+        step.ok("Plan ready.", usage="12k / 2k", next_step="Start implementer.")
+    rep.finish("APPROVED", summary="Issue #1 approved.", next_step="Merge PR #11.")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "==> Issue #1: Demo [runtime: bwrap]" in captured.err
+    assert "Goal: Plan, build, and review." in captured.err
+    assert "[RUN]  [1/3] planner [claude/opus] -- Goal: Design test-first plan." in captured.err
+    assert "[OK]   [1/3] planner [claude/opus]" in captured.err
+    assert "Status: Plan ready." in captured.err
+    assert "Next:   Start implementer." in captured.err
+    assert "==> Done (APPROVED): Issue #1 approved." in captured.err
+    assert "Next: Merge PR #11." in captured.err
+
+    quiet = ProgressReporter(enabled=False)
+    quiet.banner("Silent", goal="Nothing")
+    with quiet.step("noop", goal="Nothing") as s2:
+        s2.ok("done")
+    assert capsys.readouterr().err == ""
