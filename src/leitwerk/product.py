@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Literal
 
 from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.models import DEFAULT_STAGING_EXCLUDES
+from leitwerk.validate import validate_changed_paths
 
 BASE_IMAGE_AGENT = "localhost/leitwerk-agent-base:latest"
 BASE_IMAGE_VERIFY = "localhost/leitwerk-verify-base:latest"
@@ -23,6 +26,7 @@ ALL_STAGES: tuple[str, ...] = (
     "unit_test",
     "component_test",
     "holdout_test",
+    "format",
 )
 
 _CONTAINER_RUNNER_PY = """
@@ -263,3 +267,67 @@ def run_product_checks(
         steps=step_res,
         notes=notes,
     )
+
+
+@dataclass
+class FormatReport:
+    steps: list[CommandStepResult] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+
+
+def _snapshot_repo(repo_root: Path, exclude_dirs: frozenset[str]) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git" and d not in exclude_dirs)
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            rel = path.relative_to(repo_root).as_posix()
+            hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def run_format_stage(repo_root: Path, role: str = "implementer") -> FormatReport:
+    """Run the `format` commands on the host in repo_root; return the files they changed.
+
+    Raises RuntimeError when a command fails or is missing, and PermissionError when the
+    formatter modified a path the role may not write (same contract as the apply path guard).
+    """
+    cfg_path = factory_state_dir(repo_root) / "config/product.toml"
+    if not cfg_path.is_file():
+        return FormatReport()
+    profile = load_product_profile(repo_root)
+    steps = profile.commands.steps("format")
+    if not steps:
+        return FormatReport()
+
+    exclude_dirs = profile.staging.effective_excludes() | frozenset(DEFAULT_STAGING_EXCLUDES)
+    before = _snapshot_repo(repo_root, exclude_dirs)
+    report = FormatReport()
+    for argv in steps:
+        cmd = " ".join(argv)
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                argv, cwd=str(repo_root), capture_output=True, text=True, check=False
+            )
+        except OSError as exc:
+            msg = f"format command failed to start: {cmd} ({exc})"
+            raise RuntimeError(msg) from exc
+        report.steps.append(
+            CommandStepResult("format", argv, proc.returncode, time.monotonic() - t0)
+        )
+        if proc.returncode != 0:
+            detail = "\n".join(p for p in (proc.stderr, proc.stdout) if p).strip()[-800:]
+            msg = f"format command failed (exit {proc.returncode}): {cmd}"
+            raise RuntimeError(f"{msg}\n{detail}" if detail else msg)
+
+    after = _snapshot_repo(repo_root, exclude_dirs)
+    keys = sorted(before.keys() | after.keys())
+    report.changed = [k for k in keys if before.get(k) != after.get(k)]
+    violations = validate_changed_paths(repo_root, role, report.changed)
+    if violations:
+        msg = "Format stage touched files outside the allowed paths:\n" + "\n".join(violations)
+        raise PermissionError(msg)
+    return report

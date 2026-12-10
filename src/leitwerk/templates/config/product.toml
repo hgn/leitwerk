@@ -18,6 +18,9 @@ keep_dirs = []
 [commands]
 setup = []
 lint = []
+# Runs on the host after every implementer run, before fitness and review. Keep the matching
+# `--check` variant in lint so CI enforces it.
+# format = [["cargo", "fmt", "--manifest-path", "product/Cargo.toml", "--all"]]
 build = []
 unit_test = []
 component_test = []

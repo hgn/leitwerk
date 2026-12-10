@@ -263,6 +263,7 @@ class ProductCommands(StrictModel):
     component_test: CommandSpec = Field(default_factory=list)
     holdout_test: CommandSpec = Field(default_factory=list)
     lint: CommandSpec = Field(default_factory=list)
+    format: CommandSpec = Field(default_factory=list)
 
     def steps(self, stage: str) -> list[list[str]]:
         raw: object = getattr(self, stage)

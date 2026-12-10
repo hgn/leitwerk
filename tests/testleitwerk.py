@@ -56,7 +56,7 @@ from leitwerk.metrics import (
     load_ticket_metrics,
     record_ticket_metric,
 )
-from leitwerk.models import AdrFrontmatter, HlrFile, RoleModelConfig
+from leitwerk.models import AdrFrontmatter, HlrFile, ProductCommands, RoleModelConfig
 from leitwerk.podman import (
     FORBIDDEN_ENV_KEYS,
     StagedWorkspace,
@@ -67,7 +67,10 @@ from leitwerk.podman import (
     stage_workspace,
 )
 from leitwerk.product import (
+    ALL_STAGES,
+    CI_STAGES,
     build_product_check_container_cmd,
+    run_format_stage,
     run_product_checks,
 )
 from leitwerk.regression import run_fail_to_pass_probe
@@ -2159,3 +2162,52 @@ def test_cli_path_guard_enforces_role_boundaries(demo_project: Path) -> None:
         ],
     )
     assert res_human.exit_code == 0, res_human.output
+
+
+def _write_format_config(project: Path, format_toml: str) -> None:
+    (project / ".leitwerk/config/product.toml").write_text(
+        f'[product]\nname = "demo-project"\n\n[commands]\n{format_toml}\n', encoding="utf-8"
+    )
+
+
+def test_product_commands_accept_format_stage_outside_ci() -> None:
+    cmds = ProductCommands.model_validate({"format": [["cargo", "fmt"], ["x", "y"]]})
+    assert cmds.steps("format") == [["cargo", "fmt"], ["x", "y"]]
+    assert "format" in ALL_STAGES
+    assert "format" not in CI_STAGES
+    assert ProductCommands().steps("format") == []
+
+
+def test_format_stage_keeps_product_changes(demo_project: Path) -> None:
+    (demo_project / "product").mkdir(exist_ok=True)
+    (demo_project / "product/a.txt").write_text("ugly\n", encoding="utf-8")
+    script = "import pathlib; pathlib.Path('product/a.txt').write_text('pretty')"
+    _write_format_config(demo_project, f'format = ["python3", "-c", "{script}"]')
+    report = run_format_stage(demo_project)
+    assert report.changed == ["product/a.txt"]
+    assert (demo_project / "product/a.txt").read_text(encoding="utf-8") == "pretty"
+
+
+def test_format_stage_rejects_changes_outside_product(demo_project: Path) -> None:
+    script = "import pathlib; pathlib.Path('specs/glossary.yaml').write_text('x')"
+    _write_format_config(demo_project, f'format = ["python3", "-c", "{script}"]')
+    with pytest.raises(PermissionError, match=r"specs/glossary\.yaml"):
+        run_format_stage(demo_project)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    ['["python3", "-c", "import sys; sys.exit(3)"]', '["no-such-formatter-tool"]'],
+)
+def test_format_stage_failure_names_command(demo_project: Path, argv: str) -> None:
+    _write_format_config(demo_project, f"format = {argv}")
+    with pytest.raises(RuntimeError, match="format command failed"):
+        run_format_stage(demo_project)
+
+
+def test_format_stage_empty_is_noop(demo_project: Path) -> None:
+    assert run_format_stage(demo_project).changed == []
+    _write_format_config(demo_project, "format = []")
+    report = run_format_stage(demo_project)
+    assert report.steps == []
+    assert report.changed == []

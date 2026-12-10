@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.7.1
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.2
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -337,13 +337,15 @@ keep_dirs = []
 
 [commands]
 setup = [["npm", "--prefix", "product/web", "ci"]]
-lint = [["cargo", "clippy", "--", "-D", "warnings"], ["npm", "--prefix", "product/web", "run", "lint"]]
+format = [["cargo", "fmt", "--manifest-path", "product/Cargo.toml", "--all"]]
+lint = [["cargo", "fmt", "--manifest-path", "product/Cargo.toml", "--all", "--check"], ["cargo", "clippy", "--", "-D", "warnings"], ["npm", "--prefix", "product/web", "run", "lint"]]
 build = [["cargo", "build"], ["npm", "--prefix", "product/web", "run", "build"]]
 unit_test = [["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]
 component_test = [["cargo", "test", "--test", "component"]]
 ```
 
 - Run checks locally on host or inside the project toolchain container: `leitwerk product-check --in-container --build`.
+- Leitwerk runs `format` on the host, in the repository root, after every implementer run and before fitness and review. No model is involved, so formatting never becomes a review topic. The formatter may only change files the implementer may write (`product/`); any change outside that fails the run, as does a failing or missing formatter. Put the matching `--check` command in `lint` so CI enforces the same format. `format` is not part of the CI stages, and `leitwerk doctor` checks that its tools exist on the host.
 - The verify container runs with `--network=none` unless `[commands].setup` is non-empty. Put every dependency download into `setup` (for example `cargo fetch --locked`, `npm ci`, or `uv sync`); a non-empty `setup` stage gives the whole check run network access.
 - The verify container runs as the calling non-root user. Toolchain caches that the image puts under a root-owned path (for example `CARGO_HOME=/usr/local/cargo`) are read-only there, so point them to a writable location such as `/tmp` in `Containerfile.toolchain`.
 - GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk product-check --in-container --build --runtime docker` automatically once commands are configured (and skips in < 1 second while `[commands]` is still empty).

@@ -73,6 +73,8 @@ from leitwerk.podman import (
 from leitwerk.product import (
     CI_STAGES,
     build_layered_images,
+    collect_product_steps,
+    run_format_stage,
     run_product_checks,
 )
 from leitwerk.progress import ProgressReporter
@@ -351,6 +353,12 @@ def doctor(
         check=False,
     )
     checks.append(("branch holdout/main", branch_proc.returncode == 0, "orphan holdout branch"))
+    has_product_toml = (factory_state_dir(root) / "config/product.toml").is_file()
+    format_steps = collect_product_steps(root, ("format",)) if has_product_toml else []
+    for _, argv in format_steps:
+        checks.append(
+            (f"format: {argv[0]}", shutil.which(argv[0]) is not None, "product.toml format command")
+        )
 
     failed = False
     typer.echo(f"Configured execution runtime: {active_runtime}")
@@ -852,6 +860,9 @@ def _execute_role(
             schema_path=host_schema_path,
         )
         changed = apply_verified_changes(root, card, staged, holdout_root=effective_holdout)
+        if role == "implementer" and changed:
+            # Host toolchain, deterministic: formatting never goes through the LLM or review.
+            changed = sorted(set(changed) | set(run_format_stage(root, role).changed))
         if auto_wt is not None and changed:
             commit_msg = f"holdout: update acceptance tests via {role}"
         return result.model_dump(mode="json"), changed, usage
