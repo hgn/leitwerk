@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "summary", "req_ids"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "component-test-author" },
+    "status": { "enum": ["ok", "halt"] },
+    "kind": { "enum": ["handoff", "clarification"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "req_ids": { "type": "array", "items": { "type": "string" } },
+    "changed_files": { "type": "array", "items": { "type": "string" } }
+  }
+}
