@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk/metrics"
+FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk"
 
 
 @dataclass(frozen=True)
@@ -127,10 +127,19 @@ def format_cost(cost_usd: float) -> str:
     return f"${cost_usd:.2f}"
 
 
+def _repo_slug(repo_root: Path) -> str:
+    slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in repo_root.resolve().name)
+    return slug or "factory"
+
+
 def metrics_file_for_repo(repo_root: Path, metrics_dir: Path | None = None) -> Path:
     base = metrics_dir or FACTORY_METRICS_DIR
-    slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in repo_root.resolve().name)
-    return base / f"{slug or 'factory'}.jsonl"
+    return base / _repo_slug(repo_root) / "metrics.jsonl"
+
+
+def _legacy_metrics_file(repo_root: Path, metrics_dir: Path | None = None) -> Path:
+    base = metrics_dir or FACTORY_METRICS_DIR
+    return base / "metrics" / f"{_repo_slug(repo_root)}.jsonl"
 
 
 def record_ticket_metric(
@@ -141,6 +150,9 @@ def record_ticket_metric(
 ) -> Path:
     path = metrics_file_for_repo(repo_root, metrics_dir=metrics_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = _legacy_metrics_file(repo_root, metrics_dir=metrics_dir)
+    if not path.is_file() and legacy.is_file():
+        path.write_text(legacy.read_text(encoding="utf-8"), encoding="utf-8")
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(metric.to_dict(), sort_keys=True) + "\n")
     return path
@@ -153,7 +165,11 @@ def load_ticket_metrics(
 ) -> list[TicketRunMetric]:
     path = metrics_file_for_repo(repo_root, metrics_dir=metrics_dir)
     if not path.is_file():
-        return []
+        legacy = _legacy_metrics_file(repo_root, metrics_dir=metrics_dir)
+        if legacy.is_file():
+            path = legacy
+        else:
+            return []
     items: list[TicketRunMetric] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         text = line.strip()
@@ -319,7 +335,8 @@ def format_kpi_dashboard(
     return (
         f"# Factory KPI Dashboard ({repo_name})\n\n"
         f"> [!NOTE]\n"
-        f"> Automatically tracked outside Git (`~/.local/share/leitwerk/metrics/`). "
+        f"> Automatically tracked outside Git "
+        f"(`~/.local/share/leitwerk/{repo_name}/metrics.jsonl`). "
         f"Last updated: `{updated}`.\n\n"
         "## Key Metrics\n\n"
         "| Ticket/Task Runs | Approved | First-Pass Yield | HALT Rate | Avg Attempts "

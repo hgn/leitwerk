@@ -23,7 +23,7 @@ from leitwerk.metrics import (
 )
 from leitwerk.models import BaselineLock, HlrFile, HoldoutManifest, RequirementsFile
 
-FACTORY_DASHBOARDS_DIR = Path.home() / ".local/share/leitwerk/dashboards"
+FACTORY_DASHBOARDS_DIR = Path.home() / ".local/share/leitwerk"
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
 _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
 
@@ -860,7 +860,7 @@ def write_dashboard_html(
 ) -> Path:
     if out_file is None:
         slug = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in repo_root.resolve().name)
-        target = FACTORY_DASHBOARDS_DIR / f"{slug or 'factory'}.html"
+        target = FACTORY_DASHBOARDS_DIR / (slug or "factory") / "dashboard.html"
     else:
         target = out_file
     target.parent.mkdir(parents=True, exist_ok=True)
