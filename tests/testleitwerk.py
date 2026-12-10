@@ -1963,3 +1963,64 @@ def test_kpi_period_role_model_and_run_recording(
     assert after[-1].input_tokens == 1200
     assert after[-1].output_tokens == 300
     assert after[-1].steps[0].model == "sonnet"
+
+
+def test_codex_adapter_jsonl_parsing_and_auth_staging(
+    demo_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.adapters import CodexAdapter, InvocationSpec
+    from leitwerk.models import RoleModelConfig
+
+    adapter = CodexAdapter()
+    cfg = RoleModelConfig(
+        adapter="codex",
+        model="gpt-6.2-sol",
+        family="openai",
+        effort="high",
+        timeout_seconds=600,
+    )
+    cmd = adapter.build_command(
+        InvocationSpec(
+            role="reviewer",
+            model_cfg=cfg,
+            prompt="Review PR",
+            schema_path=Path("/workspace/.agents/skills/review-pr/schema.json"),
+        )
+    )
+    assert cmd[:4] == [
+        "codex",
+        "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--skip-git-repo-check",
+    ]
+    assert "--json" in cmd
+    assert "--output-schema" in cmd
+
+    jsonl = "\n".join(
+        [
+            '{"type":"thread.started","thread_id":"t-1"}',
+            '{"type":"turn.started"}',
+            '{"type":"turn.completed","usage":{"input_tokens":1000,"output_tokens":200}}',
+            '{"type":"item.completed","item":{"id":"item_1","type":"agent_message",'
+            '"text":"{\\"role\\":\\"reviewer\\",\\"status\\":\\"ok\\",\\"summary\\":\\"LGTM\\",'
+            '\\"findings\\":[]}"}}',
+            '{"type":"turn.completed","usage":{"input_tokens":500,"output_tokens":50}}',
+        ]
+    )
+    res, usage = adapter.parse_output_with_usage("reviewer", jsonl)
+    assert res.role == "reviewer"
+    assert res.status == "ok"
+    assert usage.input_tokens == 1500
+    assert usage.output_tokens == 250
+
+    fake_codex_home = tmp_path / "codex-home"
+    (fake_codex_home / ".codex").mkdir(parents=True)
+    (fake_codex_home / ".codex/auth.json").write_text('{"token":"demo"}', encoding="utf-8")
+    monkeypatch.setattr("leitwerk.podman.FACTORY_CODEX_HOME", fake_codex_home)
+    card = load_role_cards(demo_project)["reviewer"]
+    staged = stage_workspace(demo_project, card, adapter="codex")
+    try:
+        assert staged.agent_home is not None
+        assert (staged.agent_home / ".codex/auth.json").is_file()
+    finally:
+        shutil.rmtree(staged.root, ignore_errors=True)

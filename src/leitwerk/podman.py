@@ -26,6 +26,7 @@ LEGACY_AGY_HOME = Path.home() / ".local/share/tracewerk-factory/agy-home"
 LEGACY_CLAUDE_HOME = Path.home() / ".local/share/tracewerk-factory/claude-home"
 FACTORY_AGY_HOME = Path.home() / ".local/share/leitwerk/agy-home"
 FACTORY_CLAUDE_HOME = Path.home() / ".local/share/leitwerk/claude-home"
+FACTORY_CODEX_HOME = Path.home() / ".local/share/leitwerk/codex-home"
 FACTORY_LOCKS_DIR = Path.home() / ".local/share/leitwerk/locks"
 
 
@@ -118,6 +119,18 @@ def _stage_adapter_runtime(
                 dst_dir = agent_home / rel_dir
                 if src_dir.is_dir() and not dst_dir.exists():
                     _copy_without_git(src_dir, dst_dir)
+    elif adapter == "codex":
+        with adapter_auth_lock("codex"):
+            codex_source = (
+                FACTORY_CODEX_HOME
+                if (FACTORY_CODEX_HOME / ".codex/auth.json").is_file()
+                else host_home
+            )
+            src = codex_source / ".codex/auth.json"
+            if src.is_file():
+                dst = agent_home / ".codex/auth.json"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
 
     return agent_home, cli_binary, start_keyring
 
@@ -140,6 +153,13 @@ def persist_adapter_auth(staged: StagedWorkspace, adapter: str) -> None:
                 src_dir = staged.agent_home / rel_dir
                 if src_dir.is_dir():
                     _copy_without_git(src_dir, FACTORY_AGY_HOME / rel_dir)
+    elif adapter == "codex":
+        with adapter_auth_lock("codex"):
+            src = staged.agent_home / ".codex/auth.json"
+            if src.is_file():
+                dst = FACTORY_CODEX_HOME / ".codex/auth.json"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
 
 
 def _resolve_staging_excludes(repo_root: Path) -> frozenset[str]:

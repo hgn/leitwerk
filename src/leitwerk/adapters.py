@@ -348,6 +348,49 @@ class ClaudeAdapter(_BaseJsonAdapter):
         return cmd
 
 
+def _extract_codex_jsonl(raw_stdout: str) -> tuple[str, UsageMetrics] | None:
+    """Parse `codex exec --json` JSONL events into final agent text and summed token usage."""
+    last_message: str | None = None
+    in_tokens = 0
+    out_tokens = 0
+    saw_event = False
+    for line in raw_stdout.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            event = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or "type" not in event:
+            continue
+        ev_type = event.get("type")
+        if ev_type == "item.completed":
+            saw_event = True
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    last_message = text
+        elif ev_type == "turn.completed":
+            saw_event = True
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                if isinstance(usage.get("input_tokens"), int):
+                    in_tokens += usage["input_tokens"]
+                if isinstance(usage.get("output_tokens"), int):
+                    out_tokens += usage["output_tokens"]
+        elif ev_type in ("thread.started", "turn.started"):
+            saw_event = True
+    if not saw_event or last_message is None:
+        return None
+    usage_metrics = UsageMetrics(
+        input_tokens=in_tokens if in_tokens > 0 else None,
+        output_tokens=out_tokens if out_tokens > 0 else None,
+    )
+    return last_message, usage_metrics
+
+
 class CodexAdapter(_BaseJsonAdapter):
     name = "codex"
 
@@ -355,8 +398,12 @@ class CodexAdapter(_BaseJsonAdapter):
         cmd = [
             "codex",
             "exec",
+            "--dangerously-bypass-approvals-and-sandbox",
             "--skip-git-repo-check",
             "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--json",
             "--model",
             spec.model_cfg.model,
             "-c",
@@ -366,6 +413,20 @@ class CodexAdapter(_BaseJsonAdapter):
             cmd.extend(["--output-schema", str(spec.schema_path)])
         cmd.append(spec.prompt)
         return cmd
+
+    def parse_output_with_usage(
+        self,
+        role: str,
+        raw_stdout: str,
+        *,
+        schema_path: Path | None = None,
+    ) -> tuple[AgentRunResult, UsageMetrics]:
+        extracted = _extract_codex_jsonl(raw_stdout)
+        if extracted is None:
+            return _validate_and_wrap(role, raw_stdout, schema_path)
+        message_text, usage = extracted
+        result, _ = _validate_and_wrap(role, message_text, schema_path)
+        return result, usage
 
 
 def get_adapter(adapter_name: str) -> AgentAdapter:
