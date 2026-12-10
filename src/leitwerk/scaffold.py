@@ -13,6 +13,7 @@ from pathlib import Path
 from leitwerk import __version__
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
+from leitwerk.implementation import build_layered_images
 from leitwerk.mergegate import apply_protection, default_branch
 from leitwerk.models import (
     PLANNED_FORGES,
@@ -20,7 +21,6 @@ from leitwerk.models import (
     ForgeBackend,
     RuntimeBackend,
 )
-from leitwerk.product import build_layered_images
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -107,7 +107,7 @@ def _collect_managed_templates() -> list[tuple[Path, str]]:
 def _collect_project_owned_templates() -> list[tuple[Path, str]]:
     pairs: list[tuple[Path, str]] = [
         (TEMPLATES_DIR / "root/README.md", "README.md"),
-        (TEMPLATES_DIR / "root/product-readme.md", "product/README.md"),
+        (TEMPLATES_DIR / "root/implementation-readme.md", "implementation/README.md"),
         (TEMPLATES_DIR / "root/component-readme.md", "tests/component/README.md"),
         (TEMPLATES_DIR / "root/error-classes.yaml", ".leitwerk/registry/error-classes.yaml"),
         (TEMPLATES_DIR / "root/experiments.yaml", ".leitwerk/registry/experiments.yaml"),
@@ -117,7 +117,13 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
             ".leitwerk/containers/Containerfile.toolchain",
         ),
     ]
-    for cfg in ("roles.toml", "budgets.toml", "product.toml", "fitness.toml", "ratchet.json"):
+    for cfg in (
+        "roles.toml",
+        "budgets.toml",
+        "implementation.toml",
+        "fitness.toml",
+        "ratchet.json",
+    ):
         pairs.append((TEMPLATES_DIR / "config" / cfg, f".leitwerk/config/{cfg}"))
     specs_base = TEMPLATES_DIR / "specs"
     if specs_base.is_dir():
@@ -359,7 +365,7 @@ def upgrade_project(
     leitwerk_ref: str | None = None,
     force: bool = False,
 ) -> ScaffoldReport:
-    """Upgrade Leitwerk-managed files without touching specs, product code, or custom skills."""
+    """Upgrade Leitwerk-managed files, leaving specs, implementation code and skills alone."""
     root = target_dir.resolve()
     version_path = root / ".leitwerk/version.toml"
     manifest_path = root / ".leitwerk/managed-files.json"

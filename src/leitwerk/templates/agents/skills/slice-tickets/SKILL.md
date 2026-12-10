@@ -16,7 +16,7 @@ description: >-
 3. Cut remaining work into Feature Slices: vertical, independently demoable tickets. Each Feature Slice must fit one fresh agent context.
    *Done when:* 100% of `REQ-NNNN` entries in `specs/requirements.yaml` belong to at least one ticket.
 4. Build the dependency graph (`depends_on`) and verify it is acyclic (DAG).
-5. Assign tight `allowed_paths` inside `product/` and measurable `acceptance_criteria` per ticket.
+5. Assign tight `allowed_paths` inside `implementation/` and measurable `acceptance_criteria` per ticket.
 
 ## Red Flags (stop and re-slice)
 - Creating horizontal layer-only tickets ("build whole parser", "build whole CLI").

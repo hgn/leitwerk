@@ -98,8 +98,7 @@ def parse_slice_ticket(raw: dict[str, Any]) -> SliceTicket:
     title = str(raw.get("title", f"Issue #{number}"))
     body = str(raw.get("body") or "")
     labels = tuple(
-        str(lbl["name"]) if isinstance(lbl, dict) else str(lbl)
-        for lbl in raw.get("labels", [])
+        str(lbl["name"]) if isinstance(lbl, dict) else str(lbl) for lbl in raw.get("labels", [])
     )
     milestone_obj = raw.get("milestone")
     milestone = (
@@ -386,14 +385,10 @@ def run_autopilot(
         )
 
     effective_parallel = (
-        1
-        if flight.level == "queue"
-        else max(1, max_parallel_override or flight.max_parallel)
+        1 if flight.level == "queue" else max(1, max_parallel_override or flight.max_parallel)
     )
     fetcher = fetch_tickets_fn or (lambda r, m: fetch_slice_tickets(r, milestone=m))
-    worker = run_ticket_fn or (
-        lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am)
-    )
+    worker = run_ticket_fn or (lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am))
 
     tickets = fetcher(repo_root, milestone)
     waves, blocked = plan_execution_waves(

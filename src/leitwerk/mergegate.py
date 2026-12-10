@@ -20,9 +20,9 @@ from leitwerk.github import GhResult, _run_gh, update_pr_body
 from leitwerk.validate import is_path_allowed_for_role
 
 REVIEW_CONTEXT = "leitwerk/review"
-NO_REVIEW_NEEDED = "No product change, agent review not required"
+NO_REVIEW_NEEDED = "No implementation change, agent review not required"
 _MAX_DESCRIPTION = 140
-_REVIEWED_PREFIXES = ("product", "tests/component", "tests/scenarios")
+_REVIEWED_PREFIXES = ("implementation", "tests/component", "tests/scenarios")
 
 
 def _warn(message: str) -> None:

@@ -10,11 +10,11 @@ from pathlib import Path
 
 import yaml
 
-from leitwerk.config import factory_state_dir, load_product_profile
+from leitwerk.config import factory_state_dir, load_implementation_profile
 from leitwerk.fitness import run_fitness_checks
+from leitwerk.implementation import run_implementation_checks
 from leitwerk.models import BaselineLock, HoldoutFeedback, HoldoutManifest
 from leitwerk.podman import FORBIDDEN_ENV_KEYS
-from leitwerk.product import run_product_checks
 from leitwerk.ratchet import evaluate_ratchet
 from leitwerk.validate import sha256_file, validate_repo
 
@@ -168,11 +168,11 @@ def execute_holdout_manifest(
 ) -> dict[str, tuple[str, str]]:
     """Execute every declared holdout acceptance test against the concrete release candidate."""
     fallback_cmds: list[list[str]] = []
-    if (factory_state_dir(repo_root) / "config/product.toml").is_file():
-        fallback_cmds = load_product_profile(repo_root).commands.steps("holdout_test")
+    if (factory_state_dir(repo_root) / "config/implementation.toml").is_file():
+        fallback_cmds = load_implementation_profile(repo_root).commands.steps("holdout_test")
 
     env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV_KEYS}
-    env["LEITWERK_PRODUCT_ROOT"] = str(repo_root.resolve())
+    env["LEITWERK_IMPLEMENTATION_ROOT"] = str(repo_root.resolve())
     env["LEITWERK_HOLDOUT_ROOT"] = str(holdout_root.resolve())
     env["LC_ALL"] = "C"
     if artifact_path is not None and artifact_path.exists():
@@ -278,10 +278,10 @@ def run_exit_gate(
     artifact_sha: str | None = None
     artifact_path: Path | None = None
 
-    if (factory_state_dir(repo_root) / "config/product.toml").is_file():
-        profile = load_product_profile(repo_root)
+    if (factory_state_dir(repo_root) / "config/implementation.toml").is_file():
+        profile = load_implementation_profile(repo_root)
         if raw_holdout_outcomes is None and profile.commands.steps("build"):
-            build_rep = run_product_checks(
+            build_rep = run_implementation_checks(
                 repo_root,
                 stages=("build",),
                 in_container=in_container_build,
@@ -292,7 +292,7 @@ def run_exit_gate(
                     ok=False,
                     messages=["Release candidate build failed before holdout execution."],
                 )
-        artifact_rel = profile.product.artifact.strip()
+        artifact_rel = profile.implementation.artifact.strip()
         if artifact_rel:
             artifact_path = repo_root / artifact_rel
             if raw_holdout_outcomes is None and not artifact_path.exists():

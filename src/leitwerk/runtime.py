@@ -213,13 +213,11 @@ def build_bwrap_command(
             unlock_script = (
                 'mkdir -p "${HOME}/.local/share/keyrings" "${XDG_RUNTIME_DIR}"; '
                 'chmod 700 "${XDG_RUNTIME_DIR}"; '
-                'eval "$(printf \'factory-keyring\\n\' | '
+                "eval \"$(printf 'factory-keyring\\n' | "
                 'gnome-keyring-daemon --unlock --components=secrets 2>/dev/null || true)"; '
                 'exec "$@"'
             )
-            cmd.extend(
-                ["--", "dbus-run-session", "--", "sh", "-c", unlock_script, "_", *inner_cmd]
-            )
+            cmd.extend(["--", "dbus-run-session", "--", "sh", "-c", unlock_script, "_", *inner_cmd])
         else:
             cmd.extend(["--", "dbus-run-session", "--", *inner_cmd])
     else:

@@ -28,7 +28,7 @@ from leitwerk.config import (
     factory_state_dir,
     find_repo_root,
     load_budgets_config,
-    load_product_profile,
+    load_implementation_profile,
     load_role_cards,
     load_roles_config,
 )
@@ -50,6 +50,13 @@ from leitwerk.github import (
     set_issue_status,
     sync_status_issue,
     update_pr_body,
+)
+from leitwerk.implementation import (
+    CI_STAGES,
+    build_layered_images,
+    collect_implementation_steps,
+    run_format_stage,
+    run_implementation_checks,
 )
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
@@ -88,13 +95,6 @@ from leitwerk.podman import (
     podman_available,
     review_execution_lock,
     stage_workspace,
-)
-from leitwerk.product import (
-    CI_STAGES,
-    build_layered_images,
-    collect_product_steps,
-    run_format_stage,
-    run_product_checks,
 )
 from leitwerk.progress import ProgressReporter
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
@@ -272,9 +272,7 @@ def init(
     resolved_owner = forge_owner
     if resolved_owner is None:
         if interactive and resolved_forge != "none":
-            resolved_owner = str(
-                typer.prompt("Forge owner / handle (e.g. @hgn)", default="@owner")
-            )
+            resolved_owner = str(typer.prompt("Forge owner / handle (e.g. @hgn)", default="@owner"))
         else:
             resolved_owner = "@owner"
 
@@ -343,7 +341,7 @@ def upgrade(
     ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Upgrade Leitwerk-managed files without touching specs, product code, or custom skills."""
+    """Upgrade Leitwerk-managed files, leaving specs, implementation code and skills alone."""
     root = _root(repo_root)
     try:
         report = upgrade_project(root, leitwerk_ref=leitwerk_ref, force=force)
@@ -394,11 +392,17 @@ def doctor(
         check=False,
     )
     checks.append(("branch holdout/main", branch_proc.returncode == 0, "orphan holdout branch"))
-    has_product_toml = (factory_state_dir(root) / "config/product.toml").is_file()
-    format_steps = collect_product_steps(root, ("format",)) if has_product_toml else []
+    has_implementation_toml = (factory_state_dir(root) / "config/implementation.toml").is_file()
+    format_steps = (
+        collect_implementation_steps(root, ("format",)) if has_implementation_toml else []
+    )
     for _, argv in format_steps:
         checks.append(
-            (f"format: {argv[0]}", shutil.which(argv[0]) is not None, "product.toml format command")
+            (
+                f"format: {argv[0]}",
+                shutil.which(argv[0]) is not None,
+                "implementation.toml format command",
+            )
         )
 
     if shutil.which("gh") is not None and forge_is_github(root):
@@ -813,21 +817,21 @@ def bootstrap_skills(
     state_dir = factory_state_dir(root)
     state_rel = state_dir.relative_to(root).as_posix()
     language = "unconfigured"
-    if (state_dir / "config/product.toml").is_file():
-        language = load_product_profile(root).product.display_languages
+    if (state_dir / "config/implementation.toml").is_file():
+        language = load_implementation_profile(root).implementation.display_languages
     adrs = sorted(p.name for p in (root / "specs/adr").glob("[0-9][0-9][0-9][0-9]-*.md"))
     adr_hint = ", ".join(adrs) if adrs else "none yet"
     starter_prompt = (
         "Act as the `specifier` role (.agents/roles/specifier.md) and run the "
         "`bootstrap-skills` skill (.agents/skills/bootstrap-skills/SKILL.md). "
-        f"Detected product language: {language}. Existing ADRs: {adr_hint}. "
-        f"Read specs/hlr.yaml, specs/adr/*.md, {state_rel}/config/product.toml, and "
+        f"Detected implementation language: {language}. Existing ADRs: {adr_hint}. "
+        f"Read specs/hlr.yaml, specs/adr/*.md, {state_rel}/config/implementation.toml, and "
         ".agents/skills/ first. Interview me one question at a time with your "
         "recommended answer across all 5 branches (language idioms, security review "
         "OWASP/ASVS, domain invariants, verification/PBT/fuzzing, and token efficiency). "
         "Do not write any skill until I confirm. Audit any external skill against OWASP "
         "AST10, keep each SKILL.md <= 150 lines, wire every new skill into .agents/roles/, "
-        f"update {state_rel}/config/product.toml, and run `leitwerk validate`."
+        f"update {state_rel}/config/implementation.toml, and run `leitwerk validate`."
     )
     cmd = [
         "agy",
@@ -1254,7 +1258,7 @@ def ticket(
     progress.banner(
         f"Issue #{issue}: {issue_title}",
         goal=(
-            "Plan test-first slice, implement in product/, run fitness gate, "
+            "Plan test-first slice, implement in implementation/, run fitness gate, "
             "open PR, and pass independent review."
         ),
         runtime=budgets_cfg.container.runtime,
@@ -1315,7 +1319,7 @@ def ticket(
                     usage=plan_usage.format_compact(),
                     next_step=(
                         f"Start [2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] "
-                        "to build and test product/."
+                        "to build and test implementation/."
                     ),
                 )
     if dry_run:
@@ -1390,16 +1394,15 @@ def ticket(
             raise typer.Exit(code=2)
 
         t_impl = time.monotonic()
-        impl_prompt = (
-            f"Implement {issue_context}\n\nApproved plan:\n{json.dumps(plan_payload)}"
-            + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
+        impl_prompt = f"Implement {issue_context}\n\nApproved plan:\n{json.dumps(plan_payload)}" + (
+            f"\n\nFix these reviewer findings:\n{feedback}" if feedback else ""
         )
         max_it = loop_budget.max_iterations_per_ticket
         impl_goal = (
             f"Fix findings from previous attempt (attempt {attempt}/{max_it})."
             if feedback
             else (
-                f"Write tests and implement issue #{issue} in product/ "
+                f"Write tests and implement issue #{issue} in implementation/ "
                 f"(attempt {attempt}/{max_it})."
             )
         )
@@ -1535,7 +1538,7 @@ def ticket(
             )
 
         t_rev = time.monotonic()
-        files_hint = ", ".join(tracked_files) or "existing product files"
+        files_hint = ", ".join(tracked_files) or "existing implementation files"
         rev_prompt = (
             f"Review changes ({files_hint}) for:\n\n{issue_context}\n\n"
             "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
@@ -1855,7 +1858,7 @@ def task(
         cfg = roles_cfg.roles.get(role)
         tag = f"{cfg.adapter}/{cfg.model}" if cfg else "unknown"
         goal = (
-            "Implement bounded changes and tests inside product/."
+            "Implement bounded changes and tests inside implementation/."
             if role == "implementer"
             else "Audit fast-track diff against specs, fitness, and regression results."
         )
@@ -2089,8 +2092,8 @@ def build_containers_cmd(
         typer.echo(f"OK: {note}")
 
 
-@app.command("product-check")
-def product_check_cmd(
+@app.command("implementation-check")
+def implementation_check_cmd(
     stage: Annotated[
         list[str] | None,
         typer.Option(
@@ -2115,11 +2118,11 @@ def product_check_cmd(
     ] = "auto",
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Run configured polyglot commands from .leitwerk/config/product.toml."""
+    """Run configured polyglot commands from .leitwerk/config/implementation.toml."""
     root = _root(repo_root)
     stages = tuple(stage) if stage else CI_STAGES
     try:
-        report = run_product_checks(
+        report = run_implementation_checks(
             root,
             stages=stages,
             in_container=in_container,

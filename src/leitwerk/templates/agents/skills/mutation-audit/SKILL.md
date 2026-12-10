@@ -15,13 +15,13 @@ description: >-
    - `missing-boundary`: mutant alters an edge case (empty input, off-by-one, error exit code, ordering) not covered by tests.
    - `equivalent`: mutant cannot change observable behavior (dead branch or mathematically identical).
 3. For every `real-gap` and `missing-boundary`, specify:
-   - exact target test suite (`product/` unit vs `tests/component/`),
+   - exact target test suite (`implementation/` unit vs `tests/component/`),
    - exact `REQ-NNNN` linked to the gap,
    - minimal input and assertion that kills the mutant cleanly.
    *Done when:* every non-equivalent survivor has a concrete, non-tautological killing test proposal.
 
 ## Guardrails
-- Edit zero product or test files directly; emit actionable audit findings.
+- Edit zero implementation or test files directly; emit actionable audit findings.
 - Reject trivial coverage-padding tests that assert internal implementation details instead of behavior.
 
 ## Red Flags (stop and correct)

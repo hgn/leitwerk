@@ -1,7 +1,7 @@
 ---
 name: role-audit
 description: >-
-  Audit product and factory health across 5 perspectives (user, architecture,
+  Audit implementation and factory health across 5 perspectives (user, architecture,
   test, ops, anti-rot) and emit at most 5 prioritized decision findings.
 ---
 

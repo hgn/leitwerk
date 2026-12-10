@@ -524,7 +524,7 @@ def commit_and_open_ticket_pr(
     )
     if status.stdout.strip():
         clean_title = strip_ticket_prefix(issue_title)
-        subject = f"product: {clean_title.lower()}"[:72].rstrip(".")
+        subject = f"implementation: {clean_title.lower()}"[:72].rstrip(".")
         git_commit(
             repo_root,
             ["-s", "-m", subject, "-m", f"Closes #{issue_number}"],

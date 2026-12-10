@@ -3,7 +3,7 @@ role: specifier
 trigger: Grilling session started or requirement change requested
 mount_ro: [specs/hlr.yaml, specs/baseline.lock.json]
 mount_rw: [specs/glossary.yaml, specs/adr, specs/requirements.yaml, specs/spec.md]
-hidden: [product, tests/component, holdout]
+hidden: [implementation, tests/component, holdout]
 network: unrestricted
 skills: [grill-me, write-adr, derive-requirements, write-spec, bootstrap-skills]
 ---

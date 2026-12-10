@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES
 from leitwerk.validate import validate_changed_paths
 
@@ -49,7 +49,7 @@ class CommandStepResult:
 
 
 @dataclass
-class ProductCheckReport:
+class ImplementationCheckReport:
     ok: bool
     skipped: bool
     mode: str
@@ -153,22 +153,22 @@ def build_layered_images(
     return notes
 
 
-def collect_product_steps(
+def collect_implementation_steps(
     repo_root: Path,
     stages: Sequence[str] = CI_STAGES,
 ) -> list[tuple[str, list[str]]]:
-    profile = load_product_profile(repo_root)
+    profile = load_implementation_profile(repo_root)
     collected: list[tuple[str, list[str]]] = []
     for stage in stages:
         if stage not in ALL_STAGES:
-            msg = f"Unknown product check stage '{stage}'. Valid: {', '.join(ALL_STAGES)}"
+            msg = f"Unknown implementation check stage '{stage}'. Valid: {', '.join(ALL_STAGES)}"
             raise ValueError(msg)
         for argv in profile.commands.steps(stage):
             collected.append((stage, argv))
     return collected
 
 
-def build_product_check_container_cmd(
+def build_implementation_check_container_cmd(
     repo_root: Path,
     *,
     runtime: str,
@@ -201,23 +201,25 @@ def build_product_check_container_cmd(
     return cmd
 
 
-def run_product_checks(
+def run_implementation_checks(
     repo_root: Path,
     *,
     stages: Sequence[str] = CI_STAGES,
     in_container: bool = False,
     build_image: bool = False,
     runtime: str = "auto",
-) -> ProductCheckReport:
-    """Execute configured polyglot product.toml commands locally or inside the verify container."""
-    steps = collect_product_steps(repo_root, stages)
+) -> ImplementationCheckReport:
+    """Run the polyglot commands from implementation.toml locally or in the verify container."""
+    steps = collect_implementation_steps(repo_root, stages)
     mode = "container" if in_container else "host"
     if not steps:
-        return ProductCheckReport(
+        return ImplementationCheckReport(
             ok=True,
             skipped=True,
             mode=mode,
-            notes=["No product commands configured in product.toml; skipping product checks."],
+            notes=[
+                "No commands configured in implementation.toml; skipping implementation checks."
+            ],
         )
 
     if not in_container:
@@ -228,12 +230,15 @@ def run_product_checks(
             dur = time.monotonic() - t0
             results.append(CommandStepResult(stage, argv, proc.returncode, dur))
             if proc.returncode != 0:
-                return ProductCheckReport(ok=False, skipped=False, mode=mode, steps=results)
-        return ProductCheckReport(ok=True, skipped=False, mode=mode, steps=results)
+                return ImplementationCheckReport(ok=False, skipped=False, mode=mode, steps=results)
+        return ImplementationCheckReport(ok=True, skipped=False, mode=mode, steps=results)
 
     rt = resolve_container_runtime(runtime)
     if rt is None:
-        msg = f"Container runtime '{runtime}' is not available for --in-container product checks."
+        msg = (
+            f"Container runtime '{runtime}' is not available "
+            "for --in-container implementation checks."
+        )
         raise RuntimeError(msg)
 
     notes: list[str] = []
@@ -242,7 +247,7 @@ def run_product_checks(
 
     budgets = load_budgets_config(repo_root)
     allow_network = any(stage == "setup" for stage, _ in steps)
-    cmd = build_product_check_container_cmd(
+    cmd = build_implementation_check_container_cmd(
         repo_root,
         runtime=rt,
         verify_image=budgets.container.image_verify,
@@ -260,7 +265,7 @@ def run_product_checks(
             duration_seconds=dur,
         )
     ]
-    return ProductCheckReport(
+    return ImplementationCheckReport(
         ok=proc.returncode == 0,
         skipped=False,
         mode=f"container:{rt}",
@@ -294,10 +299,10 @@ def run_format_stage(repo_root: Path, role: str = "implementer") -> FormatReport
     Raises RuntimeError when a command fails or is missing, and PermissionError when the
     formatter modified a path the role may not write (same contract as the apply path guard).
     """
-    cfg_path = factory_state_dir(repo_root) / "config/product.toml"
+    cfg_path = factory_state_dir(repo_root) / "config/implementation.toml"
     if not cfg_path.is_file():
         return FormatReport()
-    profile = load_product_profile(repo_root)
+    profile = load_implementation_profile(repo_root)
     steps = profile.commands.steps("format")
     if not steps:
         return FormatReport()

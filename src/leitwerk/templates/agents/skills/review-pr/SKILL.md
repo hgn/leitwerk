@@ -29,7 +29,7 @@ Do not read the whole tree. Do not review code outside the change.
 
 ## Stage 2: Code and Test Quality
 1. Verify tests cover normal paths, error paths, and boundaries, carry explicit `REQ-*` tags, and are not tautologies.
-2. Verify code follows `.agents/rules/03-style-and-conventions.md` (target-language naming inside `product/`, minimal comments explaining why only, stdlib first, deterministic CLI output).
+2. Verify code follows `.agents/rules/03-style-and-conventions.md` (target-language naming inside `implementation/`, minimal comments explaining why only, stdlib first, deterministic CLI output).
 3. Verify fresh test, component-test, and lint evidence exists in the PR.
    *Done when:* all 7 DoD criteria are checked with exact file and line citations for every finding.
 

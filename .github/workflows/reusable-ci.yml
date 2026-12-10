@@ -43,7 +43,7 @@ jobs:
             "${LEITWERK[@]}" ratchet check --metrics-json '{"factory_validate_errors": 0.0}' --repo-root "$GITHUB_WORKSPACE"
           fi
 
-      - name: Run polyglot product checks inside project toolchain container
+      - name: Run polyglot implementation checks inside project toolchain container
         run: |
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
-            leitwerk product-check --in-container --build --runtime docker --repo-root "$GITHUB_WORKSPACE"
+            leitwerk implementation-check --in-container --build --runtime docker --repo-root "$GITHUB_WORKSPACE"

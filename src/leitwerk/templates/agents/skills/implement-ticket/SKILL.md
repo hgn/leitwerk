@@ -1,7 +1,7 @@
 ---
 name: implement-ticket
 description: >-
-  Implement one Feature Slice ticket in product/ using ticket-level test-first
+  Implement one Feature Slice ticket in implementation/ using ticket-level test-first
   discipline, systematic debugging on failure, and fresh verification before handoff.
 ---
 
@@ -9,16 +9,16 @@ description: >-
 
 ## Procedure
 1. Read the ticket, approved plan, linked `REQ-*`, `specs/glossary.yaml`, and relevant `specs/adr/*.md`.
-2. **Step 1 (Red):** Write the ticket tests covering all acceptance criteria in `product/` with explicit `REQ-*` tags. Run them and observe failure (`red`).
+2. **Step 1 (Red):** Write the ticket tests covering all acceptance criteria in `implementation/` with explicit `REQ-*` tags. Run them and observe failure (`red`).
    *Done when:* new ticket tests fail for the expected missing behavior (not syntax errors).
-3. **Step 2 (Green):** Implement a clean, cohesive solution strictly inside `allowed_paths` in `product/`, following all ADRs, glossary terms, and style rules.
+3. **Step 2 (Green):** Implement a clean, cohesive solution strictly inside `allowed_paths` in `implementation/`, following all ADRs, glossary terms, and style rules.
 4. **Step 3 (Debug if Red):** On any unexpected failure in unit tests or read-only `tests/component/`, switch immediately to `systematic-debugging`.
 5. **Step 4 (Refactor):** Remove duplication and keep comments minimal (why only) while tests remain green.
 6. **Step 5 (Verify):** Run `verification-before-completion` after the final edit.
    *Done when:* unit tests, `tests/component/`, and lint all exit 0 after the last edit.
 
 ## Guardrails
-- Write only inside `allowed_paths` in `product/`. Never edit `specs/`, `tests/component/`, or `.leitwerk/`.
+- Write only inside `allowed_paths` in `implementation/`. Never edit `specs/`, `tests/component/`, or `.leitwerk/`.
 - On any spec contradiction, emit `status: "halt"` with `kind: "clarification"`.
 
 ## Red Flags (stop immediately)

@@ -3,7 +3,7 @@ role: spec-auditor
 trigger: HLR changed (review-hlr) or before baseline freeze (consistency-check)
 mount_ro: [specs]
 mount_rw: []
-hidden: [product, tests/component, holdout]
+hidden: [implementation, tests/component, holdout]
 network: unrestricted
 skills: [review-hlr, consistency-check]
 ---

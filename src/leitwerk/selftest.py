@@ -54,7 +54,7 @@ def _clone_minimal_repo(src_root: Path, dst_root: Path) -> None:
     if legacy_readme.is_file():
         (dst_root / "factory").mkdir(parents=True, exist_ok=True)
         shutil.copy2(legacy_readme, dst_root / "factory/README.md")
-    (dst_root / "product").mkdir(parents=True, exist_ok=True)
+    (dst_root / "implementation").mkdir(parents=True, exist_ok=True)
     (dst_root / "tests/component").mkdir(parents=True, exist_ok=True)
     # Remove any real baseline lock so synthetic selftest mutations validate cleanly.
     lock_file = dst_root / "specs/baseline.lock.json"
@@ -90,7 +90,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
             and "--security-opt=no-new-privileges" in cmd
             and any(m.endswith(":/workspace/specs:ro") for m in cmd)
             and any(m.endswith(":/workspace/tests/component:ro") for m in cmd)
-            and any(m.endswith(":/workspace/product:rw") for m in cmd)
+            and any(m.endswith(":/workspace/implementation:rw") for m in cmd)
             and not any("holdout" in m for m in cmd)
         )
         ok_1 = (not has_git) and (not has_holdout) and token_blocked and hardened
@@ -108,17 +108,17 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
     comp_card = cards["component-test-author"]
     hold_card = cards["holdout-test-author"]
     blind_ok = (
-        "product" in comp_card.hidden
-        and "product" not in comp_card.mount_ro
-        and "product" not in comp_card.mount_rw
-        and "product" in hold_card.hidden
+        "implementation" in comp_card.hidden
+        and "implementation" not in comp_card.mount_ro
+        and "implementation" not in comp_card.mount_rw
+        and "implementation" in hold_card.hidden
         and "tests/component" in hold_card.hidden
-        and "product" not in hold_card.mount_ro
+        and "implementation" not in hold_card.mount_ro
         and "tests/component" not in hold_card.mount_ro
     )
     results.append(
         SelfTestCheck(
-            name="2. Blind test authors (component and holdout cannot see product/)",
+            name="2. Blind test authors (component and holdout cannot see implementation/)",
             status="PASS" if blind_ok else "FAIL",
             detail="Mount matrix isolates authors." if blind_ok else "Mount matrix violated.",
         )
@@ -211,7 +211,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
                     "-c",
                     "(! touch specs/hack 2>/dev/null) && "
                     "(! touch tests/component/hack 2>/dev/null) && "
-                    "[ ! -e holdout ] && [ ! -e .git ] && [ -z \"${GH_TOKEN:-}\" ]",
+                    '[ ! -e holdout ] && [ ! -e .git ] && [ -z "${GH_TOKEN:-}" ]',
                 ],
             )
             proc = subprocess.run(
@@ -239,15 +239,17 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
     bad_paths = validate_changed_paths(
         repo_root,
         "implementer",
-        ["product/ok.py", "specs/hlr.yaml", "tests/component/testx.py", "factory/cli.py"],
+        ["implementation/ok.py", "specs/hlr.yaml", "tests/component/testx.py", "factory/cli.py"],
     )
-    good_paths = validate_changed_paths(repo_root, "implementer", ["product/src/app.py"])
+    good_paths = validate_changed_paths(repo_root, "implementer", ["implementation/src/app.py"])
     path_ok = len(bad_paths) == 3 and len(good_paths) == 0
     results.append(
         SelfTestCheck(
             name="4. Host path guard (blocks specs/, tests/component/, factory/)",
             status="PASS" if path_ok else "FAIL",
-            detail="3/3 protected paths blocked; product/ allowed." if path_ok else str(bad_paths),
+            detail="3/3 protected paths blocked; implementation/ allowed."
+            if path_ok
+            else str(bad_paths),
         )
     )
 
@@ -299,7 +301,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
         _clone_minimal_repo(repo_root, tmp_repo)
         (tmp_repo / "AGENTS.md").write_text("\n".join(["x"] * 120) + "\n", encoding="utf-8")
         (tmp_repo / "specs/bad_name.txt").write_text("bad\n", encoding="utf-8")
-        (tmp_repo / "product/parser_test.go").write_text("package main\n", encoding="utf-8")
+        (tmp_repo / "implementation/parser_test.go").write_text("package main\n", encoding="utf-8")
         (tmp_repo / "specs/glossary.yaml").write_text(
             "terms:\n  - term: Requirement\n    definition: Binding rule\n"
             "    forbidden_aliases: [Wishitem]\n",
@@ -369,7 +371,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
 
         dry_stage = stage_workspace(tmp_repo, cards["implementer"])
         try:
-            (dry_stage.root / "rw/product/dummy.txt").write_text("ok\n", encoding="utf-8")
+            (dry_stage.root / "rw/implementation/dummy.txt").write_text("ok\n", encoding="utf-8")
             applied = apply_verified_changes(tmp_repo, cards["implementer"], dry_stage)
         finally:
             shutil.rmtree(dry_stage.root, ignore_errors=True)
@@ -397,7 +399,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
         dry_ok = (
             entry.ok
             and ticket.ok
-            and applied == ["product/dummy.txt"]
+            and applied == ["implementation/dummy.txt"]
             and no_leak
             and exit_pass.ok
             and (tmp_out / "evidence.json").is_file()

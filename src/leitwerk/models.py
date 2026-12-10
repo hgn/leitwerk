@@ -209,7 +209,7 @@ class CommandCheckRule(StrictModel):
     command: list[str] = Field(min_length=1)
 
 
-DEFAULT_FITNESS_SCAN_ROOTS: tuple[str, ...] = ("product", "tests/component")
+DEFAULT_FITNESS_SCAN_ROOTS: tuple[str, ...] = ("implementation", "tests/component")
 
 
 class FitnessConfig(StrictModel):
@@ -268,7 +268,7 @@ DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (
 CommandSpec = list[str] | list[list[str]]
 
 
-class ProductMeta(StrictModel):
+class ImplementationMeta(StrictModel):
     name: str = Field(min_length=1)
     language: str = "unconfigured"
     languages: list[str] = Field(default_factory=list)
@@ -288,7 +288,7 @@ class ProductMeta(StrictModel):
         return ", ".join(langs) if langs else "unconfigured"
 
 
-class ProductStaging(StrictModel):
+class ImplementationStaging(StrictModel):
     exclude_dirs: list[str] = Field(default_factory=list)
     keep_dirs: list[str] = Field(default_factory=list)
 
@@ -298,7 +298,7 @@ class ProductStaging(StrictModel):
         )
 
 
-class ProductCommands(StrictModel):
+class ImplementationCommands(StrictModel):
     setup: CommandSpec = Field(default_factory=list)
     build: CommandSpec = Field(default_factory=list)
     unit_test: CommandSpec = Field(default_factory=list)
@@ -321,15 +321,14 @@ class ProductCommands(StrictModel):
 
     def has_ci_commands(self) -> bool:
         return any(
-            bool(self.steps(s))
-            for s in ("setup", "lint", "build", "unit_test", "component_test")
+            bool(self.steps(s)) for s in ("setup", "lint", "build", "unit_test", "component_test")
         )
 
 
-class ProductProfile(StrictModel):
-    product: ProductMeta
-    staging: ProductStaging = Field(default_factory=ProductStaging)
-    commands: ProductCommands = Field(default_factory=ProductCommands)
+class ImplementationProfile(StrictModel):
+    implementation: ImplementationMeta
+    staging: ImplementationStaging = Field(default_factory=ImplementationStaging)
+    commands: ImplementationCommands = Field(default_factory=ImplementationCommands)
 
 
 class RatchetMetric(StrictModel):

@@ -42,7 +42,7 @@ class FastTrackResult:
 
 def slugify_task(text: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    return (slug[:36].rstrip("-") or "quick-task")
+    return slug[:36].rstrip("-") or "quick-task"
 
 
 def measure_changed_diff_lines(repo_root: Path, changed_files: list[str]) -> int:
@@ -131,7 +131,7 @@ def commit_fast_track_pr(
         check=False,
     )
     if staged_diff.returncode != 0:
-        subject = f"product: {title.strip().lower()}"[:72].rstrip(".")
+        subject = f"implementation: {title.strip().lower()}"[:72].rstrip(".")
         commit_args = ["-s", "-m", subject]
         if issue_number:
             commit_args.extend(["-m", f"Closes #{issue_number}"])
@@ -309,8 +309,7 @@ def run_fast_track_task(
                 status=str(impl_payload.get("status", "unknown")),
                 elapsed_seconds=time.monotonic() - t_impl,
                 detail=(
-                    f"Fast-track attempt {attempt}: "
-                    f"{str(impl_payload.get('summary', ''))[:320]}"
+                    f"Fast-track attempt {attempt}: {str(impl_payload.get('summary', ''))[:320]}"
                 ),
                 usage=impl_usage.format_compact(),
                 input_tokens=impl_usage.input_tokens or 0,

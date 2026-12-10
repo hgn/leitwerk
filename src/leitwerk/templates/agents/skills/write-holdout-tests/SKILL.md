@@ -2,13 +2,13 @@
 name: write-holdout-tests
 description: >-
   Author locked end-to-end acceptance tests on orphan branch holdout/main solely
-  from specs/ without viewing product or component tests.
+  from specs/ without viewing implementation or component tests.
 ---
 
 # Skill: Write Locked Holdout Acceptance Tests
 
 ## Input (physically isolated)
-- Only `specs/` (`:ro`) and `holdout/` (`:rw` on orphan branch `holdout/main`). `product/` and `tests/component/` do not exist here.
+- Only `specs/` (`:ro`) and `holdout/` (`:rw` on orphan branch `holdout/main`). `implementation/` and `tests/component/` do not exist here.
 
 ## Procedure
 1. Read `specs/hlr.yaml`, `specs/requirements.yaml`, and `specs/spec.md`.

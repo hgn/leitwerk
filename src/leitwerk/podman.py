@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
 from leitwerk.validate import sha256_file, validate_changed_paths
@@ -164,10 +164,10 @@ def persist_adapter_auth(staged: StagedWorkspace, adapter: str) -> None:
 
 
 def _resolve_staging_excludes(repo_root: Path) -> frozenset[str]:
-    cfg_path = factory_state_dir(repo_root) / "config/product.toml"
+    cfg_path = factory_state_dir(repo_root) / "config/implementation.toml"
     if cfg_path.is_file():
         try:
-            return load_product_profile(repo_root).staging.effective_excludes()
+            return load_implementation_profile(repo_root).staging.effective_excludes()
         except Exception:
             pass
     return frozenset(DEFAULT_STAGING_EXCLUDES)

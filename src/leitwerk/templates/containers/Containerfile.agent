@@ -1,5 +1,5 @@
 # Leitwerk-managed minimal base image for isolated agent runs (Rootless Podman).
-# Do NOT add product language toolchains here; put them in Containerfile.toolchain
+# Do NOT add implementation language toolchains here; put them in Containerfile.toolchain
 # so 'leitwerk upgrade' can update this base image without conflicts.
 FROM debian:bookworm-slim
 

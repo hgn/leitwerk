@@ -166,7 +166,7 @@ def run_fitness_checks(
         # 1. File size limit (prevents agent-generated god files)
         max_lines = cfg.size_limits.max_file_lines
         if (
-            rel.startswith("product/")
+            rel.startswith("implementation/")
             and not _matches_any_glob(rel, cfg.size_limits.exclude_globs)
             and line_count > max_lines
         ):

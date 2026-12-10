@@ -24,7 +24,7 @@ colors:
     fill: "#FEF3C7"
     border: "#B45309"
     badge_bg: "#FDE68A"
-    usage: "Model A (Gemini 4) builder roles and read/write product workspaces"
+    usage: "Model A (Gemini 4) builder roles and read/write implementation workspaces"
 
   verifier_and_contract:
     fill: "#C7DFFE"

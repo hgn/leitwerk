@@ -1,9 +1,9 @@
-# Polyglot product build, test, and staging profile.
+# Polyglot implementation build, test, and staging profile.
 # Populate after the tech-stack ADR is accepted (single or multiple languages).
 # Each command accepts either one command (["cargo", "test"]) or a list of commands
-# ([["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]).
+# ([["cargo", "test"], ["npm", "--prefix", "implementation/web", "test"]]).
 
-[product]
+[implementation]
 name = "{{project_name}}"
 languages = []
 artifact = ""
@@ -20,7 +20,7 @@ setup = []
 lint = []
 # Runs on the host after every implementer run, before fitness and review. Keep the matching
 # `--check` variant in lint so CI enforces it.
-# format = [["cargo", "fmt", "--manifest-path", "product/Cargo.toml", "--all"]]
+# format = [["cargo", "fmt", "--manifest-path", "implementation/Cargo.toml", "--all"]]
 build = []
 unit_test = []
 component_test = []

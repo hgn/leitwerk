@@ -38,7 +38,7 @@ def _is_holdout(rel: str) -> bool:
 
 
 def readable_paths(card: RoleCard) -> list[str]:
-    """Mounted product paths of the role, never holdout (it is not part of the work tree)."""
+    """Mounted implementation paths of the role, never holdout (it is not part of the work tree)."""
     return [p for p in (*card.mount_ro, *card.mount_rw) if not _is_holdout(p)]
 
 

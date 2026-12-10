@@ -3,7 +3,7 @@
 # deterministically across any language (Python, Rust, Go, TypeScript, C++, Java).
 
 # Directories scanned for line caps, pattern rules and secrets. Missing ones are skipped.
-scan_roots = ["product", "tests/component", "tests/scenarios"]
+scan_roots = ["implementation", "tests/component", "tests/scenarios"]
 
 [size_limits]
 max_file_lines = 600
@@ -17,15 +17,15 @@ block_secrets = true
 # [[boundary_rules]]
 # id = "ADR-0002-core-no-ui"
 # description = "Core domain must never import UI or CLI modules."
-# paths = ["product/src/core/**"]
+# paths = ["implementation/src/core/**"]
 # forbid_patterns = ["\\b(from|import|use|require)\\b.*\\b(ui|cli)\\b"]
 
 # Example anti-pattern rule:
 # [[pattern_rules]]
 # id = "no-rust-unwrap-in-src"
 # description = "Handle errors explicitly in production code."
-# paths = ["product/src/**/*.rs"]
-# exclude_paths = ["product/src/**/*_test.rs"]
+# paths = ["implementation/src/**/*.rs"]
+# exclude_paths = ["implementation/src/**/*_test.rs"]
 # forbid_patterns = ["\\.unwrap\\("]
 
 # Example native tool check (runs in 'leitwerk fitness' when configured):

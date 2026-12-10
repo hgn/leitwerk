@@ -8,7 +8,7 @@ description: >-
 # Skill: Exploratory Release QA
 
 ## Input (black-box)
-- Built release artifact plus `specs/hlr.yaml` and `specs/spec.md` (`:ro`). Zero access to `product/`, `tests/component/`, or `holdout/`.
+- Built release artifact plus `specs/hlr.yaml` and `specs/spec.md` (`:ro`). Zero access to `implementation/`, `tests/component/`, or `holdout/`.
 
 ## Procedure
 1. Run realistic end-to-end user journeys derived from `specs/hlr.yaml`.

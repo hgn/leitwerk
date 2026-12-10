@@ -3,7 +3,7 @@ role: exploratory-qa
 trigger: After release candidate build (optional)
 mount_ro: [specs/hlr.yaml, specs/spec.md]
 mount_rw: []
-hidden: [product, tests/component, holdout]
+hidden: [implementation, tests/component, holdout]
 network: unrestricted
 skills: [exploratory-qa]
 ---

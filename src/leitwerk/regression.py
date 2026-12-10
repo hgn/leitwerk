@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from leitwerk.config import factory_state_dir, load_product_profile
+from leitwerk.config import factory_state_dir, load_implementation_profile
 from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
 
 RunClass = Literal["passed", "behavioral_failure", "build_or_setup_error"]
@@ -51,8 +51,7 @@ class RegressionProbeResult:
     def format_for_reviewer(self) -> str:
         lines = [
             "### Independent Bugfix Regression Probe (Base vs. Fix)",
-            f"- **Verdict:** `{self.verdict}` "
-            f"(reproduction_verified={self.reproduction_verified})",
+            f"- **Verdict:** `{self.verdict}` (reproduction_verified={self.reproduction_verified})",
             f"- **Regression test files:** {', '.join(self.test_files) or 'none'}",
             f"- **Command:** `{' '.join(self.command) or 'unconfigured'}`",
         ]
@@ -122,8 +121,8 @@ def run_fail_to_pass_probe(
         )
 
     argv = list(test_command) if test_command else []
-    if not argv and (factory_state_dir(repo_root) / "config/product.toml").is_file():
-        steps = load_product_profile(repo_root).commands.steps("unit_test")
+    if not argv and (factory_state_dir(repo_root) / "config/implementation.toml").is_file():
+        steps = load_implementation_profile(repo_root).commands.steps("unit_test")
         if steps:
             argv = list(steps[0])
     if not argv:

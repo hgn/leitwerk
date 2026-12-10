@@ -1,5 +1,5 @@
-# Leitwerk-managed minimal verification base image (no AI, runs product checks and Exit Gate).
-# Do NOT add product language toolchains here; put them in Containerfile.toolchain
+# Leitwerk-managed minimal verification base image (no AI, runs implementation checks and Exit Gate).
+# Do NOT add implementation language toolchains here; put them in Containerfile.toolchain
 # so 'leitwerk upgrade' can update this base image without conflicts.
 FROM debian:bookworm-slim
 

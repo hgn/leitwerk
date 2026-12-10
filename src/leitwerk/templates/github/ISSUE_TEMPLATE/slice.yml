@@ -20,8 +20,8 @@ body:
   - type: input
     id: allowed-paths
     attributes:
-      label: Allowed write paths (inside product/)
-      placeholder: product/src/..., product/tests/...
+      label: Allowed write paths (inside implementation/)
+      placeholder: implementation/src/..., implementation/tests/...
     validations:
       required: true
   - type: textarea

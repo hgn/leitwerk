@@ -14,7 +14,7 @@ from leitwerk.config import (
     factory_state_dir,
     load_budgets_config,
     load_fitness_config,
-    load_product_profile,
+    load_implementation_profile,
     load_role_cards,
     load_roles_config,
     parse_yaml_frontmatter,
@@ -78,11 +78,7 @@ def validate_filenames(repo_root: Path, report: ValidationReport) -> None:
             path = base / name
             rel = path.relative_to(repo_root)
             is_factory_owned = len(rel.parts) == 1 or rel.parts[0] in FACTORY_OWNED_ROOTS
-            if (
-                is_factory_owned
-                and "_" in path.name
-                and path.name not in ALLOWED_UNDERSCORE_NAMES
-            ):
+            if is_factory_owned and "_" in path.name and path.name not in ALLOWED_UNDERSCORE_NAMES:
                 report.errors.append(f"Filename uses underscore (use hyphen): {rel.as_posix()}")
             if (
                 len(rel.parts) >= 2
@@ -177,9 +173,7 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
             report.errors.append(f"Role card '{role_name}' has no assigned skills")
         for skill in card.skills:
             if skill not in available_skills:
-                report.errors.append(
-                    f"Role card '{role_name}' references missing skill '{skill}'"
-                )
+                report.errors.append(f"Role card '{role_name}' references missing skill '{skill}'")
             else:
                 assigned_skills.add(skill)
 
@@ -248,9 +242,7 @@ def validate_specs(repo_root: Path, report: ValidationReport) -> None:
 
     if req_file.requirements:
         for missing in sorted(hlr_ids - covered_hlrs):
-            report.errors.append(
-                f"{missing} has no derived requirement in specs/requirements.yaml"
-            )
+            report.errors.append(f"{missing} has no derived requirement in specs/requirements.yaml")
 
         spec_text = spec_md_path.read_text(encoding="utf-8")
         for req_id in sorted(req_ids):
@@ -305,15 +297,15 @@ def validate_specs(repo_root: Path, report: ValidationReport) -> None:
 
 def validate_registries(repo_root: Path, report: ValidationReport) -> None:
     state_dir = factory_state_dir(repo_root)
-    product_profile_path = state_dir / "config/product.toml"
-    if not product_profile_path.is_file():
-        report.errors.append(f"Product profile missing: {product_profile_path}")
+    implementation_profile_path = state_dir / "config/implementation.toml"
+    if not implementation_profile_path.is_file():
+        report.errors.append(f"Implementation profile missing: {implementation_profile_path}")
     else:
         report.checked_files += 1
         try:
-            load_product_profile(repo_root)
+            load_implementation_profile(repo_root)
         except Exception as exc:
-            report.errors.append(f"Invalid product.toml: {exc}")
+            report.errors.append(f"Invalid implementation.toml: {exc}")
 
     fitness_path = state_dir / "config/fitness.toml"
     if fitness_path.is_file():

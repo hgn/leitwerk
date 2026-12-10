@@ -14,7 +14,7 @@ Treat the context window as scarce RAM. Load only high-signal lines and keep com
 1. **Locate before reading:** Use `rg --files` or `rg -n "<symbol>"` to find exact file paths and line numbers before opening any file.
 2. **Read narrow slices:** Read only the relevant line range (for example `sed -n '1,80p'`), never dump large files or full test suites when only one function or failure matters.
 3. **Never re-read unchanged files:** Keep notes from your first read instead of printing the same file twice.
-4. **Stay inside ticket scope:** Read only the `REQ-*`, ADRs, and product files referenced by the current ticket.
+4. **Stay inside ticket scope:** Read only the `REQ-*`, ADRs, and implementation files referenced by the current ticket.
 
 ## Rules for Running Commands and Tests
 1. **Use quiet, short-traceback flags:** Run tests with compact output (for example `pytest -q --tb=short --no-header`, `go test ./...`, `cargo test -q`).

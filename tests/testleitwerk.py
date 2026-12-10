@@ -32,7 +32,7 @@ from leitwerk.autopilot import (
 from leitwerk.cli import app as cli_app
 from leitwerk.config import (
     load_budgets_config,
-    load_product_profile,
+    load_implementation_profile,
     load_role_cards,
     load_roles_config,
 )
@@ -52,6 +52,13 @@ from leitwerk.github import (
     open_clarification_issue,
     resolve_decision_assignee,
     validate_slices_dag,
+)
+from leitwerk.implementation import (
+    ALL_STAGES,
+    CI_STAGES,
+    build_implementation_check_container_cmd,
+    run_format_stage,
+    run_implementation_checks,
 )
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.mergegate import (
@@ -75,7 +82,7 @@ from leitwerk.metrics import (
 from leitwerk.models import (
     AdrFrontmatter,
     HlrFile,
-    ProductCommands,
+    ImplementationCommands,
     RoleModelConfig,
     strip_ticket_prefix,
 )
@@ -87,13 +94,6 @@ from leitwerk.podman import (
     build_podman_command,
     persist_adapter_auth,
     stage_workspace,
-)
-from leitwerk.product import (
-    ALL_STAGES,
-    CI_STAGES,
-    build_product_check_container_cmd,
-    run_format_stage,
-    run_product_checks,
 )
 from leitwerk.regression import run_fail_to_pass_probe
 from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
@@ -190,9 +190,10 @@ def test_upgrade_updates_unmodified_and_preserves_local_edits(demo_project: Path
         encoding="utf-8",
     )
 
-    product_toml = demo_project / ".leitwerk/config/product.toml"
-    product_toml.write_text(
-        '[product]\nname = "demo-project"\nlanguage = "rust"\nartifact = "product/target/app"\n',
+    implementation_toml = demo_project / ".leitwerk/config/implementation.toml"
+    implementation_toml.write_text(
+        '[implementation]\nname = "demo-project"\nlanguage = "rust"\n'
+        'artifact = "implementation/target/app"\n',
         encoding="utf-8",
     )
 
@@ -202,7 +203,7 @@ def test_upgrade_updates_unmodified_and_preserves_local_edits(demo_project: Path
     assert ".agents/roles/implementer.md" not in up.updated
     assert custom_note in role_card.read_text(encoding="utf-8")
     assert custom_skill.is_file()
-    assert 'language = "rust"' in product_toml.read_text(encoding="utf-8")
+    assert 'language = "rust"' in implementation_toml.read_text(encoding="utf-8")
     assert "@v0.2.0" in (demo_project / ".github/workflows/pr-gate.yml").read_text(encoding="utf-8")
 
     # Simulate an upstream change to a locally modified file by mutating managed-files.json
@@ -369,19 +370,19 @@ def test_podman_staging_forbids_secrets_and_protects_paths(demo_project: Path) -
 
         violations = validate_changed_paths(demo_project, "implementer", ["specs/hlr.yaml"])
         assert len(violations) == 1
-        assert validate_changed_paths(demo_project, "implementer", ["product/foo.py"]) == []
+        assert validate_changed_paths(demo_project, "implementer", ["implementation/foo.py"]) == []
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
 
 
-def test_apply_verified_changes_only_touches_product(demo_project: Path) -> None:
+def test_apply_verified_changes_only_touches_implementation(demo_project: Path) -> None:
     card = load_role_cards(demo_project)["implementer"]
     staged = stage_workspace(demo_project, card)
     try:
-        (staged.root / "rw/product/hello.txt").write_text("hi\n", encoding="utf-8")
+        (staged.root / "rw/implementation/hello.txt").write_text("hi\n", encoding="utf-8")
         applied = apply_verified_changes(demo_project, card, staged)
-        assert applied == ["product/hello.txt"]
-        assert (demo_project / "product/hello.txt").read_text(encoding="utf-8") == "hi\n"
+        assert applied == ["implementation/hello.txt"]
+        assert (demo_project / "implementation/hello.txt").read_text(encoding="utf-8") == "hi\n"
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
 
@@ -407,7 +408,7 @@ def test_loop_dependency_and_strikes() -> None:
 
     structured = StrikeTracker(max_strikes=3)
     finding: list[dict[str, object]] = [
-        {"rule_or_req": "REQ-0004", "location": "product/parser.go:18"}
+        {"rule_or_req": "REQ-0004", "location": "implementation/parser.go:18"}
     ]
     assert structured.record_findings("GH-9", finding, "First phrasing of error") == (1, False)
     assert structured.record_findings("GH-9", finding, "Completely reworded summary") == (2, False)
@@ -488,18 +489,16 @@ def test_selftest_passes_when_baseline_lock_exists(demo_project: Path) -> None:
     assert not failures, f"Selftest failed with frozen baseline lock: {failures}"
 
 
-def test_create_slice_issues_validates_dag_and_dry_run(
-    demo_project: Path, tmp_path: Path
-) -> None:
+def test_create_slice_issues_validates_dag_and_dry_run(demo_project: Path, tmp_path: Path) -> None:
     valid_file = tmp_path / "slices.json"
     valid_file.write_text(
         '{"slices": ['
         '{"slug": "tracer", "title": "Tracer bullet", "req_ids": ["REQ-0001"], '
         '"depends_on": [], "acceptance_criteria": ["exits 0"], '
-        '"test_seam": "CLI", "allowed_paths": ["product/src"]},'
+        '"test_seam": "CLI", "allowed_paths": ["implementation/src"]},'
         '{"slug": "next", "title": "Second slice", "req_ids": ["REQ-0002"], '
         '"depends_on": ["tracer"], "acceptance_criteria": ["parses file"], '
-        '"test_seam": "CLI", "allowed_paths": ["product/src"]}'
+        '"test_seam": "CLI", "allowed_paths": ["implementation/src"]}'
         "]}\n",
         encoding="utf-8",
     )
@@ -529,7 +528,7 @@ def test_execution_journal_format() -> None:
         "7",
         "ticket/gh-7",
         1,
-        ["product/src/app.py"],
+        ["implementation/src/app.py"],
         [
             JournalStep(
                 "planner",
@@ -621,16 +620,16 @@ def test_role_schema_roundtrips_through_adapters(demo_project: Path) -> None:
             "status": "ok",
             "summary": "Add parser tracer bullet",
             "req_ids": ["REQ-0001"],
-            "red_tests": ["product/parser_test.go::TestParseValid"],
-            "product_edits": ["product/parser.go"],
+            "red_tests": ["implementation/parser_test.go::TestParseValid"],
+            "implementation_edits": ["implementation/parser.go"],
             "verify_commands": ["go test ./..."],
             "risks": ["edge-case unicode"],
         }
     )
     plan_res, _ = agy.parse_output_with_usage("planner", plan_json, schema_path=plan_schema)
     plan_dump = plan_res.model_dump(mode="json")
-    assert plan_dump["red_tests"] == ["product/parser_test.go::TestParseValid"]
-    assert plan_dump["product_edits"] == ["product/parser.go"]
+    assert plan_dump["red_tests"] == ["implementation/parser_test.go::TestParseValid"]
+    assert plan_dump["implementation_edits"] == ["implementation/parser.go"]
     assert plan_dump["verify_commands"] == ["go test ./..."]
 
     impl_schema = demo_project / ".agents/skills/implement-ticket/schema.json"
@@ -641,12 +640,12 @@ def test_role_schema_roundtrips_through_adapters(demo_project: Path) -> None:
             "kind": "handoff",
             "summary": "Implemented parser slice with green tests",
             "req_ids": ["REQ-0001"],
-            "changed_files": ["product/parser.go", "product/parser_test.go"],
+            "changed_files": ["implementation/parser.go", "implementation/parser_test.go"],
         }
     )
     impl_res = agy.parse_output("implementer", impl_json, schema_path=impl_schema)
     assert impl_res.status == "ok"
-    assert impl_res.changed_files == ["product/parser.go", "product/parser_test.go"]
+    assert impl_res.changed_files == ["implementation/parser.go", "implementation/parser_test.go"]
 
     review_schema = demo_project / ".agents/skills/review-pr/schema.json"
     claude_wrapper = json.dumps(
@@ -668,7 +667,7 @@ def test_role_schema_roundtrips_through_adapters(demo_project: Path) -> None:
                         "id": "F-1",
                         "stage": "code-quality",
                         "severity": "minor",
-                        "location": "product/parser.go:12",
+                        "location": "implementation/parser.go:12",
                         "rule_or_req": "03-style",
                         "expected": "Check error return",
                         "actual": "Ignored error",
@@ -729,35 +728,38 @@ def test_dispatch_workflow_wires_ticket_and_run_modes(demo_project: Path) -> Non
     assert "pull-requests: write" in wf
 
 
-def test_language_agnostic_product_profiles_go_and_typescript(tmp_path: Path) -> None:
+def test_language_agnostic_implementation_profiles_go_and_typescript(tmp_path: Path) -> None:
     go_repo = tmp_path / "go-cli"
     init_project(go_repo, project_name="go-cli", codeowner="@dev")
-    (go_repo / "product/parser_test.go").parent.mkdir(parents=True, exist_ok=True)
-    (go_repo / "product/parser_test.go").write_text("package main\n", encoding="utf-8")
+    (go_repo / "implementation/parser_test.go").parent.mkdir(parents=True, exist_ok=True)
+    (go_repo / "implementation/parser_test.go").write_text("package main\n", encoding="utf-8")
     (go_repo / "tests/component/cli_smoke_test.go").parent.mkdir(parents=True, exist_ok=True)
     (go_repo / "tests/component/cli_smoke_test.go").write_text("package comp\n", encoding="utf-8")
-    (go_repo / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "go-cli"\nlanguage = "go"\nartifact = "product/bin/cli"\n\n'
-        '[commands]\nbuild = ["go", "build", "-o", "product/bin/cli", "./product"]\n'
-        'unit_test = ["go", "test", "./product/..."]\n'
+    (go_repo / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "go-cli"\nlanguage = "go"\n'
+        'artifact = "implementation/bin/cli"\n\n'
+        '[commands]\nbuild = ["go", "build", "-o", "implementation/bin/cli", "./implementation"]\n'
+        'unit_test = ["go", "test", "./implementation/..."]\n'
         'component_test = ["go", "test", "./tests/component/..."]\n'
         'holdout_test = ["go", "test", "./holdout/..."]\n'
         'lint = ["golangci-lint", "run"]\n',
         encoding="utf-8",
     )
     go_report = validate_repo(go_repo)
-    assert go_report.ok, f"Go product failed validation: {go_report.errors}"
-    go_profile = load_product_profile(go_repo)
-    assert go_profile.product.language == "go"
-    assert go_profile.commands.unit_test == ["go", "test", "./product/..."]
+    assert go_report.ok, f"Go implementation failed validation: {go_report.errors}"
+    go_profile = load_implementation_profile(go_repo)
+    assert go_profile.implementation.language == "go"
+    assert go_profile.commands.unit_test == ["go", "test", "./implementation/..."]
 
     ts_repo = tmp_path / "ts-svc"
     init_project(ts_repo, project_name="ts-svc", codeowner="@dev")
-    (ts_repo / "product/src/user_service.test.ts").parent.mkdir(parents=True, exist_ok=True)
-    (ts_repo / "product/src/user_service.test.ts").write_text("export {};\n", encoding="utf-8")
-    (ts_repo / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "ts-svc"\nlanguage = "typescript"\n'
-        'artifact = "product/dist/index.js"\n\n'
+    (ts_repo / "implementation/src/user_service.test.ts").parent.mkdir(parents=True, exist_ok=True)
+    (ts_repo / "implementation/src/user_service.test.ts").write_text(
+        "export {};\n", encoding="utf-8"
+    )
+    (ts_repo / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "ts-svc"\nlanguage = "typescript"\n'
+        'artifact = "implementation/dist/index.js"\n\n'
         '[commands]\nbuild = ["npm", "run", "build"]\n'
         'unit_test = ["npm", "test"]\n'
         'component_test = ["npm", "run", "test:component"]\n'
@@ -766,8 +768,8 @@ def test_language_agnostic_product_profiles_go_and_typescript(tmp_path: Path) ->
         encoding="utf-8",
     )
     ts_report = validate_repo(ts_repo)
-    assert ts_report.ok, f"TypeScript product failed validation: {ts_report.errors}"
-    assert load_product_profile(ts_repo).product.language == "typescript"
+    assert ts_report.ok, f"TypeScript implementation failed validation: {ts_report.errors}"
+    assert load_implementation_profile(ts_repo).implementation.language == "typescript"
 
     (ts_repo / "specs/bad_spec.md").write_text("# Bad\n", encoding="utf-8")
     bad_report = validate_repo(ts_repo)
@@ -824,7 +826,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
         if role == "implementer":
             return (
                 {"status": "ok", "summary": "built slice"},
-                ["product/app.py"],
+                ["implementation/app.py"],
                 UsageMetrics(),
             )
         msg = "role 'reviewer' exceeded timeout (600s)."
@@ -853,9 +855,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
     assert len(pr_comments) == 1
 
 
-def test_status_text_mermaid_and_html_dashboard(
-    demo_project: Path, tmp_path: Path
-) -> None:
+def test_status_text_mermaid_and_html_dashboard(demo_project: Path, tmp_path: Path) -> None:
     snap = collect_project_snapshot(
         demo_project,
         include_github=False,
@@ -903,29 +903,29 @@ def test_bootstrap_skills_dry_run_and_ast10_validator(demo_project: Path) -> Non
     assert any("AST10 unsafe skill pattern" in err for err in bad_report.errors)
 
 
-def test_polyglot_product_profile_and_staging_excludes(demo_project: Path) -> None:
-    (demo_project / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "demo-project"\nlanguages = ["rust", "typescript"]\n'
-        'artifact = "product/target/release/demo"\n\n'
+def test_polyglot_implementation_profile_and_staging_excludes(demo_project: Path) -> None:
+    (demo_project / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "demo-project"\nlanguages = ["rust", "typescript"]\n'
+        'artifact = "implementation/target/release/demo"\n\n'
         '[staging]\nexclude_dirs = ["vendor_cache"]\nkeep_dirs = ["_build"]\n\n'
-        '[commands]\nsetup = [["npm", "--prefix", "product/web", "ci"]]\n'
-        'lint = [["cargo", "clippy"], ["npm", "--prefix", "product/web", "run", "lint"]]\n'
-        'build = [["cargo", "build"], ["npm", "--prefix", "product/web", "run", "build"]]\n'
-        'unit_test = [["cargo", "test"], ["npm", "--prefix", "product/web", "test"]]\n',
+        '[commands]\nsetup = [["npm", "--prefix", "implementation/web", "ci"]]\n'
+        'lint = [["cargo", "clippy"], ["npm", "--prefix", "implementation/web", "run", "lint"]]\n'
+        'build = [["cargo", "build"], ["npm", "--prefix", "implementation/web", "run", "build"]]\n'
+        'unit_test = [["cargo", "test"], ["npm", "--prefix", "implementation/web", "test"]]\n',
         encoding="utf-8",
     )
-    profile = load_product_profile(demo_project)
-    assert profile.product.display_languages == "rust, typescript"
+    profile = load_implementation_profile(demo_project)
+    assert profile.implementation.display_languages == "rust, typescript"
     assert profile.commands.has_ci_commands() is True
     assert len(profile.commands.steps("build")) == 2
 
     # Populate source files alongside heavy build/cache trees
     for rel, body in (
-        ("product/src/main.rs", "fn main() {}\n"),
-        ("product/node_modules/pkg/index.js", "module.exports = {};\n"),
-        ("product/target/debug/demo", "binary\n"),
-        ("product/vendor_cache/blob.bin", "cached\n"),
-        ("product/_build/kept.txt", "keep\n"),
+        ("implementation/src/main.rs", "fn main() {}\n"),
+        ("implementation/node_modules/pkg/index.js", "module.exports = {};\n"),
+        ("implementation/target/debug/demo", "binary\n"),
+        ("implementation/vendor_cache/blob.bin", "cached\n"),
+        ("implementation/_build/kept.txt", "keep\n"),
     ):
         p = demo_project / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -934,7 +934,7 @@ def test_polyglot_product_profile_and_staging_excludes(demo_project: Path) -> No
     card = load_role_cards(demo_project)["implementer"]
     staged = stage_workspace(demo_project, card)
     try:
-        rw_prod = staged.root / "rw/product"
+        rw_prod = staged.root / "rw/implementation"
         assert (rw_prod / "src/main.rs").is_file()
         assert (rw_prod / "_build/kept.txt").is_file()
         assert not (rw_prod / "node_modules").exists()
@@ -949,23 +949,23 @@ def test_polyglot_product_profile_and_staging_excludes(demo_project: Path) -> No
         (rw_prod / "src/lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
 
         applied = apply_verified_changes(demo_project, card, staged)
-        assert applied == ["product/src/lib.rs"]
-        assert (demo_project / "product/src/lib.rs").is_file()
-        assert not (demo_project / "product/target/release/app").exists()
-        assert not (demo_project / "product/node_modules/newpkg").exists()
+        assert applied == ["implementation/src/lib.rs"]
+        assert (demo_project / "implementation/src/lib.rs").is_file()
+        assert not (demo_project / "implementation/target/release/app").exists()
+        assert not (demo_project / "implementation/node_modules/newpkg").exists()
     finally:
         shutil.rmtree(staged.root, ignore_errors=True)
 
 
-def test_product_check_skips_empty_runs_polyglot_and_builds_container_cmd(
+def test_implementation_check_skips_empty_runs_polyglot_and_builds_container_cmd(
     demo_project: Path,
 ) -> None:
-    empty_report = run_product_checks(demo_project)
+    empty_report = run_implementation_checks(demo_project)
     assert empty_report.ok is True
     assert empty_report.skipped is True
 
-    (demo_project / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "demo-project"\nlanguages = ["python", "rust"]\n\n'
+    (demo_project / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "demo-project"\nlanguages = ["python", "rust"]\n\n'
         "[commands]\n"
         'lint = [["python3", "-c", "print(\'lint-1\')"], ["python3", "-c", "print(\'lint-2\')"]]\n'
         'build = ["python3", "-c", "print(\'build-ok\')"]\n'
@@ -973,13 +973,13 @@ def test_product_check_skips_empty_runs_polyglot_and_builds_container_cmd(
         encoding="utf-8",
     )
     runner = CliRunner()
-    res_ok = runner.invoke(cli_app, ["product-check", "--repo-root", str(demo_project)])
+    res_ok = runner.invoke(cli_app, ["implementation-check", "--repo-root", str(demo_project)])
     assert res_ok.exit_code == 0, res_ok.stdout
     assert "[PASS] lint" in res_ok.stdout
     assert "[PASS] build" in res_ok.stdout
     assert "[PASS] unit_test" in res_ok.stdout
 
-    podman_cmd = build_product_check_container_cmd(
+    podman_cmd = build_implementation_check_container_cmd(
         demo_project,
         runtime="podman",
         verify_image="localhost/demo-project-verify:latest",
@@ -989,7 +989,7 @@ def test_product_check_skips_empty_runs_polyglot_and_builds_container_cmd(
     assert "--userns=keep-id" in podman_cmd
     assert "--network=none" in podman_cmd
 
-    docker_cmd = build_product_check_container_cmd(
+    docker_cmd = build_implementation_check_container_cmd(
         demo_project,
         runtime="docker",
         verify_image="localhost/demo-project-verify:latest",
@@ -1000,14 +1000,14 @@ def test_product_check_skips_empty_runs_polyglot_and_builds_container_cmd(
     assert "--network=none" not in docker_cmd
 
     # Failing step must stop fail-fast with exit code 1
-    (demo_project / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "demo-project"\nlanguages = ["rust"]\n\n'
+    (demo_project / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "demo-project"\nlanguages = ["rust"]\n\n'
         "[commands]\n"
         'lint = ["python3", "-c", "import sys; sys.exit(7)"]\n'
         'unit_test = ["python3", "-c", "print(\'should-not-run\')"]\n',
         encoding="utf-8",
     )
-    res_fail = runner.invoke(cli_app, ["product-check", "--repo-root", str(demo_project)])
+    res_fail = runner.invoke(cli_app, ["implementation-check", "--repo-root", str(demo_project)])
     assert res_fail.exit_code == 1
     assert "[FAIL(7)] lint" in res_fail.stdout
     assert "should-not-run" not in res_fail.stdout
@@ -1049,9 +1049,7 @@ def test_flight_level_config_roundtrip_and_cli(demo_project: Path) -> None:
     assert res_manual_fly.exit_code == 2
     assert "Flight level is 'manual'" in res_manual_fly.stdout
 
-    res_queue = runner.invoke(
-        cli_app, ["flight-level", "queue", "--repo-root", str(demo_project)]
-    )
+    res_queue = runner.invoke(cli_app, ["flight-level", "queue", "--repo-root", str(demo_project)])
     assert res_queue.exit_code == 0, res_queue.stdout
     cfg_q = load_budgets_config(demo_project).flight
     assert cfg_q.level == "queue"
@@ -1071,9 +1069,7 @@ def test_flight_level_config_roundtrip_and_cli(demo_project: Path) -> None:
     snap = collect_project_snapshot(demo_project, include_github=False)
     assert "Flight level: fleet (parallel=3)" in format_status_text(snap)
 
-    res_back = runner.invoke(
-        cli_app, ["flight-level", "manual", "--repo-root", str(demo_project)]
-    )
+    res_back = runner.invoke(cli_app, ["flight-level", "manual", "--repo-root", str(demo_project)])
     assert res_back.exit_code == 0
     assert load_budgets_config(demo_project).flight.level == "manual"
 
@@ -1085,7 +1081,7 @@ def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
             "title": "Parse ReqIF XML",
             "req_ids": ["REQ-0001"],
             "depends_on": ["cli-boot"],
-            "allowed_paths": ["product/src/parser", "product/tests/parser"],
+            "allowed_paths": ["implementation/src/parser", "implementation/tests/parser"],
             "acceptance_criteria": ["parses valid ReqIF"],
             "test_seam": "CLI",
         }
@@ -1101,17 +1097,24 @@ def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
     )
     assert parsed.slug == "parser-core"
     assert parsed.depends_on == ("cli-boot",)
-    assert parsed.allowed_paths == ("product/src/parser", "product/tests/parser")
+    assert parsed.allowed_paths == ("implementation/src/parser", "implementation/tests/parser")
 
-    assert paths_overlap(("product/src/parser",), ("product/src/ui",)) is False
-    assert paths_overlap(("product/src",), ("product/src/cli.py",)) is True
-    assert paths_overlap((), ("product/src/ui",)) is True
+    assert paths_overlap(("implementation/src/parser",), ("implementation/src/ui",)) is False
+    assert paths_overlap(("implementation/src",), ("implementation/src/cli.py",)) is True
+    assert paths_overlap((), ("implementation/src/ui",)) is True
 
     tickets = [
-        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("product/core",)),
-        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("product/ui",)),
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",)),
+        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("implementation/ui",)),
         SliceTicket(
-            "3", "Core Ext", "core-ext", "OPEN", ("type:slice",), "", (), ("product/core/ext",)
+            "3",
+            "Core Ext",
+            "core-ext",
+            "OPEN",
+            ("type:slice",),
+            "",
+            (),
+            ("implementation/core/ext",),
         ),
         SliceTicket(
             "4",
@@ -1121,7 +1124,7 @@ def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
             ("type:slice",),
             "",
             ("core", "ui"),
-            ("product/app",),
+            ("implementation/app",),
         ),
         SliceTicket(
             "5",
@@ -1131,7 +1134,7 @@ def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
             ("type:slice", "gate:halt"),
             "",
             ("core",),
-            ("product/docs",),
+            ("implementation/docs",),
         ),
     ]
     waves, blocked = plan_execution_waves(tickets, max_parallel=3, check_path_disjoint=True)
@@ -1149,8 +1152,8 @@ def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: P
     update_flight_config(demo_project, level="fleet", max_parallel=2, auto_merge=True)
 
     sample = [
-        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("product/core",)),
-        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("product/ui",)),
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",)),
+        SliceTicket("2", "UI", "ui", "OPEN", ("type:slice",), "", (), ("implementation/ui",)),
     ]
     seen_worktrees: list[Path] = []
 
@@ -1255,15 +1258,15 @@ def test_bwrap_command_builder_and_live_kernel_isolation(
                     "-c",
                     "(! touch /workspace/specs/hack 2>/dev/null) && "
                     "[ ! -e /workspace/.git ] && [ ! -e /workspace/holdout ] && "
-                    "[ -z \"${GH_TOKEN:-}\" ] && "
-                    "printf 'ok-bwrap\\n' > /workspace/product/from-bwrap.txt",
+                    '[ -z "${GH_TOKEN:-}" ] && '
+                    "printf 'ok-bwrap\\n' > /workspace/implementation/from-bwrap.txt",
                 ],
             )
             proc = subprocess.run(live_cmd, capture_output=True, text=True, check=False)
             assert proc.returncode == 0, proc.stderr
             applied = apply_verified_changes(demo_project, card, staged)
-            assert applied == ["product/from-bwrap.txt"]
-            assert (demo_project / "product/from-bwrap.txt").read_text(encoding="utf-8") == (
+            assert applied == ["implementation/from-bwrap.txt"]
+            assert (demo_project / "implementation/from-bwrap.txt").read_text(encoding="utf-8") == (
                 "ok-bwrap\n"
             )
 
@@ -1330,8 +1333,8 @@ def test_unboxed_workspace_soft_guards_and_live_selftest(
                 "sh",
                 "-c",
                 "(! touch specs/hack 2>/dev/null) && "
-                "[ ! -e .git ] && [ ! -e holdout ] && [ -z \"${GH_TOKEN:-}\" ] && "
-                "printf 'ok-unboxed\\n' > product/from-unboxed.txt",
+                '[ ! -e .git ] && [ ! -e holdout ] && [ -z "${GH_TOKEN:-}" ] && '
+                "printf 'ok-unboxed\\n' > implementation/from-unboxed.txt",
             ],
         )
         assert plan.backend == "unboxed"
@@ -1349,8 +1352,8 @@ def test_unboxed_workspace_soft_guards_and_live_selftest(
         )
         assert proc.returncode == 0, proc.stderr
         applied = apply_verified_changes(demo_project, card, staged)
-        assert applied == ["product/from-unboxed.txt"]
-        assert (demo_project / "product/from-unboxed.txt").read_text(encoding="utf-8") == (
+        assert applied == ["implementation/from-unboxed.txt"]
+        assert (demo_project / "implementation/from-unboxed.txt").read_text(encoding="utf-8") == (
             "ok-unboxed\n"
         )
     finally:
@@ -1474,18 +1477,18 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     fit_path = demo_project / ".leitwerk/config/fitness.toml"
     assert fit_path.is_file()
     fit_path.write_text(
-        "[size_limits]\nmax_file_lines = 50\nexclude_globs = [\"*.lock\"]\n\n"
+        '[size_limits]\nmax_file_lines = 50\nexclude_globs = ["*.lock"]\n\n'
         "[security]\nblock_secrets = true\n\n"
         "[[boundary_rules]]\n"
         'id = "ADR-0002-core-no-ui"\n'
         'description = "Core must not import UI."\n'
-        'paths = ["product/src/core/**"]\n'
+        'paths = ["implementation/src/core/**"]\n'
         'forbid_patterns = ["\\\\b(from|import|use|require)\\\\b.*\\\\bui\\\\b"]\n\n'
         "[[pattern_rules]]\n"
         'id = "no-rust-unwrap"\n'
         'description = "Avoid unwrap in production Rust."\n'
-        'paths = ["product/src/**/*.rs"]\n'
-        'exclude_paths = ["product/src/**/*_test.rs"]\n'
+        'paths = ["implementation/src/**/*.rs"]\n'
+        'exclude_paths = ["implementation/src/**/*_test.rs"]\n'
         'forbid_patterns = ["\\\\.unwrap\\\\("]\n\n'
         "[[command_checks]]\n"
         'id = "custom-ok"\n'
@@ -1494,9 +1497,11 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     )
 
     # Clean files pass (including unwrap inside excluded *_test.rs)
-    (demo_project / "product/src/core").mkdir(parents=True, exist_ok=True)
-    (demo_project / "product/src/core/engine.rs").write_text("pub fn run() {}\n", encoding="utf-8")
-    (demo_project / "product/src/core/engine_test.rs").write_text(
+    (demo_project / "implementation/src/core").mkdir(parents=True, exist_ok=True)
+    (demo_project / "implementation/src/core/engine.rs").write_text(
+        "pub fn run() {}\n", encoding="utf-8"
+    )
+    (demo_project / "implementation/src/core/engine_test.rs").write_text(
         "fn t() { Some(1).unwrap(); }\n", encoding="utf-8"
     )
     runner = CliRunner()
@@ -1505,12 +1510,12 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     assert json.loads(res_clean.stdout)["ok"] is True
 
     # Inject size, boundary, pattern, and secret violations
-    (demo_project / "product/src/big.py").write_text("x = 1\n" * 60, encoding="utf-8")
-    (demo_project / "product/src/core/engine.rs").write_text(
+    (demo_project / "implementation/src/big.py").write_text("x = 1\n" * 60, encoding="utf-8")
+    (demo_project / "implementation/src/core/engine.rs").write_text(
         "use crate::ui::panel;\npub fn run() { Some(1).unwrap(); }\n", encoding="utf-8"
     )
     fake_aws = "AKIA" + "IOSFODNN7EXAMPLE"
-    (demo_project / "product/src/cfg.py").write_text(
+    (demo_project / "implementation/src/cfg.py").write_text(
         f'KEY = "{fake_aws}"\n', encoding="utf-8"
     )
     bad = run_fitness_checks(demo_project)
@@ -1555,7 +1560,7 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
         calls.append(role)
         files = []
         for idx in range(10):
-            rel = f"product/f{idx}.py"
+            rel = f"implementation/f{idx}.py"
             (r / rel).write_text("x = 1\n", encoding="utf-8")
             files.append(rel)
         return {"status": "ok", "summary": "too big"}, files, UsageMetrics()
@@ -1573,7 +1578,7 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
 
     # Clean up oversized files before testing fitness feedback + approval
     for idx in range(10):
-        (demo_project / f"product/f{idx}.py").unlink(missing_ok=True)
+        (demo_project / f"implementation/f{idx}.py").unlink(missing_ok=True)
 
     # 2. Fitness violation on attempt 1 loops back without calling reviewer, passes on attempt 2
     seen_roles: list[str] = []
@@ -1588,11 +1593,19 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
         if role == "implementer":
             impl_attempts += 1
             if impl_attempts == 1:
-                (r / "product/fix.py").write_text(f'BAD = "{fake_tok}"\n', encoding="utf-8")
-                return {"status": "ok", "summary": "first try"}, ["product/fix.py"], UsageMetrics()
+                (r / "implementation/fix.py").write_text(f'BAD = "{fake_tok}"\n', encoding="utf-8")
+                return (
+                    {"status": "ok", "summary": "first try"},
+                    ["implementation/fix.py"],
+                    UsageMetrics(),
+                )
             assert "aws-access-key" in role_prompt
-            (r / "product/fix.py").write_text("SAFE = True\n", encoding="utf-8")
-            return {"status": "ok", "summary": "fixed secret"}, ["product/fix.py"], UsageMetrics()
+            (r / "implementation/fix.py").write_text("SAFE = True\n", encoding="utf-8")
+            return (
+                {"status": "ok", "summary": "fixed secret"},
+                ["implementation/fix.py"],
+                UsageMetrics(),
+            )
         return {"status": "ok", "summary": "LGTM"}, [], UsageMetrics()
 
     res_ok = run_fast_track_task(
@@ -1651,11 +1664,11 @@ def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_f
     assert not empty_res.ok
     assert any("no acceptance tests" in m for m in empty_res.messages)
 
-    # Create a real executable holdout acceptance test checking product/app.py output
+    # Create a real executable holdout acceptance test checking implementation/app.py output
     (holdout_dir / "tests/test_release.py").write_text(
         "import os, subprocess, sys\n"
         "from pathlib import Path\n"
-        "app = Path(os.environ['LEITWERK_PRODUCT_ROOT']) / 'product/app.py'\n"
+        "app = Path(os.environ['LEITWERK_IMPLEMENTATION_ROOT']) / 'implementation/app.py'\n"
         "out = subprocess.check_output([sys.executable, str(app)], text=True).strip()\n"
         "assert out == 'expected-ok', f'got {out!r}'\n",
         encoding="utf-8",
@@ -1671,10 +1684,12 @@ def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_f
     )
 
     # 2. Defective candidate fails holdout test and blocks release
-    (demo_project / "product/app.py").write_text("print('broken-defect')\n", encoding="utf-8")
+    (demo_project / "implementation/app.py").write_text(
+        "print('broken-defect')\n", encoding="utf-8"
+    )
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: defective rc"],
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "implementation: defective rc"],
         check=True,
         capture_output=True,
     )
@@ -1714,10 +1729,10 @@ def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_f
         "    command: [python3, tests/test_release.py]\n",
         encoding="utf-8",
     )
-    (demo_project / "product/app.py").write_text("print('expected-ok')\n", encoding="utf-8")
+    (demo_project / "implementation/app.py").write_text("print('expected-ok')\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: fixed rc"],
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "implementation: fixed rc"],
         check=True,
         capture_output=True,
     )
@@ -1733,65 +1748,65 @@ def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_f
 
 
 def test_bugfix_fail_to_pass_regression_probe_acceptance(demo_project: Path) -> None:
-    (demo_project / "product/calc.py").write_text(
+    (demo_project / "implementation/calc.py").write_text(
         "def add(a: int, b: int) -> int:\n    return a + b + 1  # bug\n",
         encoding="utf-8",
     )
-    (demo_project / ".leitwerk/config/product.toml").write_text(
-        '[product]\nname = "demo-project"\nlanguages = ["python"]\n\n'
-        '[commands]\nunit_test = ["python3", "-m", "unittest", "product/test_calc.py"]\n',
+    (demo_project / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "demo-project"\nlanguages = ["python"]\n\n'
+        '[commands]\nunit_test = ["python3", "-m", "unittest", "implementation/test_calc.py"]\n',
         encoding="utf-8",
     )
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(demo_project), "commit", "-s", "-m", "product: buggy base"],
+        ["git", "-C", str(demo_project), "commit", "-s", "-m", "implementation: buggy base"],
         check=True,
         capture_output=True,
     )
 
     # Apply the fix in the working tree
-    (demo_project / "product/calc.py").write_text(
+    (demo_project / "implementation/calc.py").write_text(
         "def add(a: int, b: int) -> int:\n    return a + b\n",
         encoding="utf-8",
     )
 
     # 1. Tautological test passes on BOTH base and fix -> NOT verified
-    (demo_project / "product/test_calc.py").write_text(
+    (demo_project / "implementation/test_calc.py").write_text(
         "import unittest\nclass T(unittest.TestCase):\n"
         "    def test_tautology(self): self.assertEqual(1, 1)\n",
         encoding="utf-8",
     )
     taut = run_fail_to_pass_probe(
-        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+        demo_project, changed_files=["implementation/calc.py", "implementation/test_calc.py"]
     )
     assert taut.verdict == "base_passed_unexpectedly"
     assert taut.reproduction_verified is False
 
     # 2. Import/build error on base (symbol only exists after fix) is NOT valid reproduction proof
-    (demo_project / "product/calc.py").write_text(
+    (demo_project / "implementation/calc.py").write_text(
         "def add(a: int, b: int) -> int:\n    return a + b\n\n"
         "def new_helper() -> bool:\n    return True\n",
         encoding="utf-8",
     )
-    (demo_project / "product/test_calc.py").write_text(
-        "import unittest\nfrom product.calc import new_helper\n"
+    (demo_project / "implementation/test_calc.py").write_text(
+        "import unittest\nfrom implementation.calc import new_helper\n"
         "class T(unittest.TestCase):\n    def test_x(self): self.assertTrue(new_helper())\n",
         encoding="utf-8",
     )
     broken = run_fail_to_pass_probe(
-        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+        demo_project, changed_files=["implementation/calc.py", "implementation/test_calc.py"]
     )
     assert broken.verdict == "base_build_or_setup_error"
     assert broken.reproduction_verified is False
 
     # 3. Genuine regression test fails behaviorally on base and passes on fix
-    (demo_project / "product/test_calc.py").write_text(
-        "import unittest\nfrom product.calc import add\n"
+    (demo_project / "implementation/test_calc.py").write_text(
+        "import unittest\nfrom implementation.calc import add\n"
         "class T(unittest.TestCase):\n    def test_add(self): self.assertEqual(add(2, 3), 5)\n",
         encoding="utf-8",
     )
     good = run_fail_to_pass_probe(
-        demo_project, changed_files=["product/calc.py", "product/test_calc.py"]
+        demo_project, changed_files=["implementation/calc.py", "implementation/test_calc.py"]
     )
     assert good.verdict == "verified_fail_to_pass"
     assert good.reproduction_verified is True
@@ -1808,7 +1823,7 @@ def test_bugfix_fail_to_pass_regression_probe_acceptance(demo_project: Path) -> 
         if role == "implementer":
             return (
                 {"status": "ok", "summary": "fixed"},
-                ["product/calc.py", "product/test_calc.py"],
+                ["implementation/calc.py", "implementation/test_calc.py"],
                 UsageMetrics(),
             )
         return {"status": "ok", "summary": "Spec/ADR impact: none"}, [], UsageMetrics()
@@ -1845,7 +1860,7 @@ def test_clarification_template_and_decision_assignee(
     assert 'assignees: ["dev"]' in tmpl
     assert "Product commitment" in tmpl
     assert "Software architecture / design" in tmpl
-    assert resolve_decision_assignee(demo_project, "product") == "dev"
+    assert resolve_decision_assignee(demo_project, "implementation") == "dev"
 
     captured_args: list[list[str]] = []
 
@@ -1861,7 +1876,7 @@ def test_clarification_template_and_decision_assignee(
         question="Must older project files remain readable?",
         affected_refs=["HLR-0002", "REQ-0005"],
         recommendation="Keep read-only backward compatibility for v1 files.",
-        decision_type="product",
+        decision_type="implementation",
     )
     assert url.endswith("/issues/99")
     assert "--assignee" in captured_args[0]
@@ -2119,10 +2134,10 @@ def test_cli_path_guard_enforces_role_boundaries(demo_project: Path) -> None:
         ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
     ).strip()
 
-    (demo_project / "product" / "app.txt").write_text("ok\n", encoding="utf-8")
+    (demo_project / "implementation" / "app.txt").write_text("ok\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
-        ["git", "-C", str(demo_project), "commit", "-m", "product edit"],
+        ["git", "-C", str(demo_project), "commit", "-m", "implementation edit"],
         check=True,
         capture_output=True,
     )
@@ -2193,30 +2208,30 @@ def test_cli_path_guard_enforces_role_boundaries(demo_project: Path) -> None:
 
 
 def _write_format_config(project: Path, format_toml: str) -> None:
-    (project / ".leitwerk/config/product.toml").write_text(
-        f'[product]\nname = "demo-project"\n\n[commands]\n{format_toml}\n', encoding="utf-8"
+    (project / ".leitwerk/config/implementation.toml").write_text(
+        f'[implementation]\nname = "demo-project"\n\n[commands]\n{format_toml}\n', encoding="utf-8"
     )
 
 
-def test_product_commands_accept_format_stage_outside_ci() -> None:
-    cmds = ProductCommands.model_validate({"format": [["cargo", "fmt"], ["x", "y"]]})
+def test_implementation_commands_accept_format_stage_outside_ci() -> None:
+    cmds = ImplementationCommands.model_validate({"format": [["cargo", "fmt"], ["x", "y"]]})
     assert cmds.steps("format") == [["cargo", "fmt"], ["x", "y"]]
     assert "format" in ALL_STAGES
     assert "format" not in CI_STAGES
-    assert ProductCommands().steps("format") == []
+    assert ImplementationCommands().steps("format") == []
 
 
-def test_format_stage_keeps_product_changes(demo_project: Path) -> None:
-    (demo_project / "product").mkdir(exist_ok=True)
-    (demo_project / "product/a.txt").write_text("ugly\n", encoding="utf-8")
-    script = "import pathlib; pathlib.Path('product/a.txt').write_text('pretty')"
+def test_format_stage_keeps_implementation_changes(demo_project: Path) -> None:
+    (demo_project / "implementation").mkdir(exist_ok=True)
+    (demo_project / "implementation/a.txt").write_text("ugly\n", encoding="utf-8")
+    script = "import pathlib; pathlib.Path('implementation/a.txt').write_text('pretty')"
     _write_format_config(demo_project, f'format = ["python3", "-c", "{script}"]')
     report = run_format_stage(demo_project)
-    assert report.changed == ["product/a.txt"]
-    assert (demo_project / "product/a.txt").read_text(encoding="utf-8") == "pretty"
+    assert report.changed == ["implementation/a.txt"]
+    assert (demo_project / "implementation/a.txt").read_text(encoding="utf-8") == "pretty"
 
 
-def test_format_stage_rejects_changes_outside_product(demo_project: Path) -> None:
+def test_format_stage_rejects_changes_outside_implementation(demo_project: Path) -> None:
     script = "import pathlib; pathlib.Path('specs/glossary.yaml').write_text('x')"
     _write_format_config(demo_project, f'format = ["python3", "-c", "{script}"]')
     with pytest.raises(PermissionError, match=r"specs/glossary\.yaml"):
@@ -2302,7 +2317,8 @@ def test_git_commit_uses_off_hours_stamp(tmp_path: Path) -> None:
     ).stdout.split()
     assert log[-1] == "2026-12-10T21:00:00+02:00|2026-12-10T21:00:00+02:00"
     assert log[-2] == "2026-12-10T21:00:01+02:00|2026-12-10T21:00:01+02:00"
-    assert not log[0].startswith("2026-12-10T21")  # disabled: real time, not stamped
+    # Disabled: git uses the real time, not the next stamp after the previous commit.
+    assert not log[0].startswith("2026-12-10T21:00:02+02:00")
 
 
 def test_claude_usage_records_cache_fields() -> None:
@@ -2477,7 +2493,7 @@ def test_dashboard_report_content_and_tone() -> None:
     assert "reviewer/review" in doc and "#1 Slice 1" in doc
     assert "Codex reports none" in doc
     assert "Slice &lt;3&gt;" in doc  # values are escaped
-    assert "<svg id=\"trace-svg\"" in doc
+    assert '<svg id="trace-svg"' in doc
     for status in ("Open", "In progress", "In review", "Done", "Blocked"):
         assert f">{status}<" in doc
 
@@ -2560,17 +2576,17 @@ def _git(repo: Path, *args: str) -> None:
 
 @pytest.fixture()
 def review_project(demo_project: Path) -> Path:
-    (demo_project / "product").mkdir(exist_ok=True)
-    (demo_project / "product/app.py").write_text("print('old')\n", encoding="utf-8")
+    (demo_project / "implementation").mkdir(exist_ok=True)
+    (demo_project / "implementation/app.py").write_text("print('old')\n", encoding="utf-8")
     _git(demo_project, "add", "-A")
     _git(demo_project, "commit", "-q", "-m", "base")
     _git(demo_project, "checkout", "-q", "-b", "ticket/gh-7")
-    (demo_project / "product/app.py").write_text("print('new')\n", encoding="utf-8")
+    (demo_project / "implementation/app.py").write_text("print('new')\n", encoding="utf-8")
     _git(demo_project, "commit", "-q", "-am", "committed change")
-    (demo_project / "product/app.py").write_text("print('newer')\n", encoding="utf-8")
-    (demo_project / "product/fresh.py").write_text("FRESH = 1\n", encoding="utf-8")
-    (demo_project / "product/target").mkdir()
-    (demo_project / "product/target/junk.txt").write_text("junk\n", encoding="utf-8")
+    (demo_project / "implementation/app.py").write_text("print('newer')\n", encoding="utf-8")
+    (demo_project / "implementation/fresh.py").write_text("FRESH = 1\n", encoding="utf-8")
+    (demo_project / "implementation/target").mkdir()
+    (demo_project / "implementation/target/junk.txt").write_text("junk\n", encoding="utf-8")
     (demo_project / "holdout").mkdir()
     (demo_project / "holdout/secret.txt").write_text("HOLDOUT-SECRET\n", encoding="utf-8")
     (demo_project / "docs-outside.txt").write_text("outside mounts\n", encoding="utf-8")
@@ -2592,11 +2608,11 @@ def test_review_context_has_diff_files_and_ticket_fallback(
     diff = (out / "diff.patch").read_text(encoding="utf-8")
     assert "-print('old')" in diff  # committed and uncommitted changes against the base
     assert "+print('newer')" in diff
-    assert "+++ b/product/fresh.py" in diff and "new file mode" in diff
+    assert "+++ b/implementation/fresh.py" in diff and "new file mode" in diff
     assert "junk" not in diff
     assert "HOLDOUT-SECRET" not in diff and "outside mounts" not in diff
     changed = (out / "changed-files.txt").read_text(encoding="utf-8").splitlines()
-    assert changed == ["product/app.py", "product/fresh.py"]
+    assert changed == ["implementation/app.py", "implementation/fresh.py"]
     ticket = (out / "ticket.md").read_text(encoding="utf-8")
     assert "#7" in ticket and "could not be read" in ticket
 
@@ -2804,7 +2820,7 @@ def test_review_gate_head_moved_never_marks_new_head(
     monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
     reviewed = _head(pr_repo)
     gate = ReviewGate.start(pr_repo, "claude/sonnet")
-    moved = _commit_file(pr_repo, "product/new.txt")
+    moved = _commit_file(pr_repo, "implementation/new.txt")
     gate.finish(APPROVED)
     assert moved != reviewed
     assert {sha for sha, _, _ in fake.statuses()} == {reviewed}
@@ -2989,11 +3005,13 @@ def test_review_status_skip_unreviewed_for_docs_only_pr(
     args = ["review-status", "--skip-unreviewed", "--base", base, "--head", docs]
     res = runner.invoke(cli_app, [*args, "--repo-root", str(pr_repo)])
     assert res.exit_code == 0, res.output
-    assert fake.statuses() == [(docs, "success", "No product change, agent review not required")]
+    assert fake.statuses() == [
+        (docs, "success", "No implementation change, agent review not required")
+    ]
 
-    product = _commit_file(pr_repo, "product/app.py")
+    implementation = _commit_file(pr_repo, "implementation/app.py")
     fake.calls.clear()
-    args = ["review-status", "--skip-unreviewed", "--base", base, "--head", product]
+    args = ["review-status", "--skip-unreviewed", "--base", base, "--head", implementation]
     res = runner.invoke(cli_app, [*args, "--repo-root", str(pr_repo)])
     assert res.stdout.strip() == "required"
     assert fake.statuses() == []
@@ -3101,7 +3119,7 @@ def test_new_issues_use_feature_slice_prefix(demo_project: Path, tmp_path: Path)
     slices.write_text(
         '{"slices": [{"slug": "a", "title": "Tracer", "req_ids": ["REQ-0001"], '
         '"depends_on": [], "acceptance_criteria": ["x"], "test_seam": "CLI", '
-        '"allowed_paths": ["product/src"]}]}',
+        '"allowed_paths": ["implementation/src"]}]}',
         encoding="utf-8",
     )
     dry = create_slice_issues(demo_project, slices, "baseline-1", dry_run=True)
@@ -3121,18 +3139,23 @@ TEMPLATES = Path(__file__).resolve().parent.parent / "src/leitwerk/templates"
 FAKE_AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 
 
-def test_fitness_scan_roots_default_to_product_and_component_tests(tmp_path: Path) -> None:
+def test_fitness_scan_roots_default_to_implementation_and_component_tests(tmp_path: Path) -> None:
     _write_fitness_project(tmp_path, "")
-    for rel in ("product/a.py", "tests/component/b.py", "tests/scenarios/c.py", "other/d.py"):
+    for rel in (
+        "implementation/a.py",
+        "tests/component/b.py",
+        "tests/scenarios/c.py",
+        "other/d.py",
+    ):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(f'KEY = "{FAKE_AWS_KEY}"\n', encoding="utf-8")
     report = run_fitness_checks(tmp_path, run_commands=False)
     assert report.checked_files == 2
-    assert {v.path for v in report.violations} == {"product/a.py", "tests/component/b.py"}
+    assert {v.path for v in report.violations} == {"implementation/a.py", "tests/component/b.py"}
 
 
 def test_fitness_custom_scan_roots_find_secret_in_scenarios(tmp_path: Path) -> None:
-    _write_fitness_project(tmp_path, 'scan_roots = ["product", "tests/scenarios"]')
+    _write_fitness_project(tmp_path, 'scan_roots = ["implementation", "tests/scenarios"]')
     scenario = tmp_path / "tests/scenarios/acme/workspace.py"
     scenario.parent.mkdir(parents=True)
     scenario.write_text(f'KEY = "{FAKE_AWS_KEY}"\n', encoding="utf-8")
@@ -3144,9 +3167,9 @@ def test_fitness_custom_scan_roots_find_secret_in_scenarios(tmp_path: Path) -> N
 
 
 def test_fitness_missing_scan_root_is_skipped(tmp_path: Path) -> None:
-    _write_fitness_project(tmp_path, 'scan_roots = ["product", "does/not/exist"]')
-    (tmp_path / "product").mkdir()
-    (tmp_path / "product/ok.py").write_text("x = 1\n", encoding="utf-8")
+    _write_fitness_project(tmp_path, 'scan_roots = ["implementation", "does/not/exist"]')
+    (tmp_path / "implementation").mkdir()
+    (tmp_path / "implementation/ok.py").write_text("x = 1\n", encoding="utf-8")
     report = run_fitness_checks(tmp_path, run_commands=False)
     assert report.ok and report.checked_files == 1
 
@@ -3159,4 +3182,4 @@ def test_fitness_scan_roots_must_stay_inside_repo(tmp_path: Path) -> None:
 
 def test_fitness_template_lists_scenarios_root() -> None:
     template = (TEMPLATES / "config/fitness.toml").read_text(encoding="utf-8")
-    assert 'scan_roots = ["product", "tests/component", "tests/scenarios"]' in template
+    assert 'scan_roots = ["implementation", "tests/component", "tests/scenarios"]' in template

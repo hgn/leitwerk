@@ -15,9 +15,7 @@ class TicketNode:
 def select_next_ticket(tickets: list[TicketNode]) -> TicketNode | None:
     done_ids = {t.id for t in tickets if t.status == "done"}
     ready = [
-        t
-        for t in tickets
-        if t.status == "open" and all(dep in done_ids for dep in t.depends_on)
+        t for t in tickets if t.status == "open" and all(dep in done_ids for dep in t.depends_on)
     ]
     if not ready:
         return None

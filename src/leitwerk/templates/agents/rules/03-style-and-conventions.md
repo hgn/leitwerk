@@ -10,7 +10,7 @@ description: Code style, documentation, naming, images, tooling, and git rules.
 - Never use em-dashes or en-dashes as punctuation. Cut filler words and AI phrasing.
 
 ## Filenames, Images, and Formatting
-- Use hyphens (`-`) in factory-owned paths (`.agents/`, `.github/`, `specs/`, `.leitwerk/`, repo root). Never use underscores (`_`) there, except `__init__.py`, `ISSUE_TEMPLATE`, and `PULL_REQUEST_TEMPLATE.md`. Product code in `product/` and `tests/component/` follows its target language conventions.
+- Use hyphens (`-`) in factory-owned paths (`.agents/`, `.github/`, `specs/`, `.leitwerk/`, repo root). Never use underscores (`_`) there, except `__init__.py`, `ISSUE_TEMPLATE`, and `PULL_REQUEST_TEMPLATE.md`. Implementation code in `implementation/` and `tests/component/` follows its target language conventions.
 - Importable Python modules use one lowercase word (`gates.py`, `podman.py`).
 - Store diagrams as lossless **PNG at 300 DPI** (never JPEG), with no embedded title or heading, using the palette in `.leitwerk/config/diagram-palette.yaml`.
 - Use UTF-8, LF, final newline, no trailing whitespace, max 100 columns.

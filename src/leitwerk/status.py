@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from leitwerk.config import factory_state_dir, load_budgets_config, load_product_profile
+from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.gates import has_open_questions
 from leitwerk.metrics import (
     TicketRunMetric,
@@ -202,7 +202,7 @@ def _compute_phase_and_next(
             1,
             PHASES[0],
             "Draft high-level requirements in specs/hlr.yaml (4 to 6 crisp HLRs for Baseline 1).",
-            "agy -i \"Help me draft specs/hlr.yaml using /grill-me.\"",
+            'agy -i "Help me draft specs/hlr.yaml using /grill-me."',
         )
     if baseline_name is None or spec_open_questions:
         return (
@@ -217,7 +217,7 @@ def _compute_phase_and_next(
             PHASES[2],
             "Cut frozen specs into Feature Slice issues and author blind tests.",
             "leitwerk run ticket-slicer --skill slice-tickets "
-            "--prompt \"Slice frozen specs/ into Feature Slice tickets.\"",
+            '--prompt "Slice frozen specs/ into Feature Slice tickets."',
         )
 
     halted = [t for t in tickets if t.status == "halted"]
@@ -297,8 +297,8 @@ def collect_project_snapshot(
     spec_open = has_open_questions(spec_md) if spec_md.is_file() else True
 
     language = "unconfigured"
-    if (factory_state_dir(repo_root) / "config/product.toml").is_file():
-        language = load_product_profile(repo_root).product.display_languages
+    if (factory_state_dir(repo_root) / "config/implementation.toml").is_file():
+        language = load_implementation_profile(repo_root).implementation.display_languages
 
     runtime_backend = "podman"
     flight_level = "manual"
@@ -552,12 +552,15 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
         for idx, name in enumerate(PHASES, start=1)
     )
 
-    ticket_rows = "\n".join(
-        f"| [#{t.number}]({t.url}) | {strip_ticket_prefix(t.title)} | `{t.status}` "
-        f"| {', '.join(f'`{r}`' for r in t.req_ids) or '-'} "
-        f"| {f'[PR #{t.pr_number}]({t.pr_url})' if t.pr_url else '-'} |"
-        for t in snap.tickets
-    ) or "| - | No Feature Slice issues yet | - | - | - |"
+    ticket_rows = (
+        "\n".join(
+            f"| [#{t.number}]({t.url}) | {strip_ticket_prefix(t.title)} | `{t.status}` "
+            f"| {', '.join(f'`{r}`' for r in t.req_ids) or '-'} "
+            f"| {f'[PR #{t.pr_number}]({t.pr_url})' if t.pr_url else '-'} |"
+            for t in snap.tickets
+        )
+        or "| - | No Feature Slice issues yet | - | - | - |"
+    )
 
     kpi_section = format_kpi_dashboard(snap.repo_name, list(snap.metrics))
     kpi_body = kpi_section.split("\n\n", 2)[-1] if "\n\n" in kpi_section else kpi_section

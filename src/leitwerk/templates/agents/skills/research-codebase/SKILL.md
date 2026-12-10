@@ -10,7 +10,7 @@ description: >-
 ## Procedure
 1. Read the ticket issue (`req_ids`, `allowed_paths`, `test_seam`) and linked entries in `specs/requirements.yaml` and `specs/adr/`.
    *Done when:* exact target requirements and ADRs are identified.
-2. Locate only the relevant files in `product/` and `tests/component/` using targeted search.
+2. Locate only the relevant files in `implementation/` and `tests/component/` using targeted search.
    *Done when:* every module, public interface, and existing test touching the ticket seam is mapped by exact path and line range.
 3. Trace the data flow and list existing invariants (types, file formats, exit codes, error handling) that the new Feature Slice must preserve.
    *Done when:* all touch points, caller boundaries, and test commands are verified from actual files (zero guesses).
