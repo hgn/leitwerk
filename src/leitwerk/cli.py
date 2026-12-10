@@ -867,6 +867,17 @@ def bootstrap_skills(
         raise typer.Exit(code=proc.returncode)
 
 
+def _output_tail(stdout: str | bytes | None, stderr: str | bytes | None, lines: int = 8) -> str:
+    """Return the last lines a timed-out agent CLI wrote, to show where it stopped."""
+    parts: list[str] = []
+    for part in (stdout, stderr):
+        if isinstance(part, bytes):
+            part = part.decode("utf-8", errors="replace")
+        if part:
+            parts.extend(line[:300] for line in part.splitlines() if line.strip())
+    return "\n".join(parts[-lines:])
+
+
 def _execute_role(
     root: Path,
     role: str,
@@ -1034,9 +1045,12 @@ def _run_role(
                     check=False,
                     timeout=model_cfg.timeout_seconds,
                 )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             msg = f"role '{role}' exceeded timeout ({model_cfg.timeout_seconds}s)."
-            raise RuntimeError(msg) from None
+            tail = _output_tail(exc.stdout, exc.stderr)
+            raise RuntimeError(
+                f"{msg}\nLast output before the timeout:\n{tail}" if tail else msg
+            ) from None
         if proc.returncode != 0:
             combined = "\n".join(part for part in (proc.stderr, proc.stdout) if part).strip()
             auth_hit = detect_auth_expired(combined)

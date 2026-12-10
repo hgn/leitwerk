@@ -3239,3 +3239,12 @@ def test_fitness_scan_roots_must_stay_inside_repo(tmp_path: Path) -> None:
 def test_fitness_template_lists_scenarios_root() -> None:
     template = (TEMPLATES / "config/fitness.toml").read_text(encoding="utf-8")
     assert 'scan_roots = ["implementation", "tests/component", "tests/scenarios"]' in template
+
+
+def test_output_tail_shows_last_agent_lines_after_timeout() -> None:
+    from leitwerk.cli import _output_tail
+
+    stdout = b"".join(f'{{"event": {i}}}\n'.encode() for i in range(20))
+    tail = _output_tail(stdout, "\nstderr line\n", lines=3)
+    assert tail.splitlines() == ['{"event": 18}', '{"event": 19}', "stderr line"]
+    assert _output_tail(None, None) == ""

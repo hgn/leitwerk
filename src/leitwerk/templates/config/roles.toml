@@ -52,7 +52,7 @@ adapter = "claude"
 model = "sonnet"
 family = "claude"
 effort = "medium"
-timeout_seconds = 450
+timeout_seconds = 900
 
 [roles.component-test-author]
 adapter = "claude"
