@@ -13,6 +13,7 @@ from pathlib import Path
 from leitwerk import __version__
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
+from leitwerk.mergegate import apply_protection, default_branch
 from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
@@ -243,6 +244,7 @@ def init_project(
     leitwerk_ref: str = DEFAULT_LEITWERK_REF,
     git_hash: str | None = None,
     setup_forge: bool = False,
+    protect_branch: bool = False,
     with_github: bool = False,
     build_containers: bool = False,
 ) -> ScaffoldReport:
@@ -337,6 +339,13 @@ def init_project(
             report.notes.append("GitHub labels had errors: " + "; ".join(gh_errors))
         else:
             report.notes.append("Configured all 15 Leitwerk GitHub labels.")
+
+    if protect_branch and forge == "github":
+        try:
+            apply_protection(root, default_branch(root))
+            report.notes.append("Protected the default branch (PR and review gate required).")
+        except RuntimeError as exc:
+            report.notes.append(f"Branch protection failed (run `leitwerk protect` later): {exc}")
 
     if build_containers:
         report.notes.extend(build_project_containers(root))

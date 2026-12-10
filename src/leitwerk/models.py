@@ -144,6 +144,14 @@ class GitConfig(StrictModel):
     off_hours: bool = False
 
 
+class GithubConfig(StrictModel):
+    # Job check names as GitHub reports them: "<caller job id> / <reusable job id>".
+    # The leitwerk/review commit status is always required on top of these.
+    required_checks: list[str] = Field(
+        default_factory=lambda: ["governance / governance", "verify / verify"]
+    )
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
@@ -151,6 +159,7 @@ class BudgetsConfig(StrictModel):
     flight: FlightConfig = Field(default_factory=FlightConfig)
     fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
     git: GitConfig = Field(default_factory=GitConfig)
+    github: GithubConfig = Field(default_factory=GithubConfig)
 
 
 class SizeLimitsConfig(StrictModel):

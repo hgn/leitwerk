@@ -42,10 +42,11 @@ class GhResult:
     stderr: str
 
 
-def _run_gh(args: list[str], cwd: Path) -> GhResult:
+def _run_gh(args: list[str], cwd: Path, *, input_text: str | None = None) -> GhResult:
     proc = subprocess.run(
         ["gh", *args],
         cwd=str(cwd),
+        input=input_text,
         capture_output=True,
         text=True,
         check=False,

@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.7.4
+uv tool install git+https://github.com/hgn/leitwerk@v0.7.5
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -270,6 +270,30 @@ Agents never share a chat session and never poll GitHub:
 1. **Trigger:** Run `leitwerk ticket --issue <nr>`, `leitwerk task "..."`, or `leitwerk fly` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted runner).
 2. **Host-mediated loop:** Each role runs in a fresh isolated workspace with its own strict `:ro` / `:rw` mounts and returns JSON validated directly against its skill `schema.json`.
 3. **Structured guards:** Deterministic fitness and secret checks run before any PR push or review. On `changes_requested`, findings loop back to a fresh `implementer` run up to the iteration/runtime budget, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
+
+### Merge Gate: No Merge Before the Agent Review Approved
+
+A pull request must not be merged before the independent review approved its exact head commit. Leitwerk enforces this on GitHub with a commit status named `leitwerk/review`:
+
+- **Pending:** when a reviewer run starts and the current branch has an open PR, the head commit gets `pending` ("Agent review running"). The PR shows a required check that is not green.
+- **Success or failure:** the review result is set on the commit that was reviewed. Only `ok` with both review stages passed gives `success`. `changes_requested`, `halt`, an error, or a timeout give `failure`. If the branch moved during the review, the new head gets no status, so it stays blocked.
+- **New push, new gate:** every new commit starts without a status, so the gate closes again by itself.
+- **No product change:** the PR governance gate sets `success` ("No product change, agent review not required") when a PR touches nothing under `product/`, `tests/component/`, `tests/scenarios/`, or the implementer's writable paths. The wrapper workflow needs `statuses: write`, which `leitwerk upgrade` adds.
+
+If there is no PR or `gh` fails, the review only prints a warning on stderr and carries on.
+
+`leitwerk protect` makes the gate binding on the default branch. It requires a pull request (zero approvals, because the agent review is the gate), the checks from `[github] required_checks` in `.leitwerk/config/budgets.toml` (default `governance / governance` and `verify / verify`) plus `leitwerk/review`, an up-to-date branch, and it applies to admins too. Force pushes and deletions are off. Use `--dry-run` to print the payload and `--show` to print the current protection. Running it again changes nothing. `leitwerk init --setup-forge --protect-branch` does it at setup time, and `leitwerk doctor` and `leitwerk upgrade` tell you when the branch is unprotected.
+
+Once protected, direct pushes to the default branch are blocked, so factory and config changes go through pull requests as well.
+
+For an exceptional case a human can override the gate:
+
+```bash
+leitwerk review-status --pr 42 --approve --reason "docs-only fix, reviewer unavailable"
+leitwerk review-status --pr 42 --show
+```
+
+The override sets `success` with the description "Human override: <reason>" on the current head and records the reason in the PR body.
 
 ---
 

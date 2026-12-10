@@ -42,3 +42,7 @@ require_human_merge = true
 [git]
 # Stamp weekday commits made inside 07:00-21:00 local time with an evening time (opt-in).
 off_hours = false
+
+[github]
+# Check names required by 'leitwerk protect' (plus leitwerk/review, always required).
+required_checks = ["governance / governance", "verify / verify"]

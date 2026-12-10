@@ -53,6 +53,12 @@ from leitwerk.github import (
     validate_slices_dag,
 )
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
+from leitwerk.mergegate import (
+    ReviewGate,
+    protection_problems,
+    protection_report,
+    required_checks,
+)
 from leitwerk.metrics import (
     StepMetric,
     TicketRunMetric,
@@ -2488,6 +2494,7 @@ def test_dashboard_traceability_graph_scales_and_links() -> None:
             ),
         }
     )
+
     def height(text: str) -> int:
         match = re.search(r'viewBox="0 0 \d+ (\d+)"', text)
         assert match
@@ -2629,3 +2636,362 @@ def test_review_diff_is_capped() -> None:
     assert len(capped.encode()) < MAX_DIFF_BYTES + 300
     assert "TRUNCATED" in capped
     assert cap_diff("+small\n") == "+small\n"
+
+
+class FakeGh:
+    """Stands in for leitwerk.mergegate._run_gh and records every call."""
+
+    def __init__(self, repo: Path, *, pr_open: bool = True, fail: bool = False) -> None:
+        self.repo = repo
+        self.pr_open = pr_open
+        self.fail = fail
+        self.calls: list[list[str]] = []
+        self.inputs: list[str | None] = []
+        self.status_sha = ""
+        self.pr_body = "Closes #1"
+
+    def statuses(self) -> list[tuple[str, str, str]]:
+        """(sha, state, description) of every leitwerk/review status that was posted."""
+        out: list[tuple[str, str, str]] = []
+        for args in self.calls:
+            if args[:3] == ["api", "--method", "POST"] and "/statuses/" in args[3]:
+                fields = dict(a.split("=", 1) for a in args if "=" in a and not a.startswith("re"))
+                assert fields["context"] == "leitwerk/review"
+                out.append((args[3].rsplit("/", 1)[1], fields["state"], fields["description"]))
+        return out
+
+    def __call__(self, args: list[str], cwd: Path, *, input_text: str | None = None) -> GhResult:
+        self.calls.append(args)
+        self.inputs.append(input_text)
+        if self.fail:
+            return GhResult(ok=False, stdout="", stderr="gh exploded")
+        if args[:2] == ["pr", "list"]:
+            head = subprocess.run(
+                ["git", "-C", str(self.repo), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            prs = [{"number": 7, "headRefOid": head}] if self.pr_open else []
+            return GhResult(ok=True, stdout=json.dumps(prs), stderr="")
+        if args[:2] == ["pr", "view"]:
+            data = {
+                "number": 7,
+                "headRefOid": "a" * 40,
+                "body": self.pr_body,
+                "url": "https://github.com/o/r/pull/7",
+            }
+            return GhResult(ok=True, stdout=json.dumps(data), stderr="")
+        if args[:2] == ["repo", "view"]:
+            return GhResult(ok=True, stdout="main\n", stderr="")
+        if args[0] == "api" and args[-1].endswith("/status"):
+            body = {
+                "statuses": [
+                    {
+                        "context": "leitwerk/review",
+                        "state": "failure",
+                        "description": "Agent review requested changes (x/y)",
+                    }
+                ]
+            }
+            return GhResult(ok=True, stdout=json.dumps(body), stderr="")
+        return GhResult(ok=True, stdout="{}", stderr="")
+
+
+@pytest.fixture(autouse=True)
+def no_real_gh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Merge gate code must never reach the real GitHub API from the test suite."""
+    for target in ("leitwerk.mergegate._run_gh", "leitwerk.github._run_gh"):
+        monkeypatch.setattr(
+            target,
+            lambda args, cwd, input_text=None: GhResult(
+                ok=False, stdout="", stderr="no gh in tests"
+            ),
+        )
+
+
+@pytest.fixture()
+def pr_repo(demo_project: Path) -> Path:
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(demo_project), "commit", "-q", "-m", "init", "--no-gpg-sign"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(demo_project), "checkout", "-q", "-b", "ticket/gh-1"], check=True
+    )
+    return demo_project
+
+
+def _commit_file(repo: Path, rel: str) -> str:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "-m", f"add {rel}", "--no-gpg-sign"], check=True
+    )
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def _head(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+APPROVED = {"status": "ok", "stage1_spec_ok": True, "stage2_quality_ok": True}
+
+
+def test_review_gate_pending_then_success_on_reviewed_sha(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    sha = _head(pr_repo)
+    gate = ReviewGate.start(pr_repo, "claude/sonnet")
+    assert fake.statuses() == [(sha, "pending", "Agent review running")]
+    gate.finish(APPROVED)
+    assert fake.statuses()[1] == (sha, "success", "Agent review approved (claude/sonnet)")
+
+
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        ({"status": "changes_requested"}, "requested changes"),
+        ({"status": "halt"}, "halted"),
+        ({"status": "ok", "stage1_spec_ok": True, "stage2_quality_ok": False}, "requested changes"),
+        ({"status": "ok", "stage1_spec_ok": False, "stage2_quality_ok": True}, "requested changes"),
+    ],
+)
+def test_review_gate_failure_outcomes(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch, payload: dict[str, object], text: str
+) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    ReviewGate.start(pr_repo, "claude/sonnet").finish(payload)
+    sha, state, description = fake.statuses()[-1]
+    assert (sha, state) == (_head(pr_repo), "failure")
+    assert text in description
+    assert "claude/sonnet" in description
+
+
+def test_review_gate_error_marks_failure(pr_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    ReviewGate.start(pr_repo, "claude/sonnet").fail("role 'reviewer' exceeded timeout (60s).\nmore")
+    assert fake.statuses()[-1][1] == "failure"
+    assert "exceeded timeout" in fake.statuses()[-1][2]
+
+
+def test_review_gate_head_moved_never_marks_new_head(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    reviewed = _head(pr_repo)
+    gate = ReviewGate.start(pr_repo, "claude/sonnet")
+    moved = _commit_file(pr_repo, "product/new.txt")
+    gate.finish(APPROVED)
+    assert moved != reviewed
+    assert {sha for sha, _, _ in fake.statuses()} == {reviewed}
+    assert "HEAD moved" in capsys.readouterr().err
+
+
+def test_review_gate_without_pr_only_warns(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeGh(pr_repo, pr_open=False)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    gate = ReviewGate.start(pr_repo, "claude/sonnet")
+    gate.finish(APPROVED)
+    assert fake.statuses() == []
+    assert "no open pull request" in capsys.readouterr().err
+
+
+def test_review_gate_survives_gh_failure(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", FakeGh(pr_repo, fail=True))
+    ReviewGate.start(pr_repo, "claude/sonnet").finish(APPROVED)
+    assert "WARNING" in capsys.readouterr().err
+
+
+def test_review_gate_skips_dirty_tree(pr_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    (pr_repo / "AGENTS.md").write_text("changed\n", encoding="utf-8")
+    ReviewGate.start(pr_repo, "claude/sonnet").finish(APPROVED)
+    assert fake.statuses() == []
+
+
+def test_execute_role_reviewer_publishes_status(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from leitwerk import cli
+
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    cfg = SimpleNamespace(roles={"reviewer": SimpleNamespace(adapter="claude", model="sonnet")})
+    monkeypatch.setattr(cli, "load_roles_config", lambda root: cfg)
+    outcome: list[object] = [dict(APPROVED), RuntimeError("boom")]
+
+    def fake_run_role(*args: object, **kwargs: object) -> tuple[object, list[str], object]:
+        item = outcome.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item, [], None
+
+    monkeypatch.setattr(cli, "_run_role", fake_run_role)
+    cli._execute_role(pr_repo, "reviewer", "go")
+    assert [s for _, s, _ in fake.statuses()] == ["pending", "success"]
+    with pytest.raises(RuntimeError, match="boom"):
+        cli._execute_role(pr_repo, "reviewer", "go")
+    assert [s for _, s, _ in fake.statuses()][-2:] == ["pending", "failure"]
+
+
+def test_execute_role_dry_run_and_other_roles_set_no_status(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk import cli
+
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    monkeypatch.setattr(cli, "_run_role", lambda *a, **k: ({"status": "ok"}, [], None))
+    cli._execute_role(pr_repo, "reviewer", "go", dry_run=True)
+    cli._execute_role(pr_repo, "implementer", "go")
+    assert fake.calls == []
+
+
+def test_protect_dry_run_payload_has_required_settings(demo_project: Path) -> None:
+    res = CliRunner().invoke(cli_app, ["protect", "--dry-run", "--repo-root", str(demo_project)])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout)
+    assert payload["enforce_admins"] is True
+    assert payload["required_status_checks"]["strict"] is True
+    assert payload["required_status_checks"]["contexts"] == [
+        "governance / governance",
+        "leitwerk/review",
+        "verify / verify",
+    ]
+    assert payload["required_pull_request_reviews"]["required_approving_review_count"] == 0
+    assert payload["allow_force_pushes"] is False
+    assert payload["allow_deletions"] is False
+    assert payload["restrictions"] is None
+
+
+def test_protect_checks_are_configurable(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8")
+    assert 'required_checks = ["governance / governance", "verify / verify"]' in text
+    budgets.write_text(
+        text.replace('"governance / governance", "verify / verify"', '"ci / build"'),
+        encoding="utf-8",
+    )
+    res = CliRunner().invoke(cli_app, ["protect", "--dry-run", "--repo-root", str(demo_project)])
+    assert json.loads(res.stdout)["required_status_checks"]["contexts"] == [
+        "ci / build",
+        "leitwerk/review",
+    ]
+
+
+def test_protect_applies_payload_idempotently(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGh(demo_project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    runner = CliRunner()
+    for _ in range(2):
+        res = runner.invoke(cli_app, ["protect", "--repo-root", str(demo_project)])
+        assert res.exit_code == 0, res.output
+    puts = [
+        (c, i)
+        for c, i in zip(fake.calls, fake.inputs, strict=True)
+        if c[:3] == ["api", "--method", "PUT"]
+    ]
+    assert len(puts) == 2
+    assert puts[0][0][3] == "repos/{owner}/{repo}/branches/main/protection"
+    assert puts[0][1] == puts[1][1]
+    assert json.loads(puts[0][1] or "")["enforce_admins"] is True
+
+
+def test_protection_report_flags_gaps(demo_project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    complete = {
+        "required_status_checks": {
+            "contexts": ["governance / governance", "verify / verify", "leitwerk/review"]
+        },
+        "required_pull_request_reviews": {"required_approving_review_count": 0},
+        "enforce_admins": {"enabled": True},
+    }
+    weak = {"required_status_checks": {"contexts": ["verify / verify"]}, "enforce_admins": {}}
+    checks = required_checks(demo_project)
+    assert protection_problems(complete, checks) == []
+    assert protection_problems(None, checks) == ["not protected"]
+    problems = " ".join(protection_problems(weak, checks))
+    assert "leitwerk/review" in problems
+    assert "pull request not required" in problems
+    assert "admins not enforced" in problems
+    # gh failing must report a miss, never raise
+    ok, detail = protection_report(demo_project)
+    assert not ok
+    assert "unknown" in detail
+
+
+def test_review_status_human_override(demo_project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeGh(demo_project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    monkeypatch.setattr("leitwerk.github._run_gh", fake)
+    runner = CliRunner()
+    base = ["review-status", "--pr", "7", "--repo-root", str(demo_project)]
+    assert runner.invoke(cli_app, [*base, "--approve"]).exit_code == 2
+    res = runner.invoke(cli_app, [*base, "--approve", "--reason", "reviewer quota exhausted"])
+    assert res.exit_code == 0, res.output
+    assert fake.statuses() == [("a" * 40, "success", "Human override: reviewer quota exhausted")]
+    patch = next(c for c in fake.calls if c[:3] == ["api", "--method", "PATCH"])
+    assert any("reviewer quota exhausted" in a and a.startswith("body=Closes #1") for a in patch)
+
+
+def test_review_status_show_and_mode_validation(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", FakeGh(demo_project))
+    runner = CliRunner()
+    base = ["review-status", "--repo-root", str(demo_project)]
+    res = runner.invoke(cli_app, [*base, "--show"])
+    assert res.exit_code == 0, res.output
+    assert "leitwerk/review: failure" in res.stdout
+    assert runner.invoke(cli_app, base).exit_code == 2
+
+
+def test_review_status_skip_unreviewed_for_docs_only_pr(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    base = _head(pr_repo)
+    docs = _commit_file(pr_repo, "notes/readme.txt")
+    runner = CliRunner()
+    args = ["review-status", "--skip-unreviewed", "--base", base, "--head", docs]
+    res = runner.invoke(cli_app, [*args, "--repo-root", str(pr_repo)])
+    assert res.exit_code == 0, res.output
+    assert fake.statuses() == [(docs, "success", "No product change, agent review not required")]
+
+    product = _commit_file(pr_repo, "product/app.py")
+    fake.calls.clear()
+    args = ["review-status", "--skip-unreviewed", "--base", base, "--head", product]
+    res = runner.invoke(cli_app, [*args, "--repo-root", str(pr_repo)])
+    assert res.stdout.strip() == "required"
+    assert fake.statuses() == []
+
+
+def test_pr_gate_workflows_grant_statuses_write() -> None:
+    reusable = (LEITWERK_ROOT / ".github/workflows/reusable-pr-gate.yml").read_text("utf-8")
+    wrapper = (LEITWERK_ROOT / "src/leitwerk/templates/github/workflows/pr-gate.yml").read_text(
+        "utf-8"
+    )
+    assert "statuses: write" in reusable
+    assert "statuses: write" in wrapper
+    assert "review-status --skip-unreviewed" in reusable

@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  statuses: write
 
 jobs:
   governance:
@@ -50,4 +51,15 @@ jobs:
           fi
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
             leitwerk path-guard --role "$ROLE" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Mark PRs without reviewable changes as reviewed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk review-status --skip-unreviewed --base "$BASE_SHA" --head "$HEAD_SHA" \
             --repo-root "$GITHUB_WORKSPACE"

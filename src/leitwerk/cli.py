@@ -52,6 +52,20 @@ from leitwerk.github import (
     update_pr_body,
 )
 from leitwerk.loop import StrikeTracker
+from leitwerk.mergegate import (
+    ReviewGate,
+    apply_protection,
+    approve_by_human,
+    default_branch,
+    fetch_protection,
+    fetch_pull_request,
+    forge_is_github,
+    mark_review_not_required,
+    protection_payload,
+    protection_report,
+    required_checks,
+    show_review_status,
+)
 from leitwerk.metrics import (
     StepMetric,
     build_ticket_metric,
@@ -162,6 +176,13 @@ def init(
             help="Configure remote forge labels immediately (e.g. 15 GitHub labels)",
         ),
     ] = None,
+    protect_branch: Annotated[
+        bool | None,
+        typer.Option(
+            "--protect-branch/--no-protect-branch",
+            help="Protect the default branch (PR required, review gate); needs --setup-forge",
+        ),
+    ] = None,
     build_containers: Annotated[
         bool | None,
         typer.Option(
@@ -261,6 +282,16 @@ def init(
         else:
             effective_setup_forge = False
 
+    effective_protect = protect_branch
+    if effective_protect is None:
+        effective_protect = (
+            bool(effective_setup_forge)
+            and interactive
+            and typer.confirm(
+                "Protect the default branch (PR required, agent review gate)?", default=False
+            )
+        )
+
     # Podman implicitly builds layered containers unless --no-build-containers is set.
     effective_build = (
         (resolved_runtime == "podman") if build_containers is None else build_containers
@@ -278,6 +309,7 @@ def init(
             leitwerk_repo=leitwerk_repo,
             leitwerk_ref=leitwerk_ref,
             setup_forge=effective_setup_forge,
+            protect_branch=effective_protect and bool(effective_setup_forge),
             build_containers=effective_build,
         )
     except (RuntimeError, ValueError) as exc:
@@ -320,6 +352,10 @@ def upgrade(
     )
     for rel in report.skipped_modified:
         typer.echo(f"  SKIPPED (locally modified; use --force to overwrite): {rel}")
+    if shutil.which("gh") is not None and forge_is_github(root):
+        protected, detail = protection_report(root)
+        if not protected:
+            typer.echo(f"HINT: branch protection {detail}. Run `leitwerk protect`.")
 
 
 @app.command()
@@ -358,6 +394,11 @@ def doctor(
         checks.append(
             (f"format: {argv[0]}", shutil.which(argv[0]) is not None, "product.toml format command")
         )
+
+    if shutil.which("gh") is not None and forge_is_github(root):
+        protected, detail = protection_report(root)
+        hint = detail if protected else f"{detail}; run `leitwerk protect` (optional)"
+        checks.append(("branch protection", protected, hint))
 
     failed = False
     typer.echo(f"Configured execution runtime: {active_runtime}")
@@ -526,6 +567,85 @@ def init_github(
             typer.echo(f"ERROR: {err}", err=True)
         raise typer.Exit(code=1)
     typer.echo("OK: all GitHub labels configured.")
+
+
+@app.command("review-status")
+def review_status(
+    pr: Annotated[
+        str | None, typer.Option("--pr", help="PR number (default: current branch)")
+    ] = None,
+    show: Annotated[bool, typer.Option("--show", help="Print the status of the PR head")] = False,
+    approve: Annotated[
+        bool, typer.Option("--approve", help="Human override: mark the PR head reviewed")
+    ] = False,
+    reason: Annotated[str | None, typer.Option("--reason", help="Why the override is OK")] = None,
+    skip_unreviewed: Annotated[
+        bool,
+        typer.Option(
+            "--skip-unreviewed",
+            help="CI: set success when --base...--head changes nothing a review covers",
+        ),
+    ] = False,
+    base: Annotated[str | None, typer.Option("--base", help="Base commit (with CI mode)")] = None,
+    head: Annotated[str | None, typer.Option("--head", help="Head commit (with CI mode)")] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Inspect or override the leitwerk/review commit status that gates merging."""
+    root = _root(repo_root)
+    if sum([show, approve, skip_unreviewed]) != 1:
+        typer.echo("ERROR: pass exactly one of --show, --approve, --skip-unreviewed.", err=True)
+        raise typer.Exit(code=2)
+    if skip_unreviewed and not (base and head):
+        typer.echo("ERROR: --skip-unreviewed needs --base and --head.", err=True)
+        raise typer.Exit(code=2)
+    if approve and not (reason and reason.strip()):
+        typer.echo('ERROR: --approve needs --reason "<text>".', err=True)
+        raise typer.Exit(code=2)
+    # typer.Exit is a RuntimeError, so all argument checks stay outside the try block.
+    try:
+        if skip_unreviewed:
+            typer.echo(mark_review_not_required(root, str(base), str(head)))
+            return
+        pull = fetch_pull_request(root, pr)
+        if approve:
+            approve_by_human(root, pull, str(reason).strip())
+            typer.echo(f"OK: human override recorded on PR #{pull.number} ({pull.head_sha[:12]}).")
+            return
+        typer.echo(show_review_status(root, pull.head_sha))
+    except (RuntimeError, ValueError, OSError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
+@app.command()
+def protect(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the protection payload, change nothing")
+    ] = False,
+    show: Annotated[bool, typer.Option("--show", help="Print the current protection")] = False,
+    branch: Annotated[
+        str | None, typer.Option("--branch", help="Branch to protect (default: repo default)")
+    ] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Protect the default branch: PR required, review gate, no force push, admins included."""
+    root = _root(repo_root)
+    try:
+        if dry_run:
+            typer.echo(json.dumps(protection_payload(required_checks(root)), indent=2))
+            return
+        target = branch or default_branch(root)
+        if show:
+            current = fetch_protection(root, target)
+            typer.echo(
+                json.dumps(current, indent=2) if current is not None else f"{target}: not protected"
+            )
+            return
+        apply_protection(root, target)
+    except (RuntimeError, ValueError, OSError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"OK: '{target}' protected ({', '.join(required_checks(root))}).")
 
 
 @app.command("sync-snapshot")
@@ -721,6 +841,50 @@ def bootstrap_skills(
 
 
 def _execute_role(
+    root: Path,
+    role: str,
+    prompt: str,
+    *,
+    skill: str | None = None,
+    issue: str | None = None,
+    holdout_root: Path | None = None,
+    dry_run: bool = False,
+    runtime_override: RuntimeBackend | None = None,
+) -> tuple[dict[str, object], list[str], UsageMetrics]:
+    """Run one role; reviewer runs also publish the leitwerk/review commit status."""
+    if role != "reviewer" or dry_run:
+        return _run_role(
+            root,
+            role,
+            prompt,
+            skill=skill,
+            issue=issue,
+            holdout_root=holdout_root,
+            dry_run=dry_run,
+            runtime_override=runtime_override,
+        )
+    reviewer_cfg = load_roles_config(root).roles.get("reviewer")
+    model = f"{reviewer_cfg.adapter}/{reviewer_cfg.model}" if reviewer_cfg else "unknown"
+    gate = ReviewGate.start(root, model)
+    try:
+        result = _run_role(
+            root,
+            role,
+            prompt,
+            skill=skill,
+            issue=issue,
+            holdout_root=holdout_root,
+            dry_run=dry_run,
+            runtime_override=runtime_override,
+        )
+    except Exception as exc:
+        gate.fail(str(exc) or type(exc).__name__)
+        raise
+    gate.finish(result[0])
+    return result
+
+
+def _run_role(
     root: Path,
     role: str,
     prompt: str,
