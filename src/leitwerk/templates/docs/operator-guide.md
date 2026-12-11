@@ -46,6 +46,13 @@ Use `leitwerk <command> --help` for all options.
 4. Test files belong to the test author roles (`component-test-author`, `holdout-test-author`).
    Do not ask the implementer to edit them. Run the right test author role instead.
 5. After the fix, run the reviewer again. A different role does the review.
+6. Component test changes by the test author roles go into their own PR. The role path guard
+   rejects test edits in an implementer PR.
+
+Review depth: the reviewer holds realistic input to the full contract and exotic input only to
+the safety guarantees (rule `04-review-depth.md`). Only `blocker` findings give
+`changes_requested`. `major` and `minor` findings do not block the merge. Leitwerk collects them
+in one issue, `[DEFECT] Review follow-ups for #N`. Plan that issue as normal work.
 
 ## Resume after a HALT
 

@@ -3248,3 +3248,175 @@ def test_output_tail_shows_last_agent_lines_after_timeout() -> None:
     tail = _output_tail(stdout, "\nstderr line\n", lines=3)
     assert tail.splitlines() == ['{"event": 18}', '{"event": 19}', "stderr line"]
     assert _output_tail(None, None) == ""
+
+
+FOLLOWUP_FINDINGS: list[dict[str, object]] = [
+    {
+        "id": "F1",
+        "stage": "code-quality",
+        "severity": "minor",
+        "location": "implementation/a.py:3",
+        "rule_or_req": "REQ-0001",
+        "expected": "exact line",
+        "actual": "line off by one",
+    },
+    {
+        "id": "F2",
+        "stage": "code-quality",
+        "severity": "major",
+        "location": "implementation/b.py:9",
+        "rule_or_req": "REQ-0002",
+        "expected": "value 1",
+        "actual": "value 2",
+    },
+    {
+        "id": "F3",
+        "stage": "spec-compliance",
+        "severity": "blocker",
+        "location": "implementation/c.py:1",
+        "rule_or_req": "REQ-0003",
+        "expected": "x",
+        "actual": "y",
+    },
+]
+
+
+def test_followup_helpers_keep_only_nonblocking_findings() -> None:
+    from leitwerk.github import format_followup_body, nonblocking_findings
+
+    kept = nonblocking_findings({"findings": FOLLOWUP_FINDINGS})
+    assert [f["id"] for f in kept] == ["F1", "F2"]
+    assert nonblocking_findings({"findings": "junk"}) == []
+    body = format_followup_body("7", kept, "https://x/pull/9")
+    assert "issue #7 in https://x/pull/9" in body
+    assert "### F2 (major)" in body
+    assert "- Location: implementation/a.py:3" in body
+    assert "- Expected: value 1" in body
+    assert "- Actual: value 2" in body
+    assert "F3" not in body
+
+
+def test_file_review_followups_creates_or_comments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk import github
+
+    calls: list[list[str]] = []
+    listing = {"out": "[]"}
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return GhResult(ok=True, stdout=listing["out"], stderr="")
+        return GhResult(ok=True, stdout="https://x/issues/5\n", stderr="")
+
+    monkeypatch.setattr(github, "_run_gh", fake_gh)
+    findings = FOLLOWUP_FINDINGS[:2]
+    title = "[DEFECT] Review follow-ups for #7"
+    assert github.file_review_followups(tmp_path, "7", []) == ""
+    assert calls == []
+    assert github.file_review_followups(tmp_path, "7", findings) == "https://x/issues/5"
+    create = calls[-1]
+    assert create[:2] == ["issue", "create"]
+    assert create[create.index("--title") + 1] == title
+    assert create[create.index("--label") + 1] == "type:defect"
+
+    listing["out"] = json.dumps(
+        [{"number": 4, "title": title + " and more"}, {"number": 6, "title": title}]
+    )
+    calls.clear()
+    assert github.file_review_followups(tmp_path, "7", findings, head="abcdef0123456789") == "#6"
+    assert calls[-1][:3] == ["issue", "comment", "6"]
+    assert "Review of head abcdef012345" in calls[-1][-1]
+    assert not any(c[:2] == ["issue", "create"] for c in calls)
+
+
+def test_ticket_approves_with_nonblocking_findings_without_looping(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    filed: list[tuple[str, list[dict[str, object]]]] = []
+    roles_run: list[str] = []
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    monkeypatch.setattr(
+        "leitwerk.cli.commit_and_open_ticket_pr",
+        lambda _r, **_kw: "https://github.com/hgn/demo/pull/42",
+    )
+    monkeypatch.setattr(
+        "leitwerk.cli.update_pr_body", lambda *_a: GhResult(ok=True, stdout="", stderr="")
+    )
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
+
+    def fake_followups(
+        _r: Path, issue: str, findings: list[dict[str, object]], **_kw: object
+    ) -> str:
+        filed.append((issue, findings))
+        return "#99"
+
+    monkeypatch.setattr("leitwerk.cli.file_review_followups", fake_followups)
+
+    def fake_execute(
+        _root: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        roles_run.append(role)
+        if role == "reviewer":
+            payload: dict[str, object] = {
+                "status": "ok",
+                "summary": "approved with notes",
+                "findings": FOLLOWUP_FINDINGS[:2],
+            }
+            return payload, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app,
+        ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)],
+    )
+    assert res.exit_code == 0, res.output
+    assert roles_run.count("implementer") == 1
+    assert roles_run.count("reviewer") == 1
+    assert len(filed) == 1
+    assert filed[0][0] == "42"
+    assert [f["id"] for f in filed[0][1]] == ["F1", "F2"]
+
+
+@pytest.mark.parametrize(
+    ("status", "extra", "expected_filed"),
+    [("ok", [], 1), ("ok", ["--no-github"], 0), ("changes_requested", [], 0)],
+)
+def test_run_reviewer_files_followups_only_when_approved(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    tmp_path: Path,
+    status: str,
+    extra: list[str],
+    expected_filed: int,
+) -> None:
+    filed: list[str] = []
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
+    monkeypatch.setattr(
+        "leitwerk.cli.file_review_followups",
+        lambda _r, issue, _findings, **_kw: filed.append(issue) or "#99",
+    )
+    payload: dict[str, object] = {
+        "status": status,
+        "summary": "review done",
+        "findings": FOLLOWUP_FINDINGS[:2],
+    }
+    monkeypatch.setattr(
+        "leitwerk.cli._execute_role", lambda *_a, **_kw: (payload, [], UsageMetrics())
+    )
+    root_args = ["--repo-root", str(demo_project)]
+    res = CliRunner().invoke(
+        cli_app, ["run", "reviewer", "--prompt", "go", "--issue", "7", "-q", *extra, *root_args]
+    )
+    assert res.exit_code == 0, res.output
+    assert filed == ["7"] * expected_filed

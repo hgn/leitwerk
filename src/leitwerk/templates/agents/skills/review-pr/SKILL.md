@@ -41,4 +41,4 @@ Do not read the whole tree. Do not review code outside the change.
 - Filing vague findings without exact file, line, rule or `REQ-ID`, expected, and actual.
 
 ## Output
-Emit JSON conforming to `schema.json` in this skill directory (`status: "ok"` only when Stage 1 and Stage 2 have 0 findings).
+Emit JSON conforming to `schema.json` in this skill directory and follow `.agents/rules/04-review-depth.md`. Use `status: "changes_requested"` only with at least one `blocker`. With only `major` or `minor` findings use `ok` and still list them. In a re-review, verify the previous blockers first. New findings must be blockers.

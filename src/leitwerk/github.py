@@ -572,6 +572,90 @@ def commit_and_open_ticket_pr(
     return created.stdout.strip()
 
 
+def nonblocking_findings(payload: dict[str, object]) -> list[dict[str, object]]:
+    """Findings of a review payload that do not block the merge (anything but a blocker)."""
+    raw = payload.get("findings")
+    if not isinstance(raw, list):
+        return []
+    return [f for f in raw if isinstance(f, dict) and f.get("severity") != "blocker"]
+
+
+def format_followup_body(
+    issue_number: str, findings: list[dict[str, object]], pr_ref: str = ""
+) -> str:
+    """Issue body that lists every non-blocking finding of an approved review."""
+    where = f" in {pr_ref}" if pr_ref else ""
+    lines = [
+        f"The reviewer approved issue #{issue_number}{where}. "
+        "These findings do not block the merge.",
+        "",
+    ]
+    for f in findings:
+        lines += [
+            f"### {f.get('id', '?')} ({f.get('severity', '?')})",
+            f"- Location: {f.get('location', '')}",
+            f"- Rule or requirement: {f.get('rule_or_req', '')}",
+            f"- Expected: {f.get('expected', '')}",
+            f"- Actual: {f.get('actual', '')}",
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def file_review_followups(
+    repo_root: Path,
+    issue_number: str,
+    findings: list[dict[str, object]],
+    *,
+    pr_ref: str = "",
+    head: str = "",
+) -> str:
+    """Collect findings in one open follow-up issue per ticket; return its URL or number.
+
+    An open issue with the exact title gets a comment instead of a duplicate. Returns "" when
+    there is nothing to file.
+    """
+    if not findings:
+        return ""
+    title = f"[DEFECT] Review follow-ups for #{issue_number}"
+    body = format_followup_body(issue_number, findings, pr_ref)
+    found = _run_gh(
+        [
+            "issue",
+            "list",
+            "--state",
+            "open",
+            "--search",
+            f'"{title}" in:title',
+            "--json",
+            "number,title",
+            "--limit",
+            "50",
+        ],
+        cwd=repo_root,
+    )
+    if found.ok:
+        try:
+            rows = json.loads(found.stdout or "[]")
+        except json.JSONDecodeError:
+            rows = []
+        for row in rows:
+            if isinstance(row, dict) and row.get("title") == title:
+                number = str(row["number"])
+                note = f"Review of head {head[:12]}\n\n{body}" if head else body
+                res = _run_gh(["issue", "comment", number, "--body", note], cwd=repo_root)
+                if not res.ok:
+                    raise RuntimeError(f"Failed to comment on #{number}: {res.stderr.strip()}")
+                return f"#{number}"
+    res = _run_gh(
+        ["issue", "create", "--title", title, "--label", "type:defect", "--body", body],
+        cwd=repo_root,
+    )
+    if not res.ok:
+        raise RuntimeError(f"Failed to open follow-up issue: {res.stderr.strip()}")
+    return res.stdout.strip()
+
+
 def _extract_number_from_ref(ref: str) -> str:
     cleaned = ref.strip().rstrip("/")
     return cleaned.rsplit("/", 1)[-1]

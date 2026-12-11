@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.8.3
+uv tool install git+https://github.com/hgn/leitwerk@v0.8.4
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -270,6 +270,10 @@ Agents never share a chat session and never poll GitHub:
 1. **Trigger:** Run `leitwerk ticket --issue <nr>`, `leitwerk task "..."`, or `leitwerk fly` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted runner).
 2. **Host-mediated loop:** Each role runs in a fresh isolated workspace with its own strict `:ro` / `:rw` mounts and returns JSON validated directly against its skill `schema.json`.
 3. **Structured guards:** Deterministic fitness and secret checks run before any PR push or review. On `changes_requested`, findings loop back to a fresh `implementer` run up to the iteration/runtime budget, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
+
+### Review Depth: Blockers Loop, Everything Else Becomes a Follow-Up
+
+The reviewer holds realistic input (hand-written or mainstream-tool input, spec examples) to the full contract, including precise diagnostics. Exotic input (rare Unicode whitespace, rare escape, tag or anchor combinations, pathological sizes) only has to be safe: no crash, no hang, deterministic output, no silently wrong verdict, no write outside the workspace. Only `blocker` findings give `changes_requested` and loop back to the implementer. `major` and `minor` findings of an approved review do not block the merge. `leitwerk ticket` and `leitwerk run reviewer --issue N` collect them in one `[DEFECT] Review follow-ups for #N` issue (an existing open one gets a comment). The rule lives in `.agents/rules/04-review-depth.md`.
 
 ### Merge Gate: No Merge Before the Agent Review Approved
 

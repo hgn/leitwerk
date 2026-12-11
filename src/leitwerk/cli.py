@@ -43,9 +43,11 @@ from leitwerk.github import (
     enable_pr_auto_merge,
     export_feature_snapshot,
     fetch_issue,
+    file_review_followups,
     format_execution_journal,
     init_github_labels,
     mark_issue_halt,
+    nonblocking_findings,
     post_pr_comment,
     set_issue_status,
     sync_status_issue,
@@ -67,6 +69,7 @@ from leitwerk.mergegate import (
     fetch_protection,
     fetch_pull_request,
     forge_is_github,
+    head_sha,
     mark_review_not_required,
     protection_payload,
     protection_report,
@@ -1084,6 +1087,19 @@ def _run_role(
             cleanup_holdout_worktree(root, auto_wt, commit_message=commit_msg)
 
 
+def _file_followups(root: Path, issue: str, payload: dict[str, object], pr_ref: str = "") -> None:
+    """Collect non-blocking findings of an approved review into one follow-up issue."""
+    findings = nonblocking_findings(payload)
+    if not findings:
+        return
+    try:
+        ref = file_review_followups(root, issue, findings, pr_ref=pr_ref, head=head_sha(root) or "")
+    except RuntimeError as exc:
+        typer.echo(f"WARNING: review follow-ups not filed: {exc}", err=True)
+        return
+    typer.echo(f"Filed {len(findings)} non-blocking finding(s) in {ref}", err=True)
+
+
 @app.command()
 def run(
     role: Annotated[str, typer.Argument(help="Role name from .agents/roles/")],
@@ -1092,6 +1108,9 @@ def run(
     issue: Annotated[str | None, typer.Option("--issue")] = None,
     holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    no_github: Annotated[
+        bool, typer.Option("--no-github", help="Skip the review follow-up issue on GitHub")
+    ] = False,
     quiet: Annotated[
         bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
     ] = False,
@@ -1147,6 +1166,8 @@ def run(
             usage=usage.format_compact(),
             next_step="Check `leitwerk status` or `leitwerk dashboard --open` for project state.",
         )
+    if role == "reviewer" and issue and run_status == "ok" and not no_github:
+        _file_followups(root, issue, payload)
     elapsed = time.monotonic() - started
     label = f"{role}/{skill}" if skill else role
     step = StepMetric(
@@ -1654,6 +1675,8 @@ def ticket(
             )
         )
         if rev_payload.get("status") == "ok":
+            if not no_github:
+                _file_followups(root, str(issue), rev_payload, pr_url or "")
             if not no_github and pr_url:
                 if no_auto_merge:
                     final_journal = format_execution_journal(
