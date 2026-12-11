@@ -430,9 +430,13 @@ A **Feature Slice** is one ticket that delivers a small feature end to end, thro
 | :--- | :--- | :--- |
 | **Terminal compass** | `leitwerk status` | Current phase (1 to 5), active runtime & Flight Level, progress bar, HLR/REQ/ticket tree, KPIs, and the single next command |
 | **GitHub status issue** | `leitwerk status --sync-github` | One pinned GitHub issue (`[DASHBOARD] Project Status`) updated in place with a colored Mermaid traceability graph, ticket table, and KPI summary |
-| **Local HTML status report** | `leitwerk dashboard --open` | One self-contained HTML file (`~/.local/share/leitwerk/dashboards/<repo>/dashboard.html`) that works offline and can be sent to others. It holds an overview of Feature Slice and requirement progress, the Feature Slice board, an HLR to REQ to Feature Slice traceability graph, and the full KPI report: usage per day, week and month, per role and model, and per task, with first-pass yield, HALT rate, tokens, cached input, cache hit rate and tracked cost |
+| **Local HTML status report** | `leitwerk dashboard --open` | One self-contained HTML file (`~/.local/share/leitwerk/dashboards/<repo>/dashboard.html`) that works offline and can be sent to others. It holds an overview of Feature Slice and requirement progress, the Feature Slice board, an HLR to REQ to work item traceability graph (Feature Slices with their PRs, follow-ups, defects and tasks, every box a link to GitHub), and the full KPI report with charts: usage per day, week and month, per role grouped by model, and per task for the last 30 days (`[usage] days`), with first-pass yield, HALT rate, tokens, cached input, cache hit rate and tracked cost |
 
 ![Local HTML status report with Feature Slice board and requirements traceability](assets/mission-control-dashboard.png)
+
+The traceability graph shows which work implements which requirement. Each high-level requirement (HLR) breaks down into requirements (REQ), and each REQ links to the Feature Slices, follow-ups and other issues that implement or touch it. Colors show the status, the tag on each box shows the kind of work item, and follow-ups hang below their slice:
+
+![Traceability graph from HLR to REQ to work items](assets/dashboard-traceability.png)
 
 Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in-place** (zero comment spam) with a status alert banner, KPI bar, pipeline timeline, changed files, and collapsible step notes:
 
