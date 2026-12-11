@@ -463,7 +463,9 @@ the key, and the file when nothing else is left. The new profile applies from th
 running ticket is not interrupted. The header line of `ticket`, `task`, `run`, `fly`, `gate` and
 `decide` shows `[model-profile: <name>]` when a profile is active. `leitwerk status` and the
 dashboard show it too, and the run metrics store it (the usage table of the dashboard has a column
-for it). `leitwerk doctor` checks that the adapters of the effective roles are installed and
+for it). `leitwerk fly` runs each ticket in a separate worktree without `local.toml`, so it hands
+the profile it shows in the header to every ticket through `LEITWERK_MODEL_PROFILE`. (`auto_fallback`
+stays a feature of single runs, because it rewrites `local.toml` of the main repo.) `leitwerk doctor` checks that the adapters of the effective roles are installed and
 logged in.
 
 **Resolution order.** The effective role configuration is the project `roles.toml`, overlaid by

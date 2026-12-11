@@ -88,6 +88,19 @@ def active_profile_name(state_dir: Path) -> str:
     return active.name if active else ""
 
 
+def subprocess_env(state_dir: Path) -> dict[str, str]:
+    """Environment for a leitwerk child that runs in a worktree or temp copy.
+
+    local.toml is not committed, so such a child cannot see it. The parent resolves the
+    active profile and hands it over by name, so the child runs exactly what the header shows.
+    """
+    env = dict(os.environ)
+    name = active_profile_name(state_dir)
+    if name:
+        env[ENV_VAR] = name
+    return env
+
+
 def header_tag(state_dir: Path) -> str:
     name = active_profile_name(state_dir)
     return f" [model-profile: {name}]" if name else ""

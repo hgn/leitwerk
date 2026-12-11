@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from leitwerk.config import factory_state_dir, load_budgets_config
+from leitwerk.modelprofile import subprocess_env
 from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
 from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
 
@@ -327,6 +328,7 @@ def _default_ticket_worker(
     ticket: SliceTicket,
     *,
     auto_merge: bool,
+    env: dict[str, str] | None = None,
 ) -> WorkerOutcome:
     cmd = [
         sys.executable,
@@ -341,7 +343,9 @@ def _default_ticket_worker(
     if not auto_merge:
         cmd.append("--no-auto-merge")
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=str(worktree_dir), capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd, cwd=str(worktree_dir), env=env, capture_output=True, text=True, check=False
+    )
     dur = time.monotonic() - t0
     detail = _failure_reason(proc.returncode, ticket.number, proc.stderr or proc.stdout)
     return WorkerOutcome(
@@ -402,7 +406,11 @@ def run_autopilot(
         1 if flight.level == "queue" else max(1, max_parallel_override or flight.max_parallel)
     )
     fetcher = fetch_tickets_fn or (lambda r, m: fetch_slice_tickets(r, milestone=m))
-    worker = run_ticket_fn or (lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am))
+    # Resolved here in the main repo: the ticket worktrees have no local.toml.
+    ticket_env = subprocess_env(factory_state_dir(repo_root))
+    worker = run_ticket_fn or (
+        lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am, env=ticket_env)
+    )
 
     tickets = fetcher(repo_root, milestone)
     waves, blocked = plan_execution_waves(
