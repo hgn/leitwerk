@@ -90,3 +90,32 @@ def git_commit(
         capture_output=True,
         text=True,
     )
+
+
+def unsaved_work(repo_dir: Path) -> list[str]:
+    """Reasons why repo_dir holds work that exists nowhere else; empty when nothing can be lost.
+
+    Uncommitted changes (including untracked files) and commits that no remote-tracking
+    branch contains both count. A detached worktree on a fresh base has neither.
+    """
+    git = ["git", "-C", str(repo_dir)]
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*git, *args], capture_output=True, text=True, check=False)
+
+    status = run("status", "--porcelain")
+    if run("symbolic-ref", "--quiet", "HEAD").returncode != 0:
+        # Detached: only commits made here are unreachable from every branch, remote and tag.
+        ahead = run("rev-list", "HEAD", "--not", "--branches", "--remotes", "--tags")
+    elif run("rev-parse", "--verify", "--quiet", "@{u}").returncode == 0:
+        ahead = run("rev-list", "@{u}..HEAD")
+    else:
+        ahead = run("rev-list", "HEAD", "--not", "--remotes")
+    if status.returncode != 0 or ahead.returncode != 0:
+        return [f"cannot inspect git state: {(status.stderr or ahead.stderr).strip()}"]
+    reasons = []
+    if status.stdout.strip():
+        reasons.append(f"{len(status.stdout.splitlines())} uncommitted change(s)")
+    if ahead.stdout.strip():
+        reasons.append(f"{len(ahead.stdout.split())} unpushed commit(s)")
+    return reasons

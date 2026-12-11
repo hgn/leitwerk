@@ -4,6 +4,7 @@ import fcntl
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
-from leitwerk.gitcommit import git_commit, off_hours_enabled
+from leitwerk.gitcommit import commit_env, git_commit, off_hours_enabled, unsaved_work
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
 from leitwerk.validate import sha256_file, validate_changed_paths
 
@@ -488,29 +489,80 @@ def cleanup_holdout_worktree(repo_root: Path, wt_dir: Path, *, commit_message: s
         shutil.rmtree(wt_dir, ignore_errors=True)
 
 
+def _ref_exists(repo_root: Path, ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", ref],
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def checkout_ticket_worktree(
     repo_root: Path,
     issue_number: str,
     *,
     base_ref: str = "HEAD",
 ) -> Path:
-    """Create an isolated detached git worktree so parallel fleet tickets never collide."""
+    """Create an isolated git worktree so parallel fleet tickets never collide.
+
+    A fresh ticket gets a detached worktree on base_ref. When the ticket branch already exists
+    (locally or on origin), for example after a halted run, the worktree continues from that
+    branch and merges base_ref into it, so earlier work is never started over.
+    """
+    branch = f"ticket/gh-{issue_number}"
+    git = ["git", "-C", str(repo_root)]
+    subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
     wt_dir = Path(tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-"))
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(wt_dir), base_ref],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if _ref_exists(repo_root, f"refs/heads/{branch}"):
+        add = ["worktree", "add", str(wt_dir), branch]
+    elif _ref_exists(repo_root, f"refs/remotes/origin/{branch}"):
+        add = ["worktree", "add", "-b", branch, str(wt_dir), f"origin/{branch}"]
+    else:
+        add = ["worktree", "add", "--detach", str(wt_dir), base_ref]
+    proc = subprocess.run([*git, *add], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         shutil.rmtree(wt_dir, ignore_errors=True)
         msg = f"Failed to create ticket worktree for issue #{issue_number}: {proc.stderr.strip()}"
         raise RuntimeError(msg)
+    if "--detach" not in add:
+        # base_ref may be HEAD, which means something else inside the new worktree.
+        base_sha = subprocess.run(
+            [*git, "rev-parse", base_ref], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        merge = subprocess.run(
+            ["git", "-C", str(wt_dir), "merge", "--no-edit", "--signoff", base_sha or base_ref],
+            env=commit_env(wt_dir, off_hours=off_hours_enabled(repo_root)),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if merge.returncode != 0:
+            subprocess.run(["git", "-C", str(wt_dir), "merge", "--abort"], check=False)
+            cleanup_ticket_worktree(repo_root, wt_dir, force=True)  # the branch keeps the work
+            msg = (
+                f"Cannot merge {base_ref} into existing branch {branch}; resolve it by hand: "
+                f"{merge.stdout.strip() or merge.stderr.strip()}"
+            )
+            raise RuntimeError(msg)
     return wt_dir
 
 
-def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path) -> None:
-    """Remove an isolated ticket worktree cleanly after a queue or fleet worker completes."""
+def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path, *, force: bool = False) -> bool:
+    """Remove an isolated ticket worktree; refuse while it holds work that exists nowhere else.
+
+    Uncommitted changes or unpushed commits keep the worktree and print its path. `force` is for
+    scratch worktrees that were filled on purpose and are meant to be thrown away.
+    Returns True when the worktree is gone.
+    """
+    unsaved = [] if force else unsaved_work(wt_dir)
+    if unsaved:
+        print(
+            f"WARNING: keeping worktree {wt_dir}: {', '.join(unsaved)}. "
+            "Commit and push from there, then run `git worktree remove` on it.",
+            file=sys.stderr,
+        )
+        return False
     subprocess.run(
         ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
         capture_output=True,
@@ -518,3 +570,4 @@ def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path) -> None:
         check=False,
     )
     shutil.rmtree(wt_dir, ignore_errors=True)
+    return True

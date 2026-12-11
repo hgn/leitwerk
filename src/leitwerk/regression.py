@@ -146,7 +146,7 @@ def run_fail_to_pass_probe(
                 shutil.copy2(src, dst)
         base_rc, base_out = _run_cmd(argv, wt_dir)
     finally:
-        cleanup_ticket_worktree(repo_root, wt_dir)
+        cleanup_ticket_worktree(repo_root, wt_dir, force=True)
     base_cls = classify_test_run(base_rc, base_out, is_pytest=is_pytest)
 
     # Run 2: Run the exact same test command against the fixed workspace.
