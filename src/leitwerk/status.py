@@ -83,6 +83,7 @@ class ProjectSnapshot:
     github_connected: bool = False
     runtime_backend: str = "podman"
     flight_level: str = "manual"
+    project_phase: str = "build"
     flight_max_parallel: int = 1
 
 
@@ -303,11 +304,13 @@ def collect_project_snapshot(
     runtime_backend = "podman"
     flight_level = "manual"
     flight_parallel = 1
+    project_phase = "build"
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
         b_cfg = load_budgets_config(repo_root)
         runtime_backend = b_cfg.container.runtime
         flight_level = b_cfg.flight.level
         flight_parallel = b_cfg.flight.max_parallel
+        project_phase = b_cfg.phase.current
 
     comp_dir = repo_root / "tests/component"
     comp_files = (
@@ -410,6 +413,7 @@ def collect_project_snapshot(
         github_connected=gh_connected,
         runtime_backend=runtime_backend,
         flight_level=flight_level,
+        project_phase=project_phase,
         flight_max_parallel=flight_parallel,
     )
 
@@ -437,7 +441,8 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"Blind tests: {snap.component_test_files} component file(s), "
         f"{snap.holdout_test_count} holdout test(s) | "
         f"Runtime: {snap.runtime_backend} | "
-        f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel})",
+        f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel}) | "
+        f"Project phase: {snap.project_phase}",
     ]
 
     if snap.hlrs:
@@ -573,6 +578,7 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
         f"> {snap.next_command}\n"
         f"> ```\n\n"
         f"**Phase {snap.phase_index}/5:** {stepper}\n\n"
+        f"**Project phase:** `{snap.project_phase}`\n\n"
         "| Baseline | Feature Slice Progress | Requirements Done | Blind Tests | Updated |\n"
         "| --- | --- | ---: | --- | --- |\n"
         f"| `{snap.baseline_name or 'unfrozen'}` | `{_progress_bar(done_slices, total_slices)}` "

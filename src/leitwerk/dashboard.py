@@ -912,6 +912,7 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
             f"Generated {generated.strftime('%Y-%m-%d %H:%M %Z').strip()}",
             f"Baseline: {snap.baseline_name or 'not frozen yet'}",
             f"Language: {snap.language}",
+            f"Project phase: {snap.project_phase}",
             f"Leitwerk {__version__}",
         ]
     )

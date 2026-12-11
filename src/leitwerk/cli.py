@@ -8,7 +8,7 @@ import time
 import webbrowser
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 
@@ -46,6 +46,8 @@ from leitwerk.github import (
     file_review_followups,
     format_execution_journal,
     init_github_labels,
+    list_deferred_issues,
+    mark_gate_decision,
     mark_issue_halt,
     nonblocking_findings,
     post_pr_comment,
@@ -86,7 +88,16 @@ from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
     ForgeBackend,
+    ProjectPhase,
     RuntimeBackend,
+)
+from leitwerk.phase import (
+    PHASE_RULES,
+    blocker_findings,
+    format_blocker,
+    review_round_limit,
+    reviewer_phase_prompt,
+    set_phase,
 )
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
@@ -123,6 +134,14 @@ from leitwerk.status import (
     format_status_text,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
+
+PHASE_AWARE_ROLES = ("reviewer", "component-test-author", "holdout-test-author")
+GATE_DECISION_EXIT_CODE = 5
+GATE_DECISION_NEXT_STEP = (
+    "Operator: read the PR comment, then merge with a follow-up issue (only if no blocker "
+    "concerns a missing acceptance criterion) or run one targeted fix. Remove `gate:decision` "
+    "when done."
+)
 
 app = typer.Typer(
     name="leitwerk",
@@ -331,6 +350,56 @@ def init(
     )
     for note in report.notes:
         typer.echo(f"  - {note}", err=note.startswith("WARNING"))
+
+
+@app.command()
+def phase(
+    target: Annotated[
+        str | None,
+        typer.Argument(help="Target phase: build or maintain (omit to inspect)"),
+    ] = None,
+    no_github: Annotated[
+        bool, typer.Option("--no-github", help="Skip listing deferred issues on GitHub")
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Show or switch the project phase (build or maintain). Switching is a human decision."""
+    root = _root(repo_root)
+    current = load_budgets_config(root).phase
+    if target is None:
+        typer.echo(f"Project phase: {current.current} (review rounds: {current.review_rounds})")
+        typer.echo(PHASE_RULES[current.current])
+        return
+
+    normalized = target.strip().lower()
+    if normalized not in {"build", "maintain"}:
+        typer.echo("ERROR: phase must be one of: build, maintain.", err=True)
+        raise typer.Exit(code=2)
+    saved = set_phase(root, cast(ProjectPhase, normalized))
+    typer.echo(
+        f"OK: project phase set to '{saved.current}' (review rounds: {saved.review_rounds})."
+    )
+    typer.echo(PHASE_RULES[saved.current])
+    typer.echo("Commit .leitwerk/config/budgets.toml to record the change.")
+    if normalized == "maintain" and current.current == "build":
+        _print_hardening_backlog(root, no_github=no_github)
+
+
+def _print_hardening_backlog(root: Path, *, no_github: bool) -> None:
+    if no_github or shutil.which("gh") is None:
+        typer.echo("Skipped the hardening backlog (no GitHub). Look for issues labeled `deferred`.")
+        return
+    try:
+        issues = list_deferred_issues(root)
+    except (RuntimeError, ValueError) as exc:
+        typer.echo(f"WARNING: could not list deferred issues: {exc}", err=True)
+        return
+    if not issues:
+        typer.echo("No open issues labeled `deferred`.")
+        return
+    typer.echo(f"Hardening backlog: {len(issues)} open issue(s) labeled `deferred`:")
+    for number, title in issues:
+        typer.echo(f"  #{number} {title}")
 
 
 @app.command()
@@ -1119,7 +1188,10 @@ def run(
     root = _root(repo_root)
     roles_cfg = load_roles_config(root)
     role_cfg = roles_cfg.roles.get(role)
-    runtime_name = load_budgets_config(root).container.runtime
+    budgets = load_budgets_config(root)
+    runtime_name = budgets.container.runtime
+    if role in PHASE_AWARE_ROLES:
+        prompt = f"{prompt}\n\n{reviewer_phase_prompt(budgets.phase)}"
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     model_tag = f"{role_cfg.adapter}/{role_cfg.model}" if role_cfg else "unknown"
     skill_part = f" ({skill})" if skill else ""
@@ -1213,7 +1285,11 @@ def ticket(
     ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Run one vertical slice (planner -> implementer -> PR -> reviewer) with 3-strikes HALT."""
+    """Run one vertical slice (planner -> implementer -> PR -> reviewer) with 3-strikes HALT.
+
+    Exit codes: 0 approved, 1 error, 2 HALT, 3 quota pause, 4 auth pause, 5 review round limit
+    reached with blockers left (label gate:decision, PR stays open for the operator).
+    """
     root = _root(repo_root)
     gate = run_ticket_gate(root)
     if not gate.ok and not dry_run:
@@ -1224,6 +1300,10 @@ def ticket(
     roles_cfg = load_roles_config(root)
     budgets_cfg = load_budgets_config(root)
     loop_budget = budgets_cfg.loop
+    phase_cfg = budgets_cfg.phase
+    round_limit = review_round_limit(phase_cfg, loop_budget.max_iterations_per_ticket)
+    review_round = 0
+    previous_blockers: list[dict[str, object]] = []
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     tracker = StrikeTracker(max_strikes=loop_budget.max_strikes_same_finding)
     journal_steps: list[JournalStep] = []
@@ -1594,9 +1674,20 @@ def ticket(
 
         t_rev = time.monotonic()
         files_hint = ", ".join(tracked_files) or "existing implementation files"
+        review_round += 1
+        at_round_limit = (
+            review_round >= round_limit or attempt >= loop_budget.max_iterations_per_ticket
+        )
+        phase_prompt = reviewer_phase_prompt(
+            phase_cfg,
+            round_no=review_round,
+            round_limit=round_limit,
+            previous_blockers=previous_blockers,
+        )
         rev_prompt = (
             f"Review changes ({files_hint}) for:\n\n{issue_context}\n\n"
             "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
+            f"\n\n{phase_prompt}"
         )
         with progress.step(
             f"[3/3] reviewer [{rev_cfg.adapter}/{rev_cfg.model}] (attempt {attempt})",
@@ -1655,7 +1746,9 @@ def ticket(
                     f"{rev_verdict} ({n_find} finding(s)): {rev_sum}",
                     usage=rev_usage.format_compact(),
                     next_step=(
-                        f"Looping findings back to implementer (attempt {attempt + 1}/{max_it})."
+                        "Review round limit reached; parking the PR for an operator decision."
+                        if at_round_limit
+                        else f"Looping findings back to implementer (attempt {attempt + 1})."
                     ),
                 )
         journal_steps.append(
@@ -1735,6 +1828,34 @@ def ticket(
             if isinstance(raw_findings, list)
             else []
         )
+        previous_blockers = blocker_findings(findings_list) or findings_list
+        if at_round_limit:
+            remaining = [format_blocker(f) for f in previous_blockers]
+            if not no_github:
+                mark_gate_decision(
+                    root,
+                    str(issue),
+                    pr_url,
+                    remaining,
+                    round_limit=round_limit,
+                    phase=phase_cfg.current,
+                )
+            record_kpi("decision", attempt)
+            progress.finish(
+                "DECISION",
+                summary=f"Issue #{issue} still has {len(remaining)} blocker(s) after "
+                f"{review_round} review round(s).",
+                next_step=GATE_DECISION_NEXT_STEP,
+            )
+            for line in remaining:
+                typer.echo(f"  blocker: {line}", err=True)
+            typer.echo(
+                f"GATE DECISION: issue #{issue} reached the review round limit "
+                f"({round_limit}, phase {phase_cfg.current}) with blockers left. "
+                f"{GATE_DECISION_NEXT_STEP}",
+                err=True,
+            )
+            raise typer.Exit(code=GATE_DECISION_EXIT_CODE)
         strikes, should_halt = tracker.record_findings(f"GH-{issue}", findings_list, summary)
         if should_halt:
             reason = f"{strikes} identical reviewer findings: {summary}"

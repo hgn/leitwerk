@@ -54,6 +54,37 @@ the safety guarantees (rule `04-review-depth.md`). Only `blocker` findings give
 `changes_requested`. `major` and `minor` findings do not block the merge. Leitwerk collects them
 in one issue, `[DEFECT] Review follow-ups for #N`. Plan that issue as normal work.
 
+## Project phase
+
+A project is in phase `build` or `maintain` (`leitwerk phase`, see `[phase]` in
+`.leitwerk/config/budgets.toml`). `leitwerk status` shows it.
+
+- `build`: fast feature work. A blocker is only a missing acceptance criterion or `REQ-*`
+  behavior for realistic input, a crash or hang on realistic input, a security problem, or a
+  failing build or test. Exotic input gives `major` or `minor` findings. Re-reviews are delta
+  reviews. Test authors cover acceptance criteria and spec examples. The loop allows
+  `build_review_rounds` reviews (default 2).
+- `maintain`: full review depth and `maintain_review_rounds` reviews (default 4). Test authors
+  add boundary cases.
+
+New projects start in `build`. Switching the phase is a human decision. Ask the human, then run
+`leitwerk phase maintain` and commit `.leitwerk/config/budgets.toml`. The switch prints the open
+issues labeled `deferred`. These are the hardening backlog.
+
+## Handle gate:decision
+
+The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. At the
+limit with blockers left, `leitwerk ticket` does not HALT. It labels the issue and the PR
+`gate:decision`, comments the remaining blockers on the PR, leaves the PR open and exits with
+code 5. The operator decides:
+
+1. Merge with follow-up: only if no remaining blocker concerns a missing acceptance criterion.
+   File the blockers in an issue labeled `deferred`.
+2. Otherwise one targeted fix: give the implementer only the listed blockers, run one more
+   review.
+
+Then remove the label: `gh issue edit N --remove-label gate:decision`.
+
 ## Resume after a HALT
 
 A HALT (exit code 2, label `gate:halt`) means a human decision is needed.
@@ -116,3 +147,5 @@ Rules:
 - 3: PAUSED, provider quota or rate limit. Wait for the reset. Do not retry in a loop.
   Tell the human, and try again later.
 - 4: PAUSED, expired login. Run `leitwerk auth-agy` or `leitwerk auth-claude`.
+- 5: DECISION, review round limit reached with blockers left (label `gate:decision`). See
+  "Handle gate:decision".

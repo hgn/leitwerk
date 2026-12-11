@@ -3420,3 +3420,314 @@ def test_run_reviewer_files_followups_only_when_approved(
     )
     assert res.exit_code == 0, res.output
     assert filed == ["7"] * expected_filed
+
+
+def _set_budget_phase(project: Path, phase: str | None = None) -> Path:
+    path = project / ".leitwerk/config/budgets.toml"
+    if phase is not None:
+        path.write_text(
+            path.read_text(encoding="utf-8").replace('current = "build"', f'current = "{phase}"'),
+            encoding="utf-8",
+        )
+    return path
+
+
+def test_phase_config_defaults_and_validation(demo_project: Path) -> None:
+    from pydantic import ValidationError
+
+    from leitwerk.models import PhaseConfig
+
+    cfg = load_budgets_config(demo_project).phase
+    assert (cfg.current, cfg.build_review_rounds, cfg.maintain_review_rounds) == ("build", 2, 4)
+    assert cfg.review_rounds == 2
+    assert PhaseConfig(current="maintain").review_rounds == 4
+    for bad in ({"current": "ship"}, {"build_review_rounds": 0}, {"maintain_review_rounds": 11}):
+        with pytest.raises(ValidationError):
+            PhaseConfig(**bad)
+
+
+def test_phase_cli_shows_and_switches_without_touching_formatting(demo_project: Path) -> None:
+    budgets = _set_budget_phase(demo_project)
+    before = budgets.read_text(encoding="utf-8")
+    runner = CliRunner()
+    root = ["--repo-root", str(demo_project)]
+
+    shown = runner.invoke(cli_app, ["phase", *root])
+    assert shown.exit_code == 0, shown.output
+    assert "Project phase: build" in shown.stdout
+    assert "blocker" in shown.stdout
+
+    switched = runner.invoke(cli_app, ["phase", "maintain", "--no-github", *root])
+    assert switched.exit_code == 0, switched.output
+    assert "maintain" in switched.stdout
+    after = budgets.read_text(encoding="utf-8")
+    assert after == before.replace('current = "build"', 'current = "maintain"')
+    assert after.count("\n\n") == before.count("\n\n")
+    assert load_budgets_config(demo_project).phase.current == "maintain"
+
+    back = runner.invoke(cli_app, ["phase", "build", *root])
+    assert back.exit_code == 0, back.output
+    assert budgets.read_text(encoding="utf-8") == before
+
+    bad = runner.invoke(cli_app, ["phase", "ship", *root])
+    assert bad.exit_code == 2
+
+
+def test_phase_switch_to_maintain_lists_deferred_issues(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(
+        "leitwerk.cli.list_deferred_issues",
+        lambda _r: [("12", "[DEFECT] Review follow-ups for #3")],
+    )
+    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
+    assert res.exit_code == 0, res.output
+    assert "hardening backlog" in res.stdout.lower()
+    assert "#12 [DEFECT] Review follow-ups for #3" in res.stdout
+
+
+def test_status_and_dashboard_show_phase(demo_project: Path) -> None:
+    snap = collect_project_snapshot(demo_project, include_github=False)
+    assert snap.project_phase == "build"
+    assert "Project phase: build" in format_status_text(snap)
+    assert "Project phase: build" in render_dashboard_html(snap)
+
+
+def test_upgrade_adds_phase_table_to_old_budgets(demo_project: Path) -> None:
+    budgets = _set_budget_phase(demo_project)
+    old = budgets.read_text(encoding="utf-8").split("[phase]")[0].rstrip("\n") + "\n"
+    budgets.write_text(old, encoding="utf-8")
+    assert "[phase]" not in old
+    assert load_budgets_config(demo_project).phase.current == "build"
+
+    report = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
+    assert any("[phase]" in n for n in report.notes)
+    text = budgets.read_text(encoding="utf-8")
+    assert text.startswith(old)
+    assert 'current = "build"' in text
+    assert (demo_project / ".agents/rules/05-project-phase.md").is_file()
+
+    again = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
+    assert not any("[phase]" in n for n in again.notes)
+    assert budgets.read_text(encoding="utf-8") == text
+
+
+def test_reviewer_phase_prompt_has_phase_round_and_previous_blockers() -> None:
+    from leitwerk.models import PhaseConfig
+    from leitwerk.phase import reviewer_phase_prompt
+
+    blocker = {"id": "F3", "severity": "blocker", "location": "a.py:1", "actual": "no output"}
+    prompt = reviewer_phase_prompt(
+        PhaseConfig(), round_no=2, round_limit=2, previous_blockers=[blocker]
+    )
+    assert "Project phase: build" in prompt
+    assert "Review round: 2 of 2." in prompt
+    assert "F3 at a.py:1: no output" in prompt
+    assert "Review round" not in reviewer_phase_prompt(PhaseConfig(current="maintain"))
+
+
+def test_run_reviewer_prompt_includes_phase(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    prompts: list[str] = []
+
+    def fake_execute(
+        _r: Path, _role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        prompts.append(prompt)
+        return {"status": "ok", "summary": "fine"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app,
+        [
+            "run",
+            "reviewer",
+            "--prompt",
+            "go",
+            "--issue",
+            "7",
+            "--no-github",
+            "-q",
+            "--repo-root",
+            str(demo_project),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert prompts[0].startswith("go")
+    assert "Project phase: build" in prompts[0]
+
+
+def _patch_ticket_github(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    monkeypatch.setattr(
+        "leitwerk.cli.commit_and_open_ticket_pr",
+        lambda _r, **_kw: "https://github.com/hgn/demo/pull/42",
+    )
+    monkeypatch.setattr(
+        "leitwerk.cli.update_pr_body", lambda *_a: GhResult(ok=True, stdout="", stderr="")
+    )
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
+
+
+def test_ticket_round_limit_parks_pr_for_decision(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    _patch_ticket_github(monkeypatch, tmp_path)
+    marked: list[tuple[str, str, list[str], int, str]] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_gate_decision",
+        lambda _r, issue, pr, blockers, *, round_limit, phase: marked.append(
+            (issue, pr, blockers, round_limit, phase)
+        ),
+    )
+    halted: list[str] = []
+    monkeypatch.setattr("leitwerk.cli.mark_issue_halt", lambda *_a, **_k: halted.append("halt"))
+    roles_run: list[str] = []
+    review_prompts: list[str] = []
+    blocker = dict(FOLLOWUP_FINDINGS[2])
+
+    def fake_execute(
+        _root: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        roles_run.append(role)
+        if role == "reviewer":
+            review_prompts.append(prompt)
+            findings = [blocker, FOLLOWUP_FINDINGS[0]]
+            payload: dict[str, object] = {
+                "status": "changes_requested",
+                "summary": "still broken",
+                "findings": findings,
+            }
+            return payload, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app,
+        ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)],
+    )
+    assert res.exit_code == 5, res.output
+    assert halted == []
+    assert roles_run.count("reviewer") == 2
+    assert roles_run.count("implementer") == 2
+    assert "Project phase: build" in review_prompts[0]
+    assert "Review round: 1 of 2." in review_prompts[0]
+    assert "Previous blockers" not in review_prompts[0]
+    assert "Review round: 2 of 2." in review_prompts[1]
+    assert "F3 at implementation/c.py:1" in review_prompts[1]
+    assert "F1" not in review_prompts[1]
+    assert len(marked) == 1
+    issue, pr, blockers, limit, phase = marked[0]
+    assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "build")
+    assert len(blockers) == 1
+    assert blockers[0].startswith("F3")
+    assert "GATE DECISION" in res.output
+
+
+def test_ticket_round_limit_is_capped_by_max_iterations(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    _patch_ticket_github(monkeypatch, tmp_path)
+    budgets = _set_budget_phase(demo_project, "maintain")
+    budgets.write_text(
+        budgets.read_text(encoding="utf-8").replace(
+            "max_iterations_per_ticket = 6", "max_iterations_per_ticket = 1"
+        ),
+        encoding="utf-8",
+    )
+    limits: list[int] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_gate_decision",
+        lambda _r, *_a, round_limit, **_k: limits.append(round_limit),
+    )
+
+    def fake_execute(
+        _root: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if role == "reviewer":
+            payload: dict[str, object] = {
+                "status": "changes_requested",
+                "summary": "no",
+                "findings": [FOLLOWUP_FINDINGS[2]],
+            }
+            return payload, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app,
+        ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)],
+    )
+    assert res.exit_code == 5, res.output
+    assert limits == [1]
+
+
+def test_mark_gate_decision_labels_issue_and_pr_and_comments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk import github
+
+    calls: list[list[str]] = []
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        calls.append(args)
+        return GhResult(ok=True, stdout="", stderr="")
+
+    monkeypatch.setattr(github, "_run_gh", fake_gh)
+    github.mark_gate_decision(
+        tmp_path, "7", "https://x/pull/9", ["F3: broken"], round_limit=2, phase="build"
+    )
+    assert calls[0][:3] == ["label", "create", "gate:decision"]
+    assert ["issue", "edit", "7", "--add-label", "gate:decision"] in calls
+    assert ["pr", "edit", "https://x/pull/9", "--add-label", "gate:decision"] in calls
+    comment = next(c for c in calls if c[:2] == ["pr", "comment"])[-1]
+    assert "- F3: broken" in comment
+    assert "Merge with follow-up" in comment
+    assert "One targeted fix" in comment
+    assert not any(c[:2] == ["pr", "merge"] for c in calls)
+
+
+def test_followup_issue_gets_deferred_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk import github
+
+    calls: list[list[str]] = []
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        calls.append(args)
+        return GhResult(ok=True, stdout="[]" if args[:2] == ["issue", "list"] else "u", stderr="")
+
+    monkeypatch.setattr(github, "_run_gh", fake_gh)
+    github.file_review_followups(tmp_path, "7", FOLLOWUP_FINDINGS[:2])
+    create = calls[-1]
+    labels = [create[i + 1] for i, a in enumerate(create) if a == "--label"]
+    assert labels == ["type:defect", "deferred"]
+    assert any(c[:3] == ["label", "create", "deferred"] for c in calls)
+
+
+def test_phase_rule_fits_line_cap_and_templates_mention_phase() -> None:
+    import tomllib
+
+    raw = tomllib.loads((TEMPLATES / "config/budgets.toml").read_text(encoding="utf-8"))
+    cap = raw["line_limits"]
+    rule = (TEMPLATES / "agents/rules/05-project-phase.md").read_text(encoding="utf-8")
+    assert len(rule.splitlines()) <= cap["rule_md"]
+    assert len((TEMPLATES / "root/AGENTS.md").read_text("utf-8").splitlines()) <= cap["agents_md"]
+    assert "05-project-phase.md" in (TEMPLATES / "agents/rules/04-review-depth.md").read_text(
+        "utf-8"
+    )
+    assert "05-project-phase.md" in (TEMPLATES / "agents/skills/review-pr/SKILL.md").read_text(
+        "utf-8"
+    )
+    assert "leitwerk phase" in (TEMPLATES / "docs/operator-guide.md").read_text("utf-8")

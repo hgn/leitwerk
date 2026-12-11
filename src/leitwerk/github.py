@@ -29,6 +29,8 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("type:audit", "bfdadc", "Finding from periodic multi-role audit"),
     ("gate:halt", "b60205", "Loop halted; human decision required"),
     ("gate:human-decision", "d4c5f9", "Waiting on a human gate decision"),
+    ("gate:decision", "d4c5f9", "Review round limit reached; operator decides how to proceed"),
+    ("deferred", "ededed", "Non-blocking review finding, part of the hardening backlog"),
     ("run:agent", "c2e0c6", "Trigger isolated agent container run"),
     ("role:implementer", "c5def5", "PR opened by implementer role"),
     ("severity:escape", "d93f0b", "Escaped defect; escape analysis required"),
@@ -65,6 +67,81 @@ def init_github_labels(repo_root: Path) -> list[str]:
         if not res.ok:
             errors.append(f"Label '{name}': {res.stderr.strip()}")
     return errors
+
+
+def ensure_label(repo_root: Path, name: str) -> None:
+    """Create a factory label when it is missing (idempotent)."""
+    for label, color, desc in FACTORY_LABELS:
+        if label == name:
+            _run_gh(
+                ["label", "create", name, "--color", color, "--description", desc, "--force"],
+                cwd=repo_root,
+            )
+            return
+    raise ValueError(f"unknown factory label '{name}'.")
+
+
+def list_deferred_issues(repo_root: Path) -> list[tuple[str, str]]:
+    """Open issues labeled `deferred` as (number, title) pairs."""
+    res = _run_gh(
+        [
+            "issue",
+            "list",
+            "--state",
+            "open",
+            "--label",
+            "deferred",
+            "--json",
+            "number,title",
+            "--limit",
+            "100",
+        ],
+        cwd=repo_root,
+    )
+    if not res.ok:
+        raise RuntimeError(f"gh issue list failed: {res.stderr.strip()}")
+    rows = json.loads(res.stdout or "[]")
+    return [(str(r["number"]), str(r["title"])) for r in rows if isinstance(r, dict)]
+
+
+def mark_gate_decision(
+    repo_root: Path,
+    issue_number: str,
+    pr_url: str,
+    blockers: list[str],
+    *,
+    round_limit: int,
+    phase: str,
+) -> None:
+    """Park a ticket whose review rounds ran out: label issue and PR, comment, keep PR open."""
+    ensure_label(repo_root, "gate:decision")
+    _run_gh(
+        [
+            "issue",
+            "edit",
+            str(issue_number),
+            "--add-label",
+            "gate:decision",
+        ],
+        cwd=repo_root,
+    )
+    if pr_url:
+        _run_gh(["pr", "edit", pr_url, "--add-label", "gate:decision"], cwd=repo_root)
+    listed = "\n".join(f"- {b}" for b in blockers) or "- (none listed)"
+    comment = (
+        f"Review round limit reached ({round_limit} rounds, phase `{phase}`) for "
+        f"#{issue_number}. These blockers remain:\n\n{listed}\n\n"
+        "Operator options:\n"
+        "1. Merge with follow-up. Use this only if no remaining blocker concerns a missing "
+        "acceptance criterion. File the blockers as a `deferred` issue.\n"
+        "2. One targeted fix. Fix only the listed blockers, then run one more review.\n\n"
+        "When decided, remove `gate:decision`."
+    )
+    if pr_url:
+        post_comment = _run_gh(["pr", "comment", pr_url, "--body", comment], cwd=repo_root)
+        if post_comment.ok:
+            return
+    _run_gh(["issue", "comment", str(issue_number), "--body", comment], cwd=repo_root)
 
 
 def export_feature_snapshot(repo_root: Path, milestone: str, out_file: Path) -> int:
@@ -647,8 +724,20 @@ def file_review_followups(
                 if not res.ok:
                     raise RuntimeError(f"Failed to comment on #{number}: {res.stderr.strip()}")
                 return f"#{number}"
+    ensure_label(repo_root, "deferred")
     res = _run_gh(
-        ["issue", "create", "--title", title, "--label", "type:defect", "--body", body],
+        [
+            "issue",
+            "create",
+            "--title",
+            title,
+            "--label",
+            "type:defect",
+            "--label",
+            "deferred",
+            "--body",
+            body,
+        ],
         cwd=repo_root,
     )
     if not res.ok:

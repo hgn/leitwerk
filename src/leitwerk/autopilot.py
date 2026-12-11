@@ -33,7 +33,8 @@ class SliceTicket:
 
     @property
     def is_halted(self) -> bool:
-        return "gate:halt" in self.labels or "status:blocked" in self.labels
+        blocking = {"gate:halt", "gate:decision", "status:blocked"}
+        return any(label in blocking for label in self.labels)
 
     @property
     def is_in_review(self) -> bool:

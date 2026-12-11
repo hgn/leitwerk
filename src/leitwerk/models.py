@@ -147,6 +147,21 @@ class FlightConfig(StrictModel):
     poll_interval_seconds: int = Field(default=30, ge=5, le=600)
 
 
+ProjectPhase = Literal["build", "maintain"]
+
+
+class PhaseConfig(StrictModel):
+    current: ProjectPhase = "build"
+    build_review_rounds: int = Field(default=2, ge=1, le=10)
+    maintain_review_rounds: int = Field(default=4, ge=1, le=10)
+
+    @property
+    def review_rounds(self) -> int:
+        if self.current == "build":
+            return self.build_review_rounds
+        return self.maintain_review_rounds
+
+
 class FastTrackBudget(StrictModel):
     max_changed_files: int = Field(default=8, ge=1, le=50)
     max_diff_lines: int = Field(default=300, ge=20, le=5000)
@@ -171,6 +186,7 @@ class BudgetsConfig(StrictModel):
     container: ContainerBudget
     line_limits: LineLimits
     flight: FlightConfig = Field(default_factory=FlightConfig)
+    phase: PhaseConfig = Field(default_factory=PhaseConfig)
     fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
     git: GitConfig = Field(default_factory=GitConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)

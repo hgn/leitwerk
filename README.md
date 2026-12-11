@@ -438,6 +438,19 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
 
+### Project Phase
+
+A project is in phase `build` or `maintain`. New projects start in `build`. Reviews of a new project never converge when the reviewer hunts every exotic edge case, so `build` keeps them narrow:
+
+| | `build` | `maintain` |
+| :--- | :--- | :--- |
+| Blockers | Missing acceptance criterion or `REQ-*` behavior, crash or hang on realistic input, security problem, failing build or tests | Also safety guarantees for any input |
+| Re-review | Delta only | Full |
+| Review rounds | `build_review_rounds` (2) | `maintain_review_rounds` (4) |
+| Test authors | Acceptance criteria and spec examples | Plus boundary cases |
+
+`leitwerk phase` shows the phase, `leitwerk phase maintain` switches it (a human decision; commit `budgets.toml` afterwards). The switch lists the open issues labeled `deferred`, the hardening backlog that review follow-ups fill. When the review round limit is reached with blockers left, `leitwerk ticket` labels the issue and PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator merges with a follow-up (only if no blocker concerns a missing acceptance criterion) or orders one targeted fix. `leitwerk status` and the dashboard show the phase.
+
 ---
 
 ## 10. Guided Stack and Domain Skill Onboarding
@@ -492,6 +505,7 @@ leitwerk task --issue 14
 - **Exit code `2` (`gate:halt`):** Spec conflict, scope cap, fitness violation, 3 identical findings, or timeout. Halted issues and `[CLARIFY]` requests are assigned to the responsible decision owner (implementation commitment vs. software architecture). Document the decision in the issue (and update `specs/` or `specs/adr/` first if the product contract changed), remove `gate:halt`, restore `status:open`, and re-run.
 - **Exit code `3` (`PAUSED`, quota/rate limit):** Wait for provider reset and re-run (no strikes burned).
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
+- **Exit code `5` (`gate:decision`, review round limit):** Blockers remain and the PR is open. Merge with a follow-up or order one targeted fix (see Project Phase), then remove `gate:decision`.
 
 ### Verify a Release Candidate (`leitwerk gate exit`)
 `leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes:

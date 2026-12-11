@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
+from leitwerk.config import factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
@@ -21,6 +22,7 @@ from leitwerk.models import (
     ForgeBackend,
     RuntimeBackend,
 )
+from leitwerk.phase import ensure_phase_table
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -474,6 +476,9 @@ def upgrade_project(
             seed_dst.parent.mkdir(parents=True, exist_ok=True)
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
+
+    if (factory_state_dir(root) / "config/budgets.toml").is_file() and ensure_phase_table(root):
+        report.notes.append("Added [phase] table to budgets.toml (default: build).")
 
     _write_version_toml(
         root,
