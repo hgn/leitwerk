@@ -29,3 +29,6 @@ Issues are written for a developer new to the project: plain English (about 80% 
 
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

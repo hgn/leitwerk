@@ -16,3 +16,6 @@ Required fields:
 - **Artifacts:** Exact file paths (no long log prose).
 - **Findings:** Numbered list with file, line, rule or req ID, expected, actual.
 - **No sugarcoating:** Report every skipped or failed check as red.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

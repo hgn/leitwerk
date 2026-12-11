@@ -32,3 +32,6 @@ description: >-
 
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory (`status: "ok"` only when findings count is 0).
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

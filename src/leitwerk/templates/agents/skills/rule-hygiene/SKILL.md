@@ -20,3 +20,6 @@ description: >-
 ## Red Flags
 - Adding a prose bullet for something a 5-line validator in `validate.py` can guarantee.
 - Leaving two overlapping rules alive "just in case."
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

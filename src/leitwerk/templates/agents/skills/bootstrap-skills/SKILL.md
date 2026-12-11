@@ -28,3 +28,6 @@ Read `specs/hlr.yaml`, `specs/adr/*.md`, `.leitwerk/config/implementation.toml`,
 ## Completion Check
 Run `leitwerk validate` and `leitwerk selftest` after the final edit.
 *Done when:* zero orphan skills, zero AST10 or style violations, and every new skill is wired to at least one role.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

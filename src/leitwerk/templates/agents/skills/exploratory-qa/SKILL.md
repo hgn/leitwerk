@@ -21,3 +21,6 @@ description: >-
 
 ## Output
 Report only reproducible `defect` or `enhancement` items with exact command, input fixture, actual output, and expected output.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

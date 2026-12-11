@@ -481,12 +481,21 @@ def upgrade(
         bool,
         typer.Option("--force", help="Overwrite locally modified managed files"),
     ] = False,
+    adopt_extra_lines: Annotated[
+        bool,
+        typer.Option(
+            "--adopt-extra-lines",
+            help="Move extra lines of AGENTS.md 'Layout and Boundaries' into the project block",
+        ),
+    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     """Upgrade Leitwerk-managed files, leaving specs, implementation code and skills alone."""
     root = _root(repo_root)
     try:
-        report = upgrade_project(root, leitwerk_ref=leitwerk_ref, force=force)
+        report = upgrade_project(
+            root, leitwerk_ref=leitwerk_ref, force=force, adopt_extra_lines=adopt_extra_lines
+        )
     except (FileNotFoundError, RuntimeError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None

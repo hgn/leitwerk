@@ -31,6 +31,7 @@ from leitwerk.models import (
     HlrFile,
     RequirementsFile,
 )
+from leitwerk.projectblocks import count_lines
 
 IGNORED_DIRS: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES)
 ALLOWED_UNDERSCORE_NAMES: frozenset[str] = frozenset(
@@ -67,7 +68,7 @@ def _check_line_limit(path: Path, max_lines: int, report: ValidationReport) -> N
         report.errors.append(f"Required file missing: {path}")
         return
     report.checked_files += 1
-    count = len(path.read_text(encoding="utf-8").splitlines())
+    count = count_lines(path.read_text(encoding="utf-8"))
     if count > max_lines:
         report.errors.append(f"Line limit exceeded: {path} has {count} > {max_lines} lines")
 
@@ -183,6 +184,10 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
             report.errors.append(f"Role '{role_name}' missing in factory/config/roles.toml")
         if not card.skills:
             report.errors.append(f"Role card '{role_name}' has no assigned skills")
+        for path in sorted(set(card.mount_ro) & set(card.mount_rw)):
+            report.errors.append(f"Role card '{role_name}' mounts '{path}' read-only and writable")
+        for path in sorted(set(card.hidden) & {*card.mount_ro, *card.mount_rw}):
+            report.errors.append(f"Role card '{role_name}' hides and mounts '{path}'")
         for skill in card.skills:
             if skill not in available_skills:
                 report.errors.append(f"Role card '{role_name}' references missing skill '{skill}'")

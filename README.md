@@ -93,6 +93,30 @@ uv tool upgrade leitwerk
 leitwerk upgrade
 ```
 
+### Project changes to managed files
+`leitwerk upgrade` skips a managed file that you changed, so template updates never reach it. Put project changes into the parts that upgrade keeps. There are two mechanisms.
+
+**Protected blocks** (Markdown files: `AGENTS.md`, rules, skills, role cards). Write your text between the two marker lines. Upgrade renders the new template and puts your block text back. A file whose only changes are inside blocks counts as unmodified and is updated.
+
+```markdown
+- `.agents/`: Rules (`rules/`), role cards (`roles/`), skills (`skills/`).
+<!-- leitwerk:project-begin -->
+- `docs/`: Project documentation (read-only for implementers).
+<!-- leitwerk:project-end -->
+```
+
+**Project keys in role cards.** A list cannot sit in an HTML comment, so a role card has the keys `project_mount_ro`, `project_mount_rw`, `project_hidden` and `project_skills`. Leitwerk adds them to the template lists when it loads the card (template entries first, no duplicates), and `leitwerk validate` checks the result.
+
+```yaml
+skills: [implement-ticket, systematic-debugging, verification-before-completion, token-efficiency]
+project_skills: [rust-idioms, security-review]
+project_mount_ro: [docs]
+```
+
+Changes outside the blocks and keys keep the old behavior: upgrade skips the file and reports it, and `--force` overwrites it (blocks and keys stay even then).
+
+Migration for older projects: when a role card differs from the new template only by extra list entries, upgrade moves them into the project keys and reports it. Extra lines in the `AGENTS.md` section "Layout and Boundaries" are reported but not moved. Run `leitwerk upgrade --adopt-extra-lines` to move them into the first block.
+
 ---
 
 ## 2. Two Daily Working Modes: Full Spec Flow vs. Fast-Track

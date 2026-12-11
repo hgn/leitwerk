@@ -28,3 +28,6 @@ description: >-
 - Asking five unrelated questions in one wall of text.
 - Guessing a product decision instead of putting it to the human.
 - Acting or writing specs before the human confirms shared understanding.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

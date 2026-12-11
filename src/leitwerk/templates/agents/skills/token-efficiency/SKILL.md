@@ -26,3 +26,6 @@ Treat the context window as scarce RAM. Load only high-signal lines and keep com
 1. Keep JSON `summary` fields to 1 to 3 crisp sentences citing exact counts and verified behavior.
 2. Omit conversational filler, greetings, and restatements of the prompt.
 3. Never sacrifice verification accuracy for brevity: every claimed pass must still come from a fresh exit-0 command.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

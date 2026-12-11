@@ -13,3 +13,6 @@ skills: [exploratory-qa]
 - **Purpose:** Exercise the built release candidate as an external user without code access, testing boundaries and failure paths.
 - **Output:** Reproducible `defect` or enhancement reports with exact commands, inputs, actual output, and expected output.
 - **Forbidden:** Read source code; propose code patches; edit repo files.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

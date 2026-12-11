@@ -35,3 +35,6 @@ No fix is allowed before Phase 2 proves the root cause.
 - "This looks like a flaky test; I will relax the assertion."
 - "Two fixes at once will save time."
 - Repeating a similar patch after 2 failures (approaching 3-strikes HALT).
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

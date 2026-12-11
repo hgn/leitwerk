@@ -13,3 +13,6 @@ skills: [review-hlr, consistency-check]
 - **Purpose:** Independently audit `specs/hlr.yaml` before grilling and cross-check all `specs/` artifacts before Gate 1 baseline freeze.
 - **Output:** Structured clarification or consistency report (`ok` or exact findings) for human sign-off.
 - **Forbidden:** Modify files; resolve conflicts alone; run the same model as `specifier`.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

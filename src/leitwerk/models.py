@@ -4,7 +4,7 @@ import datetime as dt
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 FEATURE_SLICE_PREFIX = "[FEATURE SLICE]"
 # Issues created before the rename keep the short prefix, so both must stay recognised.
@@ -88,6 +88,20 @@ class RoleCard(StrictModel):
     hidden: list[str] = Field(default_factory=list)
     network: Literal["none", "unrestricted"] = "unrestricted"
     skills: list[str] = Field(default_factory=list)
+    # Project additions to the template lists. `leitwerk upgrade` never touches them.
+    project_mount_ro: list[str] = Field(default_factory=list)
+    project_mount_rw: list[str] = Field(default_factory=list)
+    project_hidden: list[str] = Field(default_factory=list)
+    project_skills: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _merge_project_entries(self) -> RoleCard:
+        """Template entries first, then project entries, without duplicates."""
+        self.mount_ro = list(dict.fromkeys([*self.mount_ro, *self.project_mount_ro]))
+        self.mount_rw = list(dict.fromkeys([*self.mount_rw, *self.project_mount_rw]))
+        self.hidden = list(dict.fromkeys([*self.hidden, *self.project_hidden]))
+        self.skills = list(dict.fromkeys([*self.skills, *self.project_skills]))
+        return self
 
 
 class RoleModelConfig(StrictModel):

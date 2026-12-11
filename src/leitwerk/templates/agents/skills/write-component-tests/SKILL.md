@@ -25,3 +25,6 @@ description: >-
 ## Red Flags
 - Guessing internal Python/module paths inside `implementation/`.
 - Skipping error-path or determinism assertions.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

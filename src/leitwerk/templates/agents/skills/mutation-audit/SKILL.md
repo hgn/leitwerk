@@ -30,3 +30,6 @@ description: >-
 
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

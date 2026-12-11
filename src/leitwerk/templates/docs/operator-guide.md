@@ -111,6 +111,16 @@ reviewer and the test authors, and `leitwerk validate` checks every profile. Whe
 exit code 3 and prints `Switch with: leitwerk model-profile <name>`, tell the human, then switch
 and run again.
 
+## Project changes to managed files
+
+Never edit the template text of `AGENTS.md`, rules, skills or role cards: `leitwerk upgrade` skips
+a changed file, and `--force` loses the change. Put project text between
+`<!-- leitwerk:project-begin -->` and `<!-- leitwerk:project-end -->` (the markers stay in place).
+For role card lists use `project_mount_ro`, `project_mount_rw`, `project_hidden` and
+`project_skills` in the front matter, for example `project_skills: [rust-idioms]`. Upgrade keeps
+both and moves old extra list entries into the project keys. Extra lines in the `AGENTS.md`
+layout section: `leitwerk upgrade --adopt-extra-lines` moves them into the block.
+
 ## Handle gate:decision
 
 The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. At the

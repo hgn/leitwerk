@@ -54,3 +54,6 @@ Emit JSON conforming to `schema.json` in this skill directory. Use `status: "cha
 if at least one `blocker` exists. Otherwise use `ok` and still list all `major` and `minor`
 findings. Set `stage1_spec_ok` to false when a `REQ-*` is not met. Set `stage2_quality_ok` to
 false when tests, architecture or robustness fail.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

@@ -28,3 +28,6 @@ The prompt names the phase (rule `.agents/rules/05-project-phase.md`). In `pilot
 - Writing production code before observing the ticket tests fail (`red`).
 - Weakening an assertion or modifying a test to hide a spec mismatch.
 - Claiming completion without running `verification-before-completion`.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

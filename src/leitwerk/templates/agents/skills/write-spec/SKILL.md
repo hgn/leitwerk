@@ -26,3 +26,6 @@ description: >-
 ## Red Flags
 - Duplicating full ADR rationale inside `specs/spec.md`.
 - Leaving unresolved TBDs or open questions while claiming spec completion.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

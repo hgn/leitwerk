@@ -47,3 +47,6 @@ Non-blocking findings go into the follow-up issue labeled `deferred`: the harden
 - `pilot`: test authors cover acceptance criteria, spec examples and normal error paths. No
   edge-case matrix.
 - `maintain`: test authors add boundary and exotic cases.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

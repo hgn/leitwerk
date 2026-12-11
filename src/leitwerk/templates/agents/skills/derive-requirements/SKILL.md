@@ -36,3 +36,6 @@ requirements:
 ## Red Flags
 - Using vague words ("fast", "clean", "intuitive") without a measurable pass criterion.
 - Combining two testable behaviors under one `REQ-NNNN`.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

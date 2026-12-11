@@ -26,3 +26,6 @@ description: >-
 
 ## Output
 Emit compact research JSON conforming to `schema.json` in this skill directory for handoff to `plan-ticket`.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

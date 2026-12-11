@@ -42,3 +42,6 @@ supersedes: null
 ## Red Flags
 - Editing an `accepted` ADR in place.
 - Exceeding 60 lines or hiding two unrelated decisions in one ADR.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

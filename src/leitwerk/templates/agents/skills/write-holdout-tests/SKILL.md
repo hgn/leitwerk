@@ -22,3 +22,6 @@ description: >-
 ## Red Flags
 - Leaking internal test structure in failure messages.
 - Testing internal implementation details instead of end-user behavior.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

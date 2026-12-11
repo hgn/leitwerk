@@ -32,3 +32,6 @@ Change the shared factory only when analysis proves a reusable process or harnes
 - Closing a defect without an implementation regression test.
 - Adding a project-specific prose rule to the shared factory when an implementation test suffices.
 - Appending a prose rule when a deterministic check in `validate.py` could catch the class.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

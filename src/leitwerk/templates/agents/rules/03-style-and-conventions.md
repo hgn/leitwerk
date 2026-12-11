@@ -25,3 +25,6 @@ description: Code style, documentation, naming, images, tooling, and git rules.
 ## Standard Tooling and Git
 - Tooling: Python 3.12+, `uv`, `ruff`, `pytest`, Rootless `podman`, `gh`, GitHub Actions, `agy`.
 - Git: Linux kernel commit style (`subsystem: imperative summary`, <= 75 chars, no period, body at 72 cols explaining why, `Signed-off-by:` via `git commit -s`).
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

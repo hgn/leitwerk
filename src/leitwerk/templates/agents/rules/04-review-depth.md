@@ -31,3 +31,6 @@ overrides the severities and the re-review text below. Phase `maintain` uses thi
 - The ticket loop sends only blockers back to the implementer. It collects `major` and `minor`
   findings of an approved review in one follow-up issue, `[DEFECT] Review follow-ups for #N`.
   They do not block the merge.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

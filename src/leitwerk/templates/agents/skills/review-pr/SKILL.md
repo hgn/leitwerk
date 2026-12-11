@@ -45,3 +45,6 @@ The host copies findings into GitHub issues for a developer new to the project. 
 
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory and follow `.agents/rules/04-review-depth.md` and `.agents/rules/05-project-phase.md`. The review prompt names the phase and the round. In phase `pilot`, review with a light touch: check that every acceptance criterion and `REQ-*` behavior works for realistic input, that the happy paths and the error paths a normal user hits are correct, and that nothing crashes or hangs. Do not hunt for corner cases. List corner cases you notice by the way as `major` or `minor`. Never flag a compatibility break in `pilot`: API stability plays no role there. A re-review is a delta review. In phase `maintain`, check explicitly for unintended breaks of public interfaces (library API, CLI, file and config formats, exit codes, documented output formats). A break is a `blocker` unless an accepted ADR or a spec change authorizes it, and then it needs a migration note. Use `status: "changes_requested"` only with at least one `blocker`. With only `major` or `minor` findings use `ok` and still list them. In a re-review, verify the previous blockers first. New findings must be blockers.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

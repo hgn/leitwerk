@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -98,6 +99,7 @@ from leitwerk.podman import (
     persist_adapter_auth,
     stage_workspace,
 )
+from leitwerk.projectblocks import BEGIN, END, count_lines
 from leitwerk.regression import run_fail_to_pass_probe
 from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
 from leitwerk.runtime import (
@@ -3888,8 +3890,8 @@ def test_phase_rule_fits_line_cap_and_templates_mention_phase() -> None:
     raw = tomllib.loads((TEMPLATES / "config/budgets.toml").read_text(encoding="utf-8"))
     cap = raw["line_limits"]
     rule = (TEMPLATES / "agents/rules/05-project-phase.md").read_text(encoding="utf-8")
-    assert len(rule.splitlines()) <= cap["rule_md"]
-    assert len((TEMPLATES / "root/AGENTS.md").read_text("utf-8").splitlines()) <= cap["agents_md"]
+    assert count_lines(rule) <= cap["rule_md"]
+    assert count_lines((TEMPLATES / "root/AGENTS.md").read_text("utf-8")) <= cap["agents_md"]
     assert "05-project-phase.md" in (TEMPLATES / "agents/rules/04-review-depth.md").read_text(
         "utf-8"
     )
@@ -5119,6 +5121,199 @@ def test_upgrade_removes_legacy_family_keys(demo_project: Path) -> None:
     assert any("family" in n for n in report.notes)
     assert "family" not in roles.read_text(encoding="utf-8")
     assert load_roles_config(demo_project).roles["reviewer"].model == "sonnet"
+
+
+def _commit_all(project: Path) -> None:
+    subprocess.run(["git", "-C", str(project), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(project), "commit", "-s", "-m", "chore: seed"],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_ticket_subprocess_carries_profile_from_main_repo(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import leitwerk.autopilot as autopilot
+
+    _commit_all(demo_project)
+    update_flight_config(demo_project, level="queue", max_parallel=1, auto_merge=False)
+    monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
+    local = demo_project / ".leitwerk/local.toml"
+    local.write_text('model_profile = "openai-only"\n', encoding="utf-8")
+    seen: list[tuple[Path, dict[str, str]]] = []
+
+    real_run = subprocess.run
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "ticket" not in cmd:
+            return real_run(cmd, **kwargs)
+        seen.append((Path(kwargs["cwd"]), kwargs["env"]))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(autopilot.subprocess, "run", fake_run)
+    sample = [
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",))
+    ]
+    run_autopilot(
+        demo_project,
+        once=True,
+        fetch_tickets_fn=lambda _r, _m: sample,
+        use_worktrees=True,
+    )
+    ticket_runs = seen
+    assert ticket_runs
+    for cwd, env in ticket_runs:
+        assert not (cwd / ".leitwerk/local.toml").exists()
+        assert env["LEITWERK_MODEL_PROFILE"] == "openai-only"
+
+
+def _block_card(project: Path, name: str) -> Path:
+    return project / f".agents/roles/{name}.md"
+
+
+def test_upgrade_keeps_project_blocks_and_counts_block_edits_as_unmodified(
+    demo_project: Path,
+) -> None:
+    agents = demo_project / "AGENTS.md"
+    text = agents.read_text(encoding="utf-8")
+    assert text.count(BEGIN) == 2
+    agents.write_text(text.replace(f"{BEGIN}\n{END}", f"{BEGIN}\n- `extra/`: mine\n{END}", 1))
+    skill = demo_project / ".agents/skills/plan-ticket/SKILL.md"
+    skill.write_text(skill.read_text("utf-8").replace(f"{BEGIN}\n", f"{BEGIN}\nNote.\n"))
+    # Pretend the template changed: the old hash no longer matches the new template.
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert "AGENTS.md" not in up.skipped_modified
+    assert not up.skipped_modified
+    assert "- `extra/`: mine\n" in agents.read_text("utf-8")
+    assert json.loads(manifest_path.read_text("utf-8"))["files"] == manifest["files"]
+    # An edit outside the blocks is still a local modification.
+    agents.write_text(agents.read_text("utf-8").replace("Hard Rules", "Hard Rules!"))
+    manifest["files"]["AGENTS.md"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert "AGENTS.md" in upgrade_project(demo_project, leitwerk_ref="v0.1.0").skipped_modified
+    forced = upgrade_project(demo_project, leitwerk_ref="v0.1.0", force=True)
+    assert "AGENTS.md" in forced.updated
+    assert "- `extra/`: mine\n" in agents.read_text("utf-8")
+    assert "Hard Rules!" not in agents.read_text("utf-8")
+
+
+def test_upgrade_updates_template_change_around_project_block(demo_project: Path) -> None:
+    agents = demo_project / "AGENTS.md"
+    agents.write_text(agents.read_text("utf-8").replace(f"{BEGIN}\n{END}", f"{BEGIN}\nkeep\n{END}"))
+    # An older template: the managed file on disk lacks a line the new template has.
+    old = agents.read_text("utf-8").replace("- Never merge a PR.\n", "")
+    agents.write_text(old, encoding="utf-8")
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    import hashlib
+
+    from leitwerk.projectblocks import canonical
+
+    manifest["files"]["AGENTS.md"] = hashlib.sha256(canonical(old).encode()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert "AGENTS.md" in up.updated
+    new_text = agents.read_text("utf-8")
+    assert "- Never merge a PR.\n" in new_text
+    assert "keep\n" in new_text
+
+
+def test_role_card_project_keys_merge_validate_and_survive_upgrade(demo_project: Path) -> None:
+    card = _block_card(demo_project, "implementer")
+    text = card.read_text("utf-8")
+    text = text.replace(
+        "\n---\n",
+        "\nproject_mount_ro: [docs, specs]\nproject_skills: [token-efficiency, rust-idioms]\n---\n",
+        1,
+    )
+    card.write_text(text, encoding="utf-8")
+    loaded = load_role_cards(demo_project)["implementer"]
+    assert loaded.mount_ro == ["specs", "tests/component", "tests/scenarios", "docs"]
+    assert loaded.skills[-1] == "rust-idioms"
+    assert loaded.skills.count("token-efficiency") == 1
+    errors = validate_repo(demo_project).errors
+    assert any("rust-idioms" in e for e in errors)
+
+    skills = demo_project / ".agents/skills/rust-idioms"
+    skills.mkdir()
+    (skills / "SKILL.md").write_text(
+        "---\nname: rust-idioms\ndescription: Rust.\n---\n\n# Rust\n", encoding="utf-8"
+    )
+    assert validate_repo(demo_project).ok
+
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert ".agents/roles/implementer.md" not in up.skipped_modified
+    assert "project_mount_ro: [docs, specs]" in card.read_text("utf-8")
+    assert json.loads(manifest_path.read_text("utf-8"))["files"] == manifest["files"]
+
+
+def test_role_card_path_conflicts_are_validation_errors(demo_project: Path) -> None:
+    card = _block_card(demo_project, "implementer")
+    card.write_text(
+        card.read_text("utf-8").replace(
+            "\n---\n",
+            "\nproject_hidden: [implementation]\nproject_mount_ro: [implementation]\n---\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    errors = validate_repo(demo_project).errors
+    assert any("hides and mounts 'implementation'" in e for e in errors)
+    assert any(
+        "read-only and writable 'implementation'" in e or "'implementation' read-only" in e
+        for e in errors
+    )
+
+
+def test_upgrade_migrates_extra_list_entries_into_project_keys(demo_project: Path) -> None:
+    card = _block_card(demo_project, "implementer")
+    old = card.read_text("utf-8").replace(
+        "mount_ro: [specs, tests/component, tests/scenarios]",
+        "mount_ro: [specs, tests/component, docs]",
+    )
+    old = old.replace("token-efficiency]", "token-efficiency, rust-idioms]")
+    card.write_text(old, encoding="utf-8")
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"][".agents/roles/implementer.md"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert ".agents/roles/implementer.md" not in up.skipped_modified
+    assert any("implementer.md" in n and "project keys" in n for n in up.notes)
+    text = card.read_text("utf-8")
+    assert "mount_ro: [specs, tests/component, tests/scenarios]" in text
+    assert "project_mount_ro: [docs]" in text
+    assert "project_skills: [rust-idioms]" in text
+    loaded = load_role_cards(demo_project)["implementer"]
+    assert "docs" in loaded.mount_ro and "rust-idioms" in loaded.skills
+
+
+def test_upgrade_reports_and_adopts_extra_agents_layout_lines(demo_project: Path) -> None:
+    agents = demo_project / "AGENTS.md"
+    extra = "- `docs/`: Project documentation."
+    agents.write_text(
+        agents.read_text("utf-8").replace("- `.leitwerk/`:", f"{extra}\n- `.leitwerk/`:", 1),
+        encoding="utf-8",
+    )
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    before = agents.read_text("utf-8")
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert "AGENTS.md" in up.skipped_modified
+    assert any(extra in n and "--adopt-extra-lines" in n for n in up.notes)
+    assert agents.read_text("utf-8") == before
+
+    adopted = upgrade_project(demo_project, adopt_extra_lines=True)
+    assert "AGENTS.md" not in adopted.skipped_modified
+    text = agents.read_text("utf-8")
+    assert f"{BEGIN}\n{extra}\n{END}" in text
+    assert text.count(extra) == 1
+    assert manifest_path.is_file()
 
 
 def test_dashboard_task_table_is_collapsed() -> None:

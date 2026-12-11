@@ -24,3 +24,6 @@ No completion claim is valid without fresh evidence observed after the last file
 - Writing "should pass", "looks good", or "likely green" instead of citing exit code 0.
 - Treating a linter warning or skipped test as a pass.
 - Leaving temporary debug prints or scratch files behind.
+
+<!-- leitwerk:project-begin -->
+<!-- leitwerk:project-end -->

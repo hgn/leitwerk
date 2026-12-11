@@ -24,6 +24,15 @@ from leitwerk.models import (
     RuntimeBackend,
 )
 from leitwerk.phase import ensure_phase_table, migrate_legacy_phase_names
+from leitwerk.projectblocks import (
+    BEGIN,
+    END,
+    adopt_layout_lines,
+    canonical,
+    extra_layout_lines,
+    merge_project_parts,
+    migrate_role_card,
+)
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -42,6 +51,13 @@ class ScaffoldReport:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _managed_hash(rel_dst: str, data: bytes) -> str:
+    """Markdown hashes ignore the project parts, so a project edit there is no local change."""
+    if rel_dst.endswith(".md"):
+        return _sha256_bytes(canonical(data.decode("utf-8")).encode("utf-8"))
+    return _sha256_bytes(data)
 
 
 def _slugify_image_name(name: str) -> str:
@@ -334,7 +350,7 @@ def init_project(
         dst.write_bytes(data)
         if rel_dst.endswith(".sh"):
             dst.chmod(0o755)
-        managed_hashes[rel_dst] = _sha256_bytes(data)
+        managed_hashes[rel_dst] = _managed_hash(rel_dst, data)
         if existed:
             report.updated.append(rel_dst)
         else:
@@ -403,11 +419,77 @@ def init_project(
     return report
 
 
+def _upgrade_markdown(
+    rel_dst: str,
+    template_data: bytes,
+    dst: Path,
+    expected_old: str | None,
+    force: bool,
+    adopt_extra_lines: bool,
+    report: ScaffoldReport,
+) -> bytes | None:
+    """The bytes to write for a managed Markdown file, or None when it must stay as it is.
+
+    Project blocks and project keys are carried over from the file on disk. Only changes
+    outside of them count as local modifications.
+    """
+    new_text = template_data.decode("utf-8")
+    cur_text = dst.read_text(encoding="utf-8")
+    seed = ""
+
+    def is_clean(text: str) -> bool:
+        cur_canon = canonical(text)
+        return (
+            force
+            or expected_old is None
+            or _sha256_bytes(cur_canon.encode("utf-8")) == expected_old
+            or cur_canon == canonical(new_text)
+        )
+
+    if not is_clean(cur_text):
+        if rel_dst.startswith(".agents/roles/"):
+            migrated = migrate_role_card(cur_text, new_text)
+            if migrated is not None:
+                cur_text = migrated[0]
+                moved = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(migrated[1].items()))
+                report.notes.append(f"{rel_dst}: moved extra entries into project keys ({moved}).")
+        elif rel_dst == "AGENTS.md":
+            extras = extra_layout_lines(cur_text, new_text)
+            adopted = adopt_layout_lines(cur_text, new_text) if adopt_extra_lines else None
+            if adopted is not None and is_clean(adopted[0]):
+                cur_text, seed = adopted
+                report.notes.append(
+                    f"AGENTS.md: moved {len(extras)} layout line(s) into the block."
+                )
+            elif extras:
+                listed = " | ".join(extras)
+                report.notes.append(
+                    f"AGENTS.md has layout lines the template does not: {listed}. Move them "
+                    f"between the {BEGIN} and {END} markers, or run "
+                    "`leitwerk upgrade --adopt-extra-lines`."
+                )
+        if not is_clean(cur_text):
+            report.skipped_modified.append(rel_dst)
+            return None
+
+    merged = merge_project_parts(new_text, cur_text, seed)
+    if merged is None:
+        if not force:
+            report.skipped_modified.append(rel_dst)
+            report.notes.append(
+                f"{rel_dst}: the number of project blocks differs from the template."
+            )
+            return None
+        merged = new_text
+    return merged.encode("utf-8")
+
+
 def upgrade_project(
     target_dir: Path,
     *,
     leitwerk_ref: str | None = None,
     force: bool = False,
+    adopt_extra_lines: bool = False,
 ) -> ScaffoldReport:
     """Upgrade Leitwerk-managed files, leaving specs, implementation code and skills alone."""
     root = target_dir.resolve()
@@ -450,7 +532,7 @@ def upgrade_project(
 
     for src, rel_dst in _collect_managed_templates():
         data = _render_template(src, tokens)
-        new_sha = _sha256_bytes(data)
+        new_sha = _managed_hash(rel_dst, data)
         dst = root / rel_dst
 
         if not dst.is_file():
@@ -462,20 +544,29 @@ def upgrade_project(
             report.created.append(rel_dst)
             continue
 
-        cur_sha = _sha256_bytes(dst.read_bytes())
-        if cur_sha == new_sha:
-            new_hashes[rel_dst] = new_sha
-            continue
+        if rel_dst.endswith(".md"):
+            merged = _upgrade_markdown(
+                rel_dst, data, dst, prev_hashes.get(rel_dst), force, adopt_extra_lines, report
+            )
+            if merged is None:
+                continue
+            data = merged
+        else:
+            cur_sha = _sha256_bytes(dst.read_bytes())
+            if cur_sha == new_sha:
+                new_hashes[rel_dst] = new_sha
+                continue
+            expected_old = prev_hashes.get(rel_dst)
+            if not force and expected_old is not None and cur_sha != expected_old:
+                report.skipped_modified.append(rel_dst)
+                continue
 
-        expected_old = prev_hashes.get(rel_dst)
-        if not force and expected_old is not None and cur_sha != expected_old:
-            report.skipped_modified.append(rel_dst)
+        new_hashes[rel_dst] = new_sha
+        if data == dst.read_bytes():
             continue
-
         dst.write_bytes(data)
         if rel_dst.endswith(".sh"):
             dst.chmod(0o755)
-        new_hashes[rel_dst] = new_sha
         report.updated.append(rel_dst)
 
     _ensure_claude_symlink(root, report, new_hashes)
