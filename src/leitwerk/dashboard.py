@@ -112,6 +112,11 @@ def _table(headers: list[tuple[str, bool]], body: str, css_class: str = "") -> s
     )
 
 
+def _collapsed(summary: str, content: str) -> str:
+    """A long table behind a native <details> element: closed by default, no script needed."""
+    return f'<details class="fold"><summary>{esc(summary)}</summary>{content}</details>'
+
+
 def _section(section_id: str, heading: str, lead: str, body: str) -> str:
     return (
         f'<section id="{section_id}"><h2>{esc(heading)}</h2>'
@@ -593,7 +598,10 @@ def _task_section(metrics: list[TicketRunMetric], now: datetime, days: int) -> s
         f"authoring. Times are local. The window is the [usage] days setting in "
         f"budgets.toml.{chart_note}</p>"
         + (f'<div class="chart-wrap">{chart}</div>' if chart else "")
-        + _task_table(recent, older, local_tz)
+        + _collapsed(
+            f"Show all {_plural(len(recent), 'task', 'tasks')} of the last {days} days",
+            _task_table(recent, older, local_tz),
+        )
     )
 
 
@@ -712,6 +720,7 @@ h3 { margin:26px 0 4px; font-size:15px; }
 .bar-caption { font-size:12px; margin:4px 0 8px; }
 .callout { background:var(--soft); border-left:4px solid var(--accent); padding:10px 14px;
   margin:14px 0 0; max-width:960px; }
+.fold > summary { cursor:pointer; margin:10px 0 6px; color:var(--muted, #555); }
 .table-wrap { overflow-x:auto; background:var(--card); border:1px solid var(--line);
   border-radius:4px; }
 table { width:100%; border-collapse:collapse; }

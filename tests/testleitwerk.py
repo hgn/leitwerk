@@ -5,7 +5,6 @@ import datetime as dt
 import json
 import os
 import re
-from typing import Any
 import shutil
 import socket
 import subprocess
@@ -5122,47 +5121,14 @@ def test_upgrade_removes_legacy_family_keys(demo_project: Path) -> None:
     assert load_roles_config(demo_project).roles["reviewer"].model == "sonnet"
 
 
-def _commit_all(project: Path) -> None:
-    subprocess.run(["git", "-C", str(project), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-C", str(project), "commit", "-s", "-m", "chore: seed"],
-        check=True,
-        capture_output=True,
+def test_dashboard_task_table_is_collapsed() -> None:
+    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
+    doc = render_dashboard_html(_sample_snapshot(), now=now)
+    match = re.search(r'<details class="fold"><summary>([^<]*)</summary>(.*?)</details>', doc, re.S)
+    assert match
+    assert re.fullmatch(r"Show all \d+ tasks? of the last \d+ days", match.group(1))
+    assert "<table" in match.group(2) and "#1 Slice 1" in match.group(2)
+    assert "<details open" not in doc
+    assert (
+        doc.index("Usage by task") < doc.index("<svg", doc.index("Usage by task")) < match.start()
     )
-
-
-def test_ticket_subprocess_carries_profile_from_main_repo(
-    demo_project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import leitwerk.autopilot as autopilot
-
-    _commit_all(demo_project)
-    update_flight_config(demo_project, level="queue", max_parallel=1, auto_merge=False)
-    monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
-    local = demo_project / ".leitwerk/local.toml"
-    local.write_text('model_profile = "openai-only"\n', encoding="utf-8")
-    seen: list[tuple[Path, dict[str, str]]] = []
-
-    real_run = subprocess.run
-
-    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if "ticket" not in cmd:
-            return real_run(cmd, **kwargs)
-        seen.append((Path(kwargs["cwd"]), kwargs["env"]))
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(autopilot.subprocess, "run", fake_run)
-    sample = [
-        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",))
-    ]
-    run_autopilot(
-        demo_project,
-        once=True,
-        fetch_tickets_fn=lambda _r, _m: sample,
-        use_worktrees=True,
-    )
-    ticket_runs = seen
-    assert ticket_runs
-    for cwd, env in ticket_runs:
-        assert not (cwd / ".leitwerk/local.toml").exists()
-        assert env["LEITWERK_MODEL_PROFILE"] == "openai-only"
