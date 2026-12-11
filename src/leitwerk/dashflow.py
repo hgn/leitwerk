@@ -16,7 +16,7 @@ from leitwerk.flowdata import Run, count_transitions, halts_by_role, pauses_by_r
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
 from leitwerk.status import RoleInfo
 
-BOX_W, BOX_H = 172, 124
+BOX_W, BOX_H = 172, 136
 COL_GAPS = (48, 48, 48, 140, 48)  # the wide one holds the implementer and reviewer loop
 MARGIN, TOP = 14, 30
 PILL_W, PILL_H = 132, 42
@@ -113,6 +113,15 @@ class RoleStats:
     tokens_out: int = 0
     median_seconds: float = 0.0
     halts: int = 0
+    models: tuple[tuple[str, str, int], ...] = ()  # (adapter, model, runs), most runs first
+
+    def provider_runs(self) -> dict[str, int]:
+        """Runs per provider that actually ran in the window, most runs first."""
+        shares: Counter[str] = Counter()
+        for adapter, _, count in self.models:
+            shares[provider_of(adapter)] += count
+        order = list(PROVIDER_STYLE)
+        return dict(sorted(shares.items(), key=lambda kv: (-kv[1], order.index(kv[0]))))
 
 
 @dataclass(frozen=True)
@@ -161,6 +170,13 @@ def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
             sum(r.output_tokens for r in items),
             statistics.median(r.seconds for r in items),
             halts[role],
+            tuple(
+                (a, m, n)
+                for (a, m), n in sorted(
+                    Counter((r.adapter, r.model) for r in items).items(),
+                    key=lambda kv: (-kv[1], kv[0]),
+                )
+            ),
         )
         for role, items in by_role.items()
     }
@@ -204,36 +220,48 @@ def _short(value: int) -> str:
 
 
 def _tip(role: str, info: RoleInfo | None, stats: RoleStats) -> str:
-    model = f"{info.adapter}/{info.model}" if info and info.adapter else "no model assigned"
+    model = f"next {info.adapter}/{info.model}" if info and info.adapter else "no model assigned"
     return (
-        f"{role} | {model} | {stats.runs} runs | in {stats.tokens_in:,} out {stats.tokens_out:,} "
+        f"{role} | {model} | ran {_ran_text(stats) or 'nothing'} | {stats.runs} runs "
+        f"| in {stats.tokens_in:,} out {stats.tokens_out:,} "
         f"| median {format_duration(stats.median_seconds)} | {stats.halts} halts"
     )
 
 
+def _ran_text(stats: RoleStats) -> str:
+    return ", ".join(f"{model or adapter} {count}" for adapter, model, count in stats.models)
+
+
 def _role_box(name: str, box: Box, info: RoleInfo | None, stats: RoleStats) -> str:
-    provider = provider_of(info.adapter if info else "")
+    """Colour follows the providers that ran in the window; the profile only colours idle roles."""
+    shares = stats.provider_runs()
+    active = provider_of(info.adapter if info else "")
+    provider = next(iter(shares), active)
     _, border, text, tint = PROVIDER_STYLE[provider]
     idle = stats.runs == 0 and stats.halts == 0
-    model = f"{info.adapter} / {info.model}" if info and info.adapter else "no model assigned"
+    nxt = f"next: {info.adapter}/{info.model}" if info and info.adapter else "next: none assigned"
     skills = ", ".join(info.skills[:2]) if info and info.skills else "no skills"
     if info and len(info.skills) > 2:
         skills += f" +{len(info.skills) - 2}"
     x, y, w = box.x, box.y, box.w
     pad = 11
+    inner = w - 2 * pad
+    ran = f"ran: {_ran_text(stats)}" if stats.models else "ran: nothing"
     lines = [
         f'<text x="{x + pad}" y="{y + 23}" font-size="12" font-weight="700" fill="{text}">'
-        f"{esc(truncate(name, w - 2 * pad, 12, True))}</text>",
-        f'<text x="{x + pad}" y="{y + 40}" font-size="10.5" font-weight="600" fill="{text}">'
-        f"{esc(truncate(model, w - 2 * pad, 10.5, True))}</text>",
-        f'<text x="{x + pad}" y="{y + 55}" font-size="9.5" fill="{MUTED}">'
-        f"{esc(truncate(skills, w - 2 * pad, 9.5, False))}</text>",
-        f'<line x1="{x + pad}" y1="{y + 65}" x2="{x + w - pad}" y2="{y + 65}" '
+        f"{esc(truncate(name, inner, 12, True))}</text>",
+        f'<text x="{x + pad}" y="{y + 39}" font-size="10" font-weight="600" fill="{text}">'
+        f"{esc(truncate(nxt, inner, 10, True))}</text>",
+        f'<text x="{x + pad}" y="{y + 53}" font-size="10" fill="{INK}">'
+        f"{esc(truncate(ran, inner, 10, False))}</text>",
+        f'<text x="{x + pad}" y="{y + 67}" font-size="9.5" fill="{MUTED}">'
+        f"{esc(truncate(skills, inner, 9.5, False))}</text>",
+        f'<line x1="{x + pad}" y1="{y + 76}" x2="{x + w - pad}" y2="{y + 76}" '
         f'stroke="{border}" stroke-opacity="0.35"/>',
     ]
     if idle:
         lines.append(
-            f'<text x="{x + pad}" y="{y + 88}" font-size="10.5" fill="{MUTED}">'
+            f'<text x="{x + pad}" y="{y + 98}" font-size="10.5" fill="{MUTED}">'
             "no runs in this window</text>"
         )
     else:
@@ -245,9 +273,18 @@ def _role_box(name: str, box: Box, info: RoleInfo | None, stats: RoleStats) -> s
         )
         for i, row in enumerate(rows):
             lines.append(
-                f'<text x="{x + pad}" y="{y + 82 + i * 15}" font-size="10.5" fill="{INK}">'
+                f'<text x="{x + pad}" y="{y + 92 + i * 14}" font-size="10.5" fill="{INK}">'
                 f"{esc(row)}</text>"
             )
+    if len(shares) > 1:  # stacked bar: run share per provider
+        cursor, total = x + pad, sum(shares.values())
+        for key, count in shares.items():
+            seg = inner * count / total
+            lines.append(
+                f'<rect class="share" data-provider="{key}" x="{cursor:.1f}" y="{y + box.h - 9}" '
+                f'width="{seg:.1f}" height="5" fill="{PROVIDER_STYLE[key][1]}"/>'
+            )
+            cursor += seg
     dash = ' stroke-dasharray="5 4"' if idle else ""
     opacity = ' opacity="0.55"' if idle else ""
     return (
@@ -524,7 +561,7 @@ def agent_flow(roles: tuple[RoleInfo, ...], records: list[TicketRunMetric], runs
     note = (
         f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y - 14:.0f}" font-size="11" '
         f'fill="{MUTED}">Arrow width and number: how often one role ran right after another. '
-        "Box colour: provider of the model.</text>"
+        "Box colour: provider of the models that ran.</text>"
         f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y + 2:.0f}" font-size="11" '
         f'fill="{MUTED}">Author and verifier should have different colours. '
         "Dashed boxes: no runs in the window.</text>"
@@ -551,6 +588,9 @@ def _column_heads(layout: Layout) -> str:
     return "".join(out)
 
 
-def providers_in_use(roles: tuple[RoleInfo, ...]) -> list[str]:
-    seen = {provider_of(r.adapter) for r in roles}
+def providers_in_use(roles: tuple[RoleInfo, ...], runs: list[Run]) -> list[str]:
+    """Providers that ran in the window, plus those the profile gives to roles that did not."""
+    seen = {provider_of(r.adapter) for r in runs}
+    ran = {r.role for r in runs}
+    seen |= {provider_of(r.adapter) for r in roles if r.name not in ran}
     return [p for p in PROVIDER_STYLE if p in seen]

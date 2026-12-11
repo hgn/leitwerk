@@ -281,3 +281,50 @@ def test_dashboard_without_roles_or_runs_still_renders() -> None:
     now = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
     doc = render_dashboard_html(_snapshot([], roles=()), now=now)
     assert "no role cards" in doc and "No role runs were recorded" in doc
+
+
+def _mixed_history():
+    """Implementer ran 3 times on claude and once on codex; the profile now says codex."""
+    other = _step("implementer", adapter="codex")
+    return [
+        _record("1", [_step("implementer")] * 3, 10),
+        _record("2", [other, _step("reviewer")], 40),
+    ]
+
+
+def test_box_colour_follows_the_providers_that_ran_not_the_profile() -> None:
+    records = _mixed_history()
+    profile = tuple(
+        dataclasses.replace(r, adapter="codex", model="gpt-6.2-sol")
+        if r.name == "implementer"
+        else r
+        for r in ROLES
+    )
+    svg = agent_flow(profile, records, timed_runs(records))
+    root = ET.fromstring(svg)
+    box = next(g for g in root.iter("g") if g.get("data-role") == "implementer")
+    claude, openai = "#C77F00", "#0072B2"
+    assert box.find("rect").get("stroke") == claude  # 3 of 4 runs
+    shares = {
+        r.get("data-provider"): float(r.get("width"))
+        for r in box.iter("rect")
+        if r.get("class") == "share"
+    }
+    assert set(shares) == {"claude", "openai"}
+    assert shares["claude"] == pytest.approx(3 * shares["openai"])
+    text = "".join(box.itertext())
+    assert "next: codex/gpt-6.2-sol" in text and "ran: sonnet 3, gpt-6.2-sol 1" in text
+    qa = next(g for g in root.iter("g") if g.get("data-role") == "exploratory-qa")
+    assert qa.find("rect").get("stroke") == claude  # idle: profile colour, no share bar
+    assert not [r for r in qa.iter("rect") if r.get("class") == "share"]
+    one = next(g for g in root.iter("g") if g.get("data-role") == "planner")
+    assert not [r for r in one.iter("rect") if r.get("class") == "share"]
+    assert openai in svg
+
+
+def test_legend_lists_every_provider_that_appears() -> None:
+    from leitwerk.dashflow import providers_in_use
+
+    runs = timed_runs(_mixed_history())
+    assert providers_in_use(ROLES, runs) == ["claude", "openai"]
+    assert providers_in_use((), []) == []

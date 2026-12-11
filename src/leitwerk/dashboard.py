@@ -686,7 +686,8 @@ def _traceability(snap: ProjectSnapshot) -> str:
 
 def _agent_flow_section(snap: ProjectSnapshot, now: datetime) -> str:
     recent, _, first_day = split_by_age(list(snap.metrics), now, snap.usage_days)
-    profile = f"Model profile: {snap.model_profile}. " if snap.model_profile else ""
+    profile = f"Active model profile: {snap.model_profile}. " if snap.model_profile else ""
+    runs = timed_runs(recent)
     return _section(
         "agent-flow",
         "4. Agent flow",
@@ -694,8 +695,8 @@ def _agent_flow_section(snap: ProjectSnapshot, now: datetime) -> str:
         f"(the [usage] days setting, {snap.usage_days} days). {profile}Arrows follow the order "
         "of the ticket loop; their width and number count how often that handoff really "
         "happened in the recorded runs.",
-        flow_legend(providers_in_use(snap.roles))
-        + agent_flow(snap.roles, recent, timed_runs(recent))
+        flow_legend(providers_in_use(snap.roles, runs))
+        + agent_flow(snap.roles, recent, runs)
         + '<p class="hint">Side branches show the loop roles only; halts of other roles count '
         "in their own box.</p>",
     )
