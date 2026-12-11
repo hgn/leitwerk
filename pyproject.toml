@@ -4,6 +4,7 @@ version = "0.10.1"
 description = "Reusable, language-agnostic agentic software factory engine (Rootless Podman, Holdout E2E, Cross-Vendor Review, Project Status)"
 requires-python = ">=3.12"
 dependencies = [
+  "matplotlib>=3.11.2",
   "pydantic>=2.10.0",
   "pyyaml>=6.0.2",
   "typer>=0.15.0",

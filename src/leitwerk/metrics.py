@@ -373,6 +373,23 @@ def usage_by_period(metrics: list[TicketRunMetric], now: datetime) -> PeriodUsag
     return PeriodUsage(recent, weeks, months, summarize_runs(metrics))
 
 
+def split_by_age(
+    metrics: list[TicketRunMetric], now: datetime, days: int
+) -> tuple[list[TicketRunMetric], list[TicketRunMetric], date]:
+    """Runs inside the last `days` local days (today included), the older rest, the first day.
+
+    A run whose timestamp cannot be read counts as older, since it cannot be placed in time.
+    """
+    local_tz = now.tzinfo or UTC
+    first_day = now.date() - timedelta(days=days - 1)
+    recent: list[TicketRunMetric] = []
+    older: list[TicketRunMetric] = []
+    for m in metrics:
+        day = _metric_local_date(m.timestamp, local_tz)
+        (recent if day is not None and day >= first_day else older).append(m)
+    return recent, older, first_day
+
+
 @dataclass(frozen=True)
 class RoleModelUsage:
     role: str
@@ -393,37 +410,59 @@ class RoleModelUsage:
         return self.input_tokens + self.cached_input_tokens + self.output_tokens
 
 
+def _usage_row(
+    role: str,
+    adapter: str,
+    model: str,
+    items: list[tuple[StepMetric, datetime | None]],
+) -> RoleModelUsage:
+    times = [t for _, t in items if t is not None]
+    steps = [s for s, _ in items]
+    return RoleModelUsage(
+        role=role,
+        adapter=adapter,
+        model=model,
+        calls=len(steps),
+        seconds=sum(s.elapsed_seconds for s in steps),
+        input_tokens=sum(s.input_tokens for s in steps),
+        cached_input_tokens=sum(s.cached_input_tokens for s in steps),
+        output_tokens=sum(s.output_tokens for s in steps),
+        cost_usd=sum(s.cost_usd for s in steps),
+        first_used=min(times) if times else None,
+        last_used=max(times) if times else None,
+        cache_hit_rate=aggregate_cache_hit_rate(steps),
+    )
+
+
+def _timed_steps(
+    metrics: list[TicketRunMetric], local_tz: Any
+) -> list[tuple[StepMetric, datetime | None]]:
+    return [
+        (step, metric_local_time(run.timestamp, local_tz)) for run in metrics for step in run.steps
+    ]
+
+
 def usage_by_role_model(metrics: list[TicketRunMetric], local_tz: Any) -> list[RoleModelUsage]:
     """One row per role, adapter and model; ordered by role, then first use."""
     groups: dict[tuple[str, str, str], list[tuple[StepMetric, datetime | None]]] = {}
-    for run in metrics:
-        when = metric_local_time(run.timestamp, local_tz)
-        for step in run.steps:
-            groups.setdefault((step.role, step.adapter, step.model), []).append((step, when))
-    rows: list[RoleModelUsage] = []
-    for (role, adapter, model), items in groups.items():
-        times = [t for _, t in items if t is not None]
-        steps = [s for s, _ in items]
-        rows.append(
-            RoleModelUsage(
-                role=role,
-                adapter=adapter,
-                model=model,
-                calls=len(steps),
-                seconds=sum(s.elapsed_seconds for s in steps),
-                input_tokens=sum(s.input_tokens for s in steps),
-                cached_input_tokens=sum(s.cached_input_tokens for s in steps),
-                output_tokens=sum(s.output_tokens for s in steps),
-                cost_usd=sum(s.cost_usd for s in steps),
-                first_used=min(times) if times else None,
-                last_used=max(times) if times else None,
-                cache_hit_rate=aggregate_cache_hit_rate(steps),
-            )
-        )
+    for item in _timed_steps(metrics, local_tz):
+        step = item[0]
+        groups.setdefault((step.role, step.adapter, step.model), []).append(item)
+    rows = [
+        _usage_row(role, adapter, model, items) for (role, adapter, model), items in groups.items()
+    ]
     rows.sort(
         key=lambda r: (r.role, r.first_used or datetime.max.replace(tzinfo=UTC), r.adapter, r.model)
     )
     return rows
+
+
+def usage_by_role(metrics: list[TicketRunMetric], local_tz: Any) -> dict[str, RoleModelUsage]:
+    """Subtotal per role over all its models (adapter and model are left empty)."""
+    groups: dict[str, list[tuple[StepMetric, datetime | None]]] = {}
+    for item in _timed_steps(metrics, local_tz):
+        groups.setdefault(item[0].role, []).append(item)
+    return {role: _usage_row(role, "", "", items) for role, items in sorted(groups.items())}
 
 
 def format_kpi_dashboard(

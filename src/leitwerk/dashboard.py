@@ -1,35 +1,29 @@
 from __future__ import annotations
 
-import html
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 from leitwerk import __version__
+from leitwerk.dashbase import STATUS_STYLE, esc, status_label
+from leitwerk.dashcharts import MAX_TASK_ROWS, ModelBars, TaskBars, role_model_chart, task_chart
+from leitwerk.dashtrace import trace_graph
 from leitwerk.metrics import (
     RoleModelUsage,
     TicketRunMetric,
     UsageTotals,
     format_cache_hit,
     metric_local_time,
+    split_by_age,
     summarize_runs,
     usage_by_period,
+    usage_by_role,
     usage_by_role_model,
 )
 from leitwerk.models import strip_ticket_prefix
-from leitwerk.status import ProjectSnapshot, ReqStatus, TicketStatus
+from leitwerk.status import ProjectSnapshot, TicketStatus
 
 FACTORY_DASHBOARDS_DIR = Path.home() / ".local/share/leitwerk"
 
-# Okabe-Ito based, so the five states stay apart for the common colour-vision deficiencies.
-# Text labels always accompany the colour; blocked is additionally dashed in the graph.
-STATUS_STYLE: dict[str, tuple[str, str, str, str]] = {
-    # status: (label, border, text, tint)
-    "open": ("Open", "#6B7280", "#374151", "#F0F1F3"),
-    "in-progress": ("In progress", "#2B8CC4", "#14587F", "#E3F1FA"),
-    "in-review": ("In review", "#B0568B", "#78325C", "#F6E8F0"),
-    "done": ("Done", "#009E73", "#00573F", "#E1F3EC"),
-    "halted": ("Blocked", "#D55E00", "#8A3A00", "#FBE8DB"),
-}
 BOARD_ORDER = ("open", "in-progress", "in-review", "done", "halted")
 
 TERMS: tuple[tuple[str, str], ...] = (
@@ -56,10 +50,6 @@ TERMS: tuple[tuple[str, str], ...] = (
         "recorded cache usage.",
     ),
 )
-
-
-def _esc(value: object) -> str:
-    return html.escape(str(value), quote=True)
 
 
 def _hit(rate: float | None) -> str:
@@ -99,15 +89,11 @@ def _day(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M") if value else "-"
 
 
-def _status_label(status: str) -> str:
-    return STATUS_STYLE.get(status, STATUS_STYLE["open"])[0]
-
-
 def _badge(status: str) -> str:
     _, border, text, tint = STATUS_STYLE.get(status, STATUS_STYLE["open"])
     return (
         f'<span class="badge" style="background:{tint};color:{text};border-color:{border}">'
-        f"{_esc(_status_label(status))}</span>"
+        f"{esc(status_label(status))}</span>"
     )
 
 
@@ -115,15 +101,10 @@ def _ticket_title(ticket: TicketStatus) -> str:
     return strip_ticket_prefix(ticket.title)
 
 
-def _truncate(text: str, width_px: int, font_px: float, bold: bool) -> str:
-    limit = max(4, int(width_px / (font_px * (0.57 if bold else 0.52))))
-    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
-
-
 def _table(headers: list[tuple[str, bool]], body: str, css_class: str = "") -> str:
     """headers: (label, right_aligned) pairs; body is pre-rendered <tr> rows."""
     cells = "".join(
-        f'<th class="num">{_esc(h)}</th>' if r else f"<th>{_esc(h)}</th>" for h, r in headers
+        f'<th class="num">{esc(h)}</th>' if r else f"<th>{esc(h)}</th>" for h, r in headers
     )
     return (
         f'<div class="table-wrap"><table class="{css_class}"><thead><tr>{cells}</tr></thead>'
@@ -133,16 +114,16 @@ def _table(headers: list[tuple[str, bool]], body: str, css_class: str = "") -> s
 
 def _section(section_id: str, heading: str, lead: str, body: str) -> str:
     return (
-        f'<section id="{section_id}"><h2>{_esc(heading)}</h2>'
-        f'<p class="lead">{_esc(lead)}</p>{body}</section>'
+        f'<section id="{section_id}"><h2>{esc(heading)}</h2>'
+        f'<p class="lead">{esc(lead)}</p>{body}</section>'
     )
 
 
 def _tile(label: str, value: str, note: str = "") -> str:
-    note_html = f'<div class="tile-note">{_esc(note)}</div>' if note else ""
+    note_html = f'<div class="tile-note">{esc(note)}</div>' if note else ""
     return (
-        f'<div class="tile"><div class="tile-label">{_esc(label)}</div>'
-        f'<div class="tile-value">{_esc(value)}</div>{note_html}</div>'
+        f'<div class="tile"><div class="tile-label">{esc(label)}</div>'
+        f'<div class="tile-value">{esc(value)}</div>{note_html}</div>'
     )
 
 
@@ -186,7 +167,7 @@ def _overview(snap: ProjectSnapshot) -> str:
             "GitHub could not be queried (offline run or gh not configured), so Feature Slice, "
             "pull request and coverage figures are empty."
         )
-    sentence_html = "".join(f"<p>{_esc(s)}</p>" for s in sentences)
+    sentence_html = "".join(f"<p>{esc(s)}</p>" for s in sentences)
 
     tiles = "".join(
         [
@@ -248,7 +229,7 @@ def _cost_note(runs: list[TicketRunMetric]) -> str:
             f" In this data, cost is reported by: {', '.join(reported) or 'none'}; "
             f"not reported by: {', '.join(silent) or 'none'}."
         )
-    return f'<p class="callout">{_esc(text)}</p>'
+    return f'<p class="callout">{esc(text)}</p>'
 
 
 def _key_tiles(metrics: list[TicketRunMetric]) -> str:
@@ -320,8 +301,8 @@ def _period_table(metrics: list[TicketRunMetric], now: datetime) -> str:
     )
     body = ""
     for title, rows in groups:
-        body += f'<tr class="group"><th colspan="12">{_esc(title)}</th></tr>'
-        body += "".join(f"<tr><th>{_esc(label)}</th>{_totals_cells(t)}</tr>" for label, t in rows)
+        body += f'<tr class="group"><th colspan="12">{esc(title)}</th></tr>'
+        body += "".join(f"<tr><th>{esc(label)}</th>{_totals_cells(t)}</tr>" for label, t in rows)
     headers = [("Period", False)] + [
         (h, True)
         for h in (
@@ -350,28 +331,60 @@ def _period_table(metrics: list[TicketRunMetric], now: datetime) -> str:
     )
 
 
-def _role_model_table(rows: list[RoleModelUsage]) -> str:
-    body = (
-        "".join(
-            f"<tr><td>{_esc(r.role)}</td><td>{_esc(r.model)}</td><td>{_esc(r.adapter)}</td>"
-            + _num_cells(
-                _n(r.calls),
-                _duration(r.seconds),
-                _n(r.input_tokens),
-                _n(r.cached_input_tokens),
-                _hit(r.cache_hit_rate),
-                _n(r.output_tokens),
-                _n(r.total_tokens),
-                _cost(r.cost_usd),
+def _role_cells(r: RoleModelUsage) -> str:
+    return _num_cells(
+        _n(r.calls),
+        _duration(r.seconds),
+        _n(r.input_tokens),
+        _n(r.cached_input_tokens),
+        _hit(r.cache_hit_rate),
+        _n(r.output_tokens),
+        _n(r.total_tokens),
+        _cost(r.cost_usd),
+    ) + (f'<td class="nw">{_day(r.first_used)}</td><td class="nw">{_day(r.last_used)}</td>')
+
+
+def _role_groups(
+    rows: list[RoleModelUsage], subtotals: dict[str, RoleModelUsage]
+) -> list[tuple[RoleModelUsage, list[RoleModelUsage]]]:
+    by_role: dict[str, list[RoleModelUsage]] = {}
+    for row in rows:
+        by_role.setdefault(row.role, []).append(row)
+    return [(subtotals[role], models) for role, models in sorted(by_role.items())]
+
+
+def _model_labels(models: list[RoleModelUsage]) -> list[str]:
+    """Model names, with the adapter added only where one model name appears twice."""
+    names = [m.model for m in models]
+    return [
+        f"{m.model} ({m.adapter})" if names.count(m.model) > 1 else m.model or "unknown"
+        for m in models
+    ]
+
+
+def _role_model_table(groups: list[tuple[RoleModelUsage, list[RoleModelUsage]]]) -> str:
+    body = ""
+    for total, models in groups:
+        if len(models) == 1:
+            only = models[0]
+            body += (
+                f'<tr class="role-row"><td><strong>{esc(total.role)}</strong> '
+                f'<span class="muted">{esc(only.model)}</span></td>'
+                f"<td>{esc(only.adapter)}</td>{_role_cells(only)}</tr>"
             )
-            + f'<td class="nw">{_day(r.first_used)}</td>'
-            + f'<td class="nw">{_day(r.last_used)}</td></tr>'
-            for r in rows
+            continue
+        body += (
+            f'<tr class="role-row"><td><strong>{esc(total.role)}</strong> '
+            f'<span class="muted">all {len(models)} models</span></td><td></td>'
+            f"{_role_cells(total)}</tr>"
         )
-        or '<tr><td colspan="13" class="muted">No agent calls recorded.</td></tr>'
-    )
+        for model, label in zip(models, _model_labels(models), strict=True):
+            body += (
+                f'<tr class="model-row"><td class="indent">{esc(label)}</td>'
+                f"<td>{esc(model.adapter)}</td>{_role_cells(model)}</tr>"
+            )
     headers = (
-        [("Role", False), ("Model", False), ("Adapter", False)]
+        [("Role and model", False), ("Adapter", False)]
         + [
             (h, True)
             for h in (
@@ -387,11 +400,48 @@ def _role_model_table(rows: list[RoleModelUsage]) -> str:
         ]
         + [("First used", False), ("Last used", False)]
     )
+    return _table(
+        headers,
+        body or '<tr><td colspan="12" class="muted">No agent calls recorded.</td></tr>',
+        "compact",
+    )
+
+
+def _role_model_section(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
+    rows = usage_by_role_model(metrics, local_tz)
+    groups = _role_groups(rows, usage_by_role(metrics, local_tz))
+    days = sorted(d for d in (r.first_used for r in rows) if d) + sorted(
+        d for d in (r.last_used for r in rows) if d
+    )
+    covers = (
+        f"All recorded runs, {days[0].date().isoformat()} to {days[-1].date().isoformat()}."
+        if days
+        else "All recorded runs."
+    )
+    chart = role_model_chart(
+        [
+            (
+                total.role,
+                [
+                    ModelBars(
+                        label,
+                        m.input_tokens,
+                        m.cached_input_tokens,
+                        m.output_tokens,
+                        m.cost_usd,
+                    )
+                    for m, label in zip(models, _model_labels(models), strict=True)
+                ],
+            )
+            for total, models in groups
+        ]
+    )
     return (
         "<h3>Usage by role and model</h3>"
-        '<p class="explain">Which model served which role, and when. A role with several rows '
-        "switched model; compare first and last use (local time) to see when.</p>"
-        + _table(headers, body)
+        f'<p class="explain">Which model served which role. A role with several models switched '
+        f"model; compare first and last use (local time) to see when. Period: {esc(covers)}</p>"
+        + (f'<div class="chart-wrap">{chart}</div>' if chart else "")
+        + _role_model_table(groups)
     )
 
 
@@ -414,7 +464,7 @@ def _roles_cell(run: TicketRunMetric) -> str:
         counts[key] = counts.get(key, 0) + 1
     if not counts:
         return '<span class="muted">not recorded</span>'
-    return "<br>".join(_esc(key) + (f" x{n}" if n > 1 else "") for key, n in counts.items())
+    return "<br>".join(esc(key) + (f" x{n}" if n > 1 else "") for key, n in counts.items())
 
 
 def _outcome_badge(run: TicketRunMetric) -> str:
@@ -428,35 +478,53 @@ def _outcome_badge(run: TicketRunMetric) -> str:
     _, border, text, tint = STATUS_STYLE[status]
     return (
         f'<span class="badge" style="background:{tint};color:{text};border-color:{border}">'
-        f"{_esc(run.outcome + suffix)}</span>"
+        f"{esc(run.outcome + suffix)}</span>"
     )
 
 
-def _task_table(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
-    ordered = sorted(enumerate(metrics), key=lambda p: (p[1].timestamp, p[0]), reverse=True)
+def _task_table(
+    recent: list[TicketRunMetric], older: list[TicketRunMetric], local_tz: tzinfo
+) -> str:
+    ordered = sorted(enumerate(recent), key=lambda p: (p[1].timestamp, p[0]), reverse=True)
     rows = ""
     for _, run in ordered:
         when = metric_local_time(run.timestamp, local_tz)
         when_text = when.strftime("%Y-%m-%d %H:%M") if when else "-"
         pr = (
-            f' <a href="{_esc(run.pr_url)}" target="_blank" rel="noopener">PR</a>'
+            f' <a href="{esc(run.pr_url)}" target="_blank" rel="noopener">PR</a>'
             if run.pr_url
             else ""
         )
         rows += (
-            f'<tr><td class="nw">{_esc(when_text)}</td>'
-            f'<td class="nw">{_esc(_kind_label(run.kind))}</td>'
-            f"<td>{_esc(_task_label(run))}{pr}</td><td>{_outcome_badge(run)}</td>"
+            f'<tr><td class="nw">{esc(when_text)}</td>'
+            f"<td>{esc(_task_label(run))}{pr}</td><td>{_outcome_badge(run)}</td>"
             f'<td class="num">{run.attempts}</td>'
             f'<td class="num">{_duration(run.elapsed_seconds)}</td>'
             f'<td class="num">{_n(run.input_tokens)}</td>'
             f'<td class="num">{_n(run.cached_input_tokens)}</td>'
             f'<td class="num">{_hit(run.cache_hit_rate)}</td>'
             f'<td class="num">{_n(run.output_tokens)}</td>'
-            f'<td class="num">{_cost(run.cost_usd)}</td><td>{_roles_cell(run)}</td></tr>'
+            f'<td class="num">{_cost(run.cost_usd)}</td>'
+            f'<td class="roles">{_roles_cell(run)}</td></tr>'
+        )
+    if older:
+        total = summarize_runs(older)
+        rows += (
+            f'<tr class="role-row"><td></td><td><strong>Older '
+            f"({_plural(len(older), 'task', 'tasks')})</strong> "
+            f'<span class="muted">summed</span></td><td></td><td></td>'
+            + _num_cells(
+                _duration(total.seconds),
+                _n(total.input_tokens),
+                _n(total.cached_input_tokens),
+                _hit(total.cache_hit_rate),
+                _n(total.output_tokens),
+                _cost(total.cost_usd),
+            )
+            + "<td></td></tr>"
         )
     headers = (
-        [("Started", False), ("Kind", False), ("Task", False), ("Outcome", False)]
+        [("Started", False), ("Task", False), ("Outcome", False)]
         + [
             (h, True)
             for h in (
@@ -471,12 +539,60 @@ def _task_table(metrics: list[TicketRunMetric], local_tz: tzinfo) -> str:
         ]
         + [("Roles and models", False)]
     )
+    return _table(
+        headers,
+        rows or '<tr><td colspan="11" class="muted">No runs recorded.</td></tr>',
+        "compact",
+    )
+
+
+def _task_chart_rows(recent: list[TicketRunMetric]) -> list[TaskBars]:
+    """One bar group per task label, newest first; repeated single role runs are summed."""
+    groups: dict[str, list[TicketRunMetric]] = {}
+    for run in sorted(recent, key=lambda m: m.timestamp, reverse=True):
+        groups.setdefault(_task_label(run), []).append(run)
+    return [
+        TaskBars(
+            _truncate_label(label + (f"  x{len(runs)}" if len(runs) > 1 else "")),
+            sum(r.input_tokens for r in runs),
+            sum(r.cached_input_tokens for r in runs),
+            sum(r.output_tokens for r in runs),
+            sum(r.cost_usd for r in runs),
+            sum(r.elapsed_seconds for r in runs),
+        )
+        for label, runs in list(groups.items())[:MAX_TASK_ROWS]
+    ]
+
+
+def _truncate_label(text: str, limit: int = 56) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _task_section(metrics: list[TicketRunMetric], now: datetime, days: int) -> str:
+    local_tz = now.tzinfo or UTC
+    recent, older, first_day = split_by_age(metrics, now, days)
+    period = f"Last {days} days ({first_day.isoformat()} to {now.date().isoformat()})"
+    tail = (
+        f" {_plural(len(older), 'older task', 'older tasks')} are summed in one row."
+        if older
+        else ""
+    )
+    chart_rows = _task_chart_rows(recent)
+    chart_note = " The chart sums runs with the same name, newest first." + (
+        f" It shows the newest {MAX_TASK_ROWS} of its groups."
+        if len(set(map(_task_label, recent))) > MAX_TASK_ROWS
+        else ""
+    )
+    chart = task_chart(chart_rows)
     return (
         "<h3>Usage by task</h3>"
-        '<p class="explain">One row per recorded run, newest first: tickets and tasks that went '
-        "through the full plan, implement and review loop, and single role runs such as slicing "
-        "or test authoring. Times are local.</p>"
-        + _table(headers, rows or '<tr><td colspan="12" class="muted">No runs recorded.</td></tr>')
+        f'<p class="explain">Period: {esc(period)}; {_plural(len(recent), "task", "tasks")}.{tail} '
+        "One row per recorded run, newest first: tickets and tasks that went through the full "
+        "plan, implement and review loop, and single role runs such as slicing or test "
+        f"authoring. Times are local. The window is the [usage] days setting in "
+        f"budgets.toml.{chart_note}</p>"
+        + (f'<div class="chart-wrap">{chart}</div>' if chart else "")
+        + _task_table(recent, older, local_tz)
     )
 
 
@@ -493,14 +609,14 @@ def _metrics_section(snap: ProjectSnapshot, now: datetime) -> str:
             f'<div class="tiles tiles-5">{_key_tiles(metrics)}</div>'
             + _cost_note(metrics)
             + _period_table(metrics, now)
-            + _role_model_table(usage_by_role_model(metrics, now.tzinfo or UTC))
-            + _task_table(metrics, now.tzinfo or UTC)
+            + _role_model_section(metrics, now.tzinfo or UTC)
+            + _task_section(metrics, now, snap.usage_days)
         )
     return _section(
         "metrics",
         "4. Agent usage and quality metrics",
         f"What the agent workflow produced and consumed. Days, weeks and months use local time "
-        f"({tz_name}).",
+        f"({tz_name}). The key figures and the period table cover all recorded runs.",
         body,
     )
 
@@ -512,25 +628,25 @@ def _board(snap: ProjectSnapshot) -> str:
         items = [t for t in snap.tickets if t.status == status]
         cards = ""
         for t in items:
-            reqs = "".join(f'<span class="chip">{_esc(r)}</span>' for r in t.req_ids)
+            reqs = "".join(f'<span class="chip">{esc(r)}</span>' for r in t.req_ids)
             pr = (
-                f'<a href="{_esc(t.pr_url)}" target="_blank" rel="noopener">PR #{_esc(t.pr_number)}'
+                f'<a href="{esc(t.pr_url)}" target="_blank" rel="noopener">PR #{esc(t.pr_number)}'
                 "</a>"
                 if t.pr_url and t.pr_number
                 else ""
             )
             cards += (
                 f'<div class="card" style="border-left-color:{border}">'
-                f'<div class="card-head"><a href="{_esc(t.url)}" target="_blank" '
-                f'rel="noopener">#{_esc(t.number)}</a>{pr}</div>'
-                f'<div class="card-title">{_esc(_ticket_title(t))}</div>'
+                f'<div class="card-head"><a href="{esc(t.url)}" target="_blank" '
+                f'rel="noopener">#{esc(t.number)}</a>{pr}</div>'
+                f'<div class="card-title">{esc(_ticket_title(t))}</div>'
                 f'<div class="card-meta">{reqs or "<span class=muted>no REQ linked</span>"}</div>'
                 "</div>"
             )
         cards = cards or '<div class="empty">None</div>'
         columns += (
             f'<div class="col" style="border-top-color:{border}">'
-            f'<h3 style="background:{tint};color:{text}">{_esc(_status_label(status))}'
+            f'<h3 style="background:{tint};color:{text}">{esc(status_label(status))}'
             f'<span class="count">{len(items)}</span></h3>{cards}</div>'
         )
     return _section(
@@ -542,216 +658,19 @@ def _board(snap: ProjectSnapshot) -> str:
     )
 
 
-def _legend() -> str:
-    items = "".join(
-        f'<span class="legend-item"><span class="swatch" style="background:{tint};'
-        f'border-color:{border}{";border-style:dashed" if status == "halted" else ""}"></span>'
-        f"{_esc(label)}</span>"
-        for status, (label, border, _, tint) in STATUS_STYLE.items()
-    )
-    return f'<div class="legend">{items}</div>'
-
-
-NODE_X = {"h": 0, "r": 380, "s": 930}
-NODE_W = {"h": 310, "r": 490, "s": 310}
-REQ_H, REQ_PITCH, SLICE_H, SLICE_PITCH, GROUP_GAP, TOP = 24, 30, 36, 44, 14, 40
-
-
-def _svg_node(
-    kind: str, node_id: str, y: float, height: int, status: str, lines: list[str], tooltip: str
-) -> str:
-    _, border, text, tint = STATUS_STYLE.get(status, STATUS_STYLE["open"])
-    x, w = NODE_X[kind], NODE_W[kind]
-    dash = ' stroke-dasharray="5 3"' if status == "halted" else ""
-    fill = "#FFFFFF" if status == "open" else tint
-    out = [
-        f'<g class="node" data-id="{_esc(node_id)}"><title>{_esc(tooltip)}</title>',
-        f'<rect x="{x}" y="{y:.1f}" width="{w}" height="{height}" rx="4" fill="{fill}" '
-        f'stroke="{border}" stroke-width="1.2"{dash}/>',
-        f'<rect x="{x}" y="{y:.1f}" width="5" height="{height}" rx="2" fill="{border}"/>',
-    ]
-    line_h = height / len(lines)
-    for i, line in enumerate(lines):
-        size = 11.5 if i == 0 else 10
-        label = _esc(_truncate(line, w - 22, size, i == 0))
-        weight = "600" if i == 0 else "400"
-        out.append(
-            f'<text x="{x + 14}" y="{y + line_h * (i + 0.5) + 4:.1f}" font-size="{size}" '
-            f'font-weight="{weight}" fill="{text}">{label}</text>'
-        )
-    out.append("</g>")
-    return "".join(out)
-
-
-def _trace_graph(snap: ProjectSnapshot) -> str:
-    if not (snap.hlrs or snap.reqs or snap.tickets):
-        return '<p class="muted">No requirements or Feature Slices exist yet.</p>'
-
-    req_by_id = {r.req_id: r for r in snap.reqs}
-    groups: list[tuple[str | None, list[str]]] = []
-    placed: set[str] = set()
-    for h in snap.hlrs:
-        ids = [r.req_id for r in snap.reqs if r.parent_id == h.hlr_id]
-        placed.update(ids)
-        groups.append((h.hlr_id, ids))
-    orphans = [r.req_id for r in snap.reqs if r.req_id not in placed]
-    if orphans:
-        groups.append((None, orphans))
-
-    nodes: list[str] = []
-    edges: list[str] = []
-    req_center: dict[str, float] = {}
-    hlr_center: dict[str, float] = {}
-    y = float(TOP)
-    for hlr_id, ids in groups:
-        block = max(len(ids) * REQ_PITCH, 48)
-        offset = (block - len(ids) * REQ_PITCH) / 2
-        for i, rid in enumerate(ids):
-            top = y + offset + i * REQ_PITCH
-            req = req_by_id[rid]
-            req_center[rid] = top + REQ_H / 2
-            nodes.append(
-                _svg_node(
-                    "r",
-                    f"r:{rid}",
-                    top,
-                    REQ_H,
-                    req.status,
-                    [f"{rid}  {req.title}"],
-                    f"{rid}: {req.title} ({_status_label(req.status)})",
-                )
-            )
-        if hlr_id is not None:
-            hlr = next(h for h in snap.hlrs if h.hlr_id == hlr_id)
-            hlr_center[hlr_id] = y + block / 2
-            nodes.append(
-                _svg_node(
-                    "h",
-                    f"h:{hlr_id}",
-                    y + block / 2 - 22,
-                    44,
-                    hlr.status,
-                    [hlr_id, hlr.title],
-                    f"{hlr_id}: {hlr.title} ({_status_label(hlr.status)})",
-                )
-            )
-            for rid in ids:
-                edges.append(
-                    _edge(
-                        f"h:{hlr_id}",
-                        NODE_X["h"] + NODE_W["h"],
-                        hlr_center[hlr_id],
-                        f"r:{rid}",
-                        NODE_X["r"],
-                        req_center[rid],
-                    )
-                )
-        y += block + GROUP_GAP
-
-    desired: list[tuple[float, TicketStatus]] = []
-    for t in snap.tickets:
-        linked = [req_center[r] for r in t.req_ids if r in req_center]
-        desired.append((sum(linked) / len(linked) if linked else float(y), t))
-    desired.sort(key=lambda p: (p[0], int(p[1].number) if p[1].number.isdigit() else 0))
-    cursor = float(TOP)
-    for want, t in desired:
-        center = max(want, cursor + SLICE_H / 2)
-        cursor = center + SLICE_PITCH - SLICE_H / 2
-        pr = f" - PR #{t.pr_number}" if t.pr_number else ""
-        nodes.append(
-            _svg_node(
-                "s",
-                f"s:{t.number}",
-                center - SLICE_H / 2,
-                SLICE_H,
-                t.status,
-                [f"#{t.number}  {_ticket_title(t)}", f"{_status_label(t.status)}{pr}"],
-                f"#{t.number}: {_ticket_title(t)} ({_status_label(t.status)})",
-            )
-        )
-        for rid in t.req_ids:
-            if rid in req_center:
-                edges.append(
-                    _edge(
-                        f"r:{rid}",
-                        NODE_X["r"] + NODE_W["r"],
-                        req_center[rid],
-                        f"s:{t.number}",
-                        NODE_X["s"],
-                        center,
-                    )
-                )
-
-    width = NODE_X["s"] + NODE_W["s"] + 2
-    height = int(max(y, cursor) + 8)
-    heads = "".join(
-        f'<text x="{NODE_X[k]}" y="18" class="colhead">{_esc(label)}</text>'
-        for k, label in (
-            ("h", "HIGH-LEVEL REQUIREMENTS"),
-            ("r", "REQUIREMENTS"),
-            ("s", "FEATURE SLICES"),
-        )
-    )
-    return (
-        _legend() + f'<svg id="trace-svg" viewBox="0 0 {width} {height}" role="img" '
-        'aria-label="Traceability from high-level requirements to requirements to Feature Slices" '
-        f">{heads}{''.join(edges)}{''.join(nodes)}</svg>"
-        '<p class="hint">Hover a box to highlight everything connected to it. '
-        "The table below lists the same links in full.</p>"
-    )
-
-
-def _edge(id_a: str, x1: float, y1: float, id_b: str, x2: float, y2: float) -> str:
-    mid = (x1 + x2) / 2
-    return (
-        f'<path class="edge" data-a="{_esc(id_a)}" data-b="{_esc(id_b)}" '
-        f'd="M{x1} {y1:.1f} C{mid:.1f} {y1:.1f} {mid:.1f} {y2:.1f} {x2} {y2:.1f}"/>'
-    )
-
-
-def _req_row(req: ReqStatus) -> str:
-    linked = " ".join(req.tickets) or "no Feature Slice"
-    return (
-        f'<div class="req-row">{_badge(req.status)} <code>{_esc(req.req_id)}</code> '
-        f'{_esc(req.title)} <span class="muted">{_esc(linked)}</span></div>'
-    )
-
-
-def _trace_table(snap: ProjectSnapshot) -> str:
-    body = ""
-    for h in snap.hlrs:
-        children = [r for r in snap.reqs if r.parent_id == h.hlr_id]
-        reqs = (
-            "".join(_req_row(r) for r in children)
-            or '<span class="muted">No derived requirements yet</span>'
-        )
-        body += (
-            f"<tr><td><strong>{_esc(h.hlr_id)}</strong><br>"
-            f'<span class="muted">{_esc(h.title)}</span></td><td>{_badge(h.status)}</td>'
-            f"<td>{reqs}</td></tr>"
-        )
-    if not body:
-        body = '<tr><td colspan="3" class="muted">No HLRs in specs/hlr.yaml yet.</td></tr>'
-    headers = [
-        ("High-level requirement", False),
-        ("Status", False),
-        ("Derived requirements and linked Feature Slices", False),
-    ]
-    return "<h3>Reference table</h3>" + _table(headers, body, "trace")
-
-
 def _traceability(snap: ProjectSnapshot) -> str:
     return _section(
         "traceability",
         "3. Requirements traceability",
         "How each high-level requirement (HLR) breaks down into requirements (REQ) and which "
-        "Feature Slice tickets implement them.",
-        _trace_graph(snap) + _trace_table(snap),
+        "work implements them: Feature Slices with their pull requests and follow-ups, plus "
+        "other issues that name a requirement.",
+        trace_graph(snap),
     )
 
 
 def _terms() -> str:
-    items = "".join(f"<dt>{_esc(k)}</dt><dd>{_esc(v)}</dd>" for k, v in TERMS)
+    items = "".join(f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in TERMS)
     return _section(
         "terms",
         "Terms used in this report",
@@ -832,7 +751,24 @@ svg#trace-svg { width:100%; height:auto; background:var(--card); border:1px soli
   border-radius:4px; font-family:inherit; }
 svg .colhead { font-size:11px; letter-spacing:0.06em; fill:var(--muted); font-weight:600; }
 svg .edge { fill:none; stroke:#9AA5B1; stroke-width:1.1; opacity:0.55; }
-svg .node { cursor:default; }
+svg .node a { cursor:pointer; }
+svg .node a:hover text:first-of-type { text-decoration:underline; }
+svg .prs a { text-decoration:underline; }
+svg .kind-tag text { font-size:8.5px; font-weight:700; letter-spacing:0.05em; fill:#fff; }
+.kind { display:inline-block; padding:0 7px; border-radius:7px; font-size:9.5px; font-weight:700;
+  letter-spacing:0.05em; color:#fff; line-height:14px; }
+.kind-slice, svg .kind-slice rect { background:#1F3A5F; fill:#1F3A5F; }
+.kind-defect, svg .kind-defect rect { background:#6A4C93; fill:#6A4C93; }
+.kind-task, svg .kind-task rect { background:#7A6A3A; fill:#7A6A3A; }
+.kind-other, svg .kind-other rect { background:#6B7280; fill:#6B7280; }
+.chart-wrap { background:var(--card); border:1px solid var(--line); border-radius:4px;
+  padding:6px 8px; margin:8px 0 12px; }
+svg.chart { display:block; height:auto; font-family:inherit; }
+svg.chart * { stroke-linejoin:round; }
+table.compact th, table.compact td { padding:4px 7px; font-size:12px; }
+tr.role-row td { background:#F4F6F9; font-weight:500; }
+table.compact td.indent { padding-left:24px; }
+td.roles { font-size:11px; color:var(--muted); }
 svg.tracing .node { opacity:0.25; }
 svg.tracing .edge { opacity:0.08; }
 svg.tracing .node.on { opacity:1; }
@@ -909,7 +845,7 @@ JS = """
 
 
 def _phase_badge(snap: ProjectSnapshot) -> str:
-    phase = _esc(snap.project_phase)
+    phase = esc(snap.project_phase)
     return f'<span class="phase phase-{phase}" title="Project phase">Phase: {phase}</span>'
 
 
@@ -917,7 +853,7 @@ def _pilot_gate_callout(snap: ProjectSnapshot) -> str:
     if snap.project_phase != "pilot":
         return ""
     lines = snap.pilot_exit_lines or ["Not available without GitHub."]
-    items = "".join(f"<li>{_esc(line)}</li>" for line in lines)
+    items = "".join(f"<li>{esc(line)}</li>" for line in lines)
     return (
         '<div class="callout"><strong>Pilot exit gate</strong> '
         "(required before phase maintain, run <code>leitwerk gate pilot-exit</code>)"
@@ -956,16 +892,16 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{_esc(snap.repo_name)}: Project Status</title>
+<title>{esc(snap.repo_name)}: Project Status</title>
 <style>{CSS}</style>
 </head>
 <body>
 <div class="wrap">
 <header>
-<h1>{_esc(snap.repo_name)}: Project Status{_phase_badge(snap)}</h1>
-<div class="subtitle">{_esc(subtitle)}</div>
+<h1>{esc(snap.repo_name)}: Project Status{_phase_badge(snap)}</h1>
+<div class="subtitle">{esc(subtitle)}</div>
 {_pilot_gate_callout(snap)}
-<p class="about">{_esc(about)}</p>
+<p class="about">{esc(about)}</p>
 </header>
 {sections}
 <footer>Static report generated by Leitwerk {__version__} from the repository specs, GitHub

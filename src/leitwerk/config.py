@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -124,3 +125,24 @@ def project_name(repo_root: Path) -> str:
     except (OSError, tomllib.TOMLDecodeError):
         name = ""
     return name or repo_root.resolve().name
+
+
+USAGE_TABLE = (
+    "[usage]\n"
+    "# Dashboard: show runs of the last N days per task; older runs become one summary row.\n"
+    "days = 30\n"
+)
+_USAGE_SECTION = re.compile(r"^\[usage\][ \t]*$", flags=re.M)
+
+
+def ensure_usage_table(repo_root: Path) -> bool:
+    """Append the [usage] table (default 30 days) when budgets.toml lacks it."""
+    path = factory_state_dir(repo_root) / "config/budgets.toml"
+    text = path.read_text(encoding="utf-8")
+    if _USAGE_SECTION.search(text):
+        return False
+    if text and not text.endswith("\n"):
+        text += "\n"
+    sep = "\n" if text else ""
+    path.write_text(f"{text}{sep}{USAGE_TABLE}", encoding="utf-8")
+    return True

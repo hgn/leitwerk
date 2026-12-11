@@ -31,12 +31,14 @@ from leitwerk.autopilot import (
 )
 from leitwerk.cli import app as cli_app
 from leitwerk.config import (
+    USAGE_TABLE,
     load_budgets_config,
     load_implementation_profile,
     load_role_cards,
     load_roles_config,
 )
 from leitwerk.dashboard import render_dashboard_html, write_dashboard_html
+from leitwerk.dashtrace import link_work_items
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import GateResult, has_open_questions, run_entry_gate, run_exit_gate
@@ -111,6 +113,7 @@ from leitwerk.selftest import run_selftest
 from leitwerk.status import (
     HlrStatus,
     ProjectSnapshot,
+    PrRef,
     ReqStatus,
     TicketStatus,
     collect_project_snapshot,
@@ -2567,6 +2570,7 @@ def test_dashboard_traceability_graph_scales_and_links() -> None:
     snap = _sample_snapshot()
     doc = render_dashboard_html(snap)
     assert doc.count('class="node"') == len(snap.hlrs) + len(snap.reqs) + len(snap.tickets)
+    assert "Reference table" not in doc and "table below lists" not in doc
     assert 'data-a="h:HLR-001" data-b="r:REQ-0001"' in doc
     assert 'data-a="r:REQ-0003" data-b="s:2"' in doc
     big = ProjectSnapshot(
@@ -3795,7 +3799,11 @@ def test_upgrade_migrates_legacy_build_phase_and_keeps_formatting(demo_project: 
     text = budgets.read_text(encoding="utf-8")
     assert 'current   =   "pilot"   # keep this comment\npilot_review_rounds = 3\n' in text
     assert "# pilot: fast feature work" in text
-    assert text.endswith("\n# tail\n")
+    assert "\n# tail\n" in text
+    assert text.endswith("\n" + USAGE_TABLE)
+    assert load_budgets_config(demo_project).usage.days == 30
+    assert upgrade_project(demo_project, leitwerk_ref="v0.10.0") is not None
+    assert budgets.read_text(encoding="utf-8").count("[usage]") == 1
     assert "build_review" not in text
     cfg = load_budgets_config(demo_project).phase
     assert (cfg.current, cfg.pilot_review_rounds) == ("pilot", 3)
@@ -4457,3 +4465,142 @@ def test_pilot_exit_issue_bodies_explain_themselves(
     assert "full review of the whole codebase" in bodies[0]
     assert "Problem: y" in bodies[0]
     assert "Suggested fix:" in bodies[1]
+
+
+def _work(number: str, title: str, **kw: object) -> TicketStatus:
+    base: dict[str, object] = {
+        "number": number,
+        "title": title,
+        "state": "OPEN",
+        "status": "open",
+        "url": f"https://github.com/o/r/issues/{number}",
+    }
+    return TicketStatus(**{**base, **kw})  # type: ignore[arg-type]
+
+
+def test_collect_links_work_items_prs_and_followups(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    def issue(number: int, title: str, labels: list[str], body: str, state: str = "OPEN") -> dict:
+        return {
+            "number": number,
+            "title": title,
+            "state": state,
+            "labels": [{"name": n} for n in labels],
+            "url": f"https://github.com/o/r/issues/{number}",
+            "body": body,
+        }
+
+    issues = [
+        issue(1, "[SLICE] Core", ["type:slice"], "### Requirement IDs\nREQ-0001, REQ-0002\n"),
+        issue(
+            2, "[DEFECT] Slice #1 follow-ups", ["deferred"], "<!-- leitwerk:followups issue=1 -->"
+        ),
+        issue(3, "[DEFECT] Escape", ["type:defect"], "Breaks REQ-0003 on empty input."),
+        issue(4, "Question", ["type:clarification"], "No requirement here."),
+        issue(5, "[DASHBOARD] Project Status", ["type:audit"], "REQ-0001"),
+        issue(6, "[TEST] Scenario", ["type:test"], "Verifies REQ-0001", "CLOSED"),
+    ]
+    prs = {"1": [PrRef("11", "merged", "u11"), PrRef("12", "open", "u12")]}
+    monkeypatch.setattr(
+        "leitwerk.status._fetch_github_issues_and_prs",
+        lambda _root: (True, issues, {"1": ("12", "u12")}, prs),
+    )
+    monkeypatch.setattr("leitwerk.status.gate_state_lines", lambda _root: [])
+    snap = collect_project_snapshot(demo_project, include_github=True)
+    assert [t.number for t in snap.tickets] == ["1"]
+    assert snap.tickets[0].req_ids == ("REQ-0001", "REQ-0002")
+    assert [p.number for p in snap.tickets[0].prs] == ["11", "12"]
+    items = {w.number: w for w in snap.work_items}
+    assert sorted(items) == ["2", "3", "4", "6"]  # audit and dashboard issues are left out
+    assert items["2"].parent == "1" and items["2"].kind == "defect"
+    assert items["3"].req_ids == ("REQ-0003",) and items["3"].parent == ""
+    assert items["6"].kind == "task" and items["4"].kind == "other"
+
+
+def test_trace_graph_groups_followups_and_other_work() -> None:
+    snap = _sample_snapshot()
+    extra = (
+        _work("30", "[DEFECT] Follow-up", kind="defect", parent="1"),
+        _work("31", "[DEFECT] Mentions", kind="defect", req_ids=("REQ-0003",)),
+        _work("32", "[CLARIFY] Loose", kind="other"),
+        _work("33", "[DEFECT] Orphan marker", kind="defect", parent="999"),
+    )
+    snap = dataclasses.replace(
+        snap,
+        repo_url="https://github.com/o/r",
+        work_items=extra,
+        tickets=(
+            dataclasses.replace(
+                snap.tickets[0], prs=(PrRef("9", "merged", "https://github.com/o/r/pull/9"),)
+            ),
+            *snap.tickets[1:],
+        ),
+    )
+    main, children, other = link_work_items(snap)
+    assert [i.number for i in children["1"]] == ["30"]
+    assert "31" in [i.number for i in main]
+    assert sorted(i.number for i in other) == ["32", "33"]
+
+    doc = render_dashboard_html(snap)
+    assert 'data-a="s:1" data-b="s:30"' in doc  # follow-up hangs off its slice
+    assert 'data-a="r:REQ-0003" data-b="s:31"' in doc
+    assert "OTHER WORK, NO REQUIREMENT LINK (2)" in doc
+    for href in (
+        "https://github.com/o/r/blob/main/specs/hlr.yaml",
+        "https://github.com/o/r/blob/main/specs/requirements.yaml",
+        "https://github.com/o/r/issues/30",
+        "https://github.com/o/r/pull/9",
+    ):
+        assert f'<a href="{href}"' in doc
+    assert "PR #9 merged" in doc
+    assert 'class="kind kind-defect"' in doc  # legend
+    assert "[DEFECT]" not in doc.split('<svg id="trace-svg"')[1].split("</svg>")[0]
+
+
+def test_dashboard_groups_roles_with_model_rows_and_subtotals() -> None:
+    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
+    doc = render_dashboard_html(_sample_snapshot(), now=now)
+    reviewer = doc.index("<strong>reviewer</strong>")
+    assert "all 2 models" in doc[reviewer : reviewer + 200]
+    rows = doc[reviewer:].split('class="model-row"')
+    assert "haiku" in rows[1] and "gpt-6.2-sol" in rows[2]
+    assert 'class="chart"' in doc and "Tracked Cost" in doc
+
+
+def test_task_view_cuts_off_old_runs_into_one_row() -> None:
+    base = _sample_snapshot()
+    old = dataclasses.replace(base.metrics[0], timestamp="2026-10-01T10:00:00Z", issue_number="7")
+    older = dataclasses.replace(old, issue_number="8", timestamp="2026-09-01T10:00:00Z")
+    snap = dataclasses.replace(base, metrics=(*base.metrics, old, older), usage_days=30)
+    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
+    doc = render_dashboard_html(snap, now=now)
+    assert "Last 30 days (2026-11-11 to 2026-12-10)" in doc
+    assert "Older (2 tasks)" in doc
+    assert "#7 Slice 1" not in doc and "#8 Slice 1" not in doc
+    short = render_dashboard_html(dataclasses.replace(snap, usage_days=1), now=now)
+    assert "Last 1 days (2026-12-10 to 2026-12-10)" in short
+    assert "Older (3 tasks)" in short
+    assert "Total tokens" in doc  # KPI tiles still use all runs
+
+
+def test_charts_are_deterministic_and_absent_without_data() -> None:
+    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
+    first = render_dashboard_html(_sample_snapshot(), now=now)
+    assert first == render_dashboard_html(_sample_snapshot(), now=now)
+    assert first.count('<svg class="chart"') == 2
+    chart = first.split('<svg class="chart"')[1].split("</svg>")[0]
+    for leak in ("<metadata", "url(", "clip-path", "<?xml", " id="):
+        assert leak not in chart
+    quiet = dataclasses.replace(_sample_snapshot(), metrics=())
+    assert 'class="chart"' not in render_dashboard_html(quiet, now=now)
+
+
+def test_upgrade_adds_usage_table_once(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    budgets.write_text(
+        budgets.read_text(encoding="utf-8").split("[usage]")[0].rstrip() + "\n", encoding="utf-8"
+    )
+    assert any("[usage]" in n for n in upgrade_project(demo_project).notes)
+    assert load_budgets_config(demo_project).usage.days == 30
+    assert not any("[usage]" in n for n in upgrade_project(demo_project).notes)

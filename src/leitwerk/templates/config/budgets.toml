@@ -52,3 +52,7 @@ off_hours = false
 [github]
 # Check names required by 'leitwerk protect' (plus leitwerk/review, always required).
 required_checks = ["governance / governance", "verify / verify"]
+
+[usage]
+# Dashboard: show runs of the last N days per task; older runs become one summary row.
+days = 30

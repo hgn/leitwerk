@@ -181,6 +181,11 @@ class GithubConfig(StrictModel):
     )
 
 
+class UsageConfig(StrictModel):
+    # Days of run history shown per task in the dashboard; older runs collapse into one row.
+    days: int = Field(default=30, ge=1, le=3650)
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
@@ -190,6 +195,7 @@ class BudgetsConfig(StrictModel):
     fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
     git: GitConfig = Field(default_factory=GitConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)
+    usage: UsageConfig = Field(default_factory=UsageConfig)
 
 
 class SizeLimitsConfig(StrictModel):

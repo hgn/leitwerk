@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
-from leitwerk.config import factory_state_dir
+from leitwerk.config import ensure_usage_table, factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
@@ -482,6 +482,8 @@ def upgrade_project(
             report.notes.append("Renamed phase `build` to `pilot` in budgets.toml.")
         if ensure_phase_table(root):
             report.notes.append("Added [phase] table to budgets.toml (default: pilot).")
+        if ensure_usage_table(root):
+            report.notes.append("Added [usage] table to budgets.toml (default: 30 days).")
 
     _write_version_toml(
         root,

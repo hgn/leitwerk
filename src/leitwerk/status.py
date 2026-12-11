@@ -40,15 +40,27 @@ _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
 
 
 @dataclass(frozen=True)
+class PrRef:
+    number: str
+    state: str  # "merged", "open" or "closed" (closed without merge)
+    url: str
+
+
+@dataclass(frozen=True)
 class TicketStatus:
+    """A GitHub work item: a Feature Slice, or another issue that relates to requirements."""
+
     number: str
     title: str
     state: str
     status: str
     url: str
     req_ids: tuple[str, ...] = ()
-    pr_number: str | None = None
+    pr_number: str | None = None  # the open ticket/gh-N pull request, drives the board state
     pr_url: str | None = None
+    kind: str = "slice"  # slice, defect, task or other
+    parent: str = ""  # number of the slice this follow-up belongs to
+    prs: tuple[PrRef, ...] = ()  # every pull request that names the item
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,9 @@ class ProjectSnapshot:
     hlrs: tuple[HlrStatus, ...] = ()
     reqs: tuple[ReqStatus, ...] = ()
     tickets: tuple[TicketStatus, ...] = ()
+    work_items: tuple[TicketStatus, ...] = ()  # every non-slice issue except audit/dashboard
+    repo_url: str = ""  # https://github.com/<owner>/<repo>, empty when no GitHub remote
+    usage_days: int = 30
     metrics: tuple[TicketRunMetric, ...] = field(default_factory=tuple)
     github_connected: bool = False
     runtime_backend: str = "podman"
@@ -144,57 +159,105 @@ def _count_holdout_tests(repo_root: Path) -> int:
         return 0
 
 
-def _fetch_github_slices_and_prs(
+_PR_CLOSES_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.I)
+_PR_BRANCH_RE = re.compile(r"/gh-(\d+)")
+_FOLLOWUP_RE = re.compile(r"<!--\s*leitwerk:followups\s+issue=(\d+)\s*-->")
+_REMOTE_RE = re.compile(
+    r"^(?:git@|ssh://git@|https?://)github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$"
+)
+
+
+def github_repo_url(repo_root: Path) -> str:
+    """Web URL of the origin remote ("" if it is not on github.com)."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    match = _REMOTE_RE.match(proc.stdout.strip()) if proc.returncode == 0 else None
+    return f"https://github.com/{match.group(1)}/{match.group(2)}" if match else ""
+
+
+def _gh_json(repo_root: Path, args: list[str]) -> list[dict[str, Any]] | None:
+    proc = subprocess.run(
+        ["gh", *args], cwd=str(repo_root), capture_output=True, text=True, check=False
+    )
+    if proc.returncode != 0:
+        return None
+    return json.loads(proc.stdout or "[]")  # type: ignore[no-any-return]
+
+
+def _pr_state(raw: dict[str, Any]) -> str:
+    state = str(raw.get("state", "")).upper()
+    return {"MERGED": "merged", "OPEN": "open"}.get(state, "closed")
+
+
+def _fetch_github_issues_and_prs(
     repo_root: Path,
-) -> tuple[bool, list[dict[str, Any]], dict[str, tuple[str, str]]]:
-    issues_proc = subprocess.run(
+) -> tuple[bool, list[dict[str, Any]], dict[str, tuple[str, str]], dict[str, list[PrRef]]]:
+    """All issues, the open ticket PR per issue, and every PR per issue it names."""
+    issues = _gh_json(
+        repo_root,
         [
-            "gh",
             "issue",
             "list",
             "--state",
             "all",
-            "--label",
-            "type:slice",
             "--limit",
-            "200",
+            "500",
             "--json",
             "number,title,state,labels,url,body",
         ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
     )
-    if issues_proc.returncode != 0:
-        return False, [], {}
+    if issues is None:
+        return False, [], {}, {}
+    prs = (
+        _gh_json(
+            repo_root,
+            [
+                "pr",
+                "list",
+                "--state",
+                "all",
+                "--limit",
+                "500",
+                "--json",
+                "number,state,headRefName,url,body",
+            ],
+        )
+        or []
+    )
+    open_pr: dict[str, tuple[str, str]] = {}
+    prs_by_issue: dict[str, list[PrRef]] = {}
+    for pr in sorted(prs, key=lambda p: int(p["number"])):
+        head = str(pr.get("headRefName", ""))
+        ref = PrRef(str(pr["number"]), _pr_state(pr), str(pr["url"]))
+        named = {m.group(1) for m in _PR_CLOSES_RE.finditer(str(pr.get("body") or ""))}
+        branch = _PR_BRANCH_RE.search(head)
+        if branch:
+            named.add(branch.group(1))
+        for number in sorted(named, key=int):
+            prs_by_issue.setdefault(number, []).append(ref)
+        ticket = _TICKET_BRANCH_RE.match(head)
+        if ticket and ref.state == "open":
+            open_pr[ticket.group(1)] = (ref.number, ref.url)
+    return True, issues, open_pr, prs_by_issue
 
-    raw_issues: list[dict[str, Any]] = json.loads(issues_proc.stdout or "[]")
-    prs_proc = subprocess.run(
-        [
-            "gh",
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            "100",
-            "--json",
-            "number,headRefName,url",
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    pr_by_issue: dict[str, tuple[str, str]] = {}
-    if prs_proc.returncode == 0 and prs_proc.stdout.strip():
-        for pr in json.loads(prs_proc.stdout):
-            head = str(pr.get("headRefName", ""))
-            match = _TICKET_BRANCH_RE.match(head)
-            if match:
-                pr_by_issue[match.group(1)] = (str(pr["number"]), str(pr["url"]))
-    return True, raw_issues, pr_by_issue
+
+def _item_kind(labels: set[str], title: str) -> str:
+    upper = title.upper()
+    if "type:slice" in labels:
+        return "slice"
+    if labels & {"type:defect", "deferred"} or upper.startswith("[DEFECT]"):
+        return "defect"
+    if "type:test" in labels or upper.startswith(("[TEST]", "[TASK]")):
+        return "task"
+    return "other"
+
+
+def _is_internal_issue(labels: set[str], title: str) -> bool:
+    return "type:audit" in labels or title.upper().startswith("[DASHBOARD]")
 
 
 def _compute_phase_and_next(
@@ -313,12 +376,14 @@ def collect_project_snapshot(
     flight_level = "manual"
     flight_parallel = 1
     project_phase = "pilot"
+    usage_days = 30
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
         b_cfg = load_budgets_config(repo_root)
         runtime_backend = b_cfg.container.runtime
         flight_level = b_cfg.flight.level
         flight_parallel = b_cfg.flight.max_parallel
         project_phase = b_cfg.phase.current
+        usage_days = b_cfg.usage.days
 
     comp_dir = repo_root / "tests/component"
     comp_files = (
@@ -337,29 +402,41 @@ def collect_project_snapshot(
     holdout_count = _count_holdout_tests(repo_root)
 
     gh_connected = False
+    repo_url = ""
     tickets: list[TicketStatus] = []
     pilot_exit_lines: list[str] = []
+    work_items: list[TicketStatus] = []
     if include_github:
-        gh_connected, raw_issues, pr_by_issue = _fetch_github_slices_and_prs(repo_root)
+        gh_connected, raw_issues, pr_by_issue, prs_by_issue = _fetch_github_issues_and_prs(
+            repo_root
+        )
         if gh_connected and project_phase == "pilot":
             pilot_exit_lines = gate_state_lines(repo_root)
         for item in sorted(raw_issues, key=lambda x: int(x["number"])):
             num = str(item["number"])
+            title = str(item["title"])
+            body = str(item.get("body") or "")
             labels = {str(lbl["name"]) for lbl in item.get("labels", [])}
+            if _is_internal_issue(labels, title):
+                continue
             pr_info = pr_by_issue.get(num)
-            req_ids = tuple(sorted(set(_REQ_ID_RE.findall(str(item.get("body", ""))))))
-            tickets.append(
-                TicketStatus(
-                    number=num,
-                    title=str(item["title"]),
-                    state=str(item["state"]),
-                    status=_derive_ticket_status(str(item["state"]), labels, pr_info is not None),
-                    url=str(item.get("url", "")),
-                    req_ids=req_ids,
-                    pr_number=pr_info[0] if pr_info else None,
-                    pr_url=pr_info[1] if pr_info else None,
-                )
+            follows = _FOLLOWUP_RE.search(body)
+            work = TicketStatus(
+                number=num,
+                title=title,
+                state=str(item["state"]),
+                status=_derive_ticket_status(str(item["state"]), labels, pr_info is not None),
+                url=str(item.get("url", "")),
+                # Covers the "Requirement IDs" section and plain mentions in the body alike.
+                req_ids=tuple(sorted(set(_REQ_ID_RE.findall(body)))),
+                pr_number=pr_info[0] if pr_info else None,
+                pr_url=pr_info[1] if pr_info else None,
+                kind=_item_kind(labels, title),
+                parent=follows.group(1) if follows else "",
+                prs=tuple(prs_by_issue.get(num, [])),
             )
+            (tickets if work.kind == "slice" else work_items).append(work)
+        repo_url = github_repo_url(repo_root)
 
     tickets_by_req: dict[str, list[TicketStatus]] = {}
     for t in tickets:
@@ -421,6 +498,9 @@ def collect_project_snapshot(
         hlrs=tuple(hlr_statuses),
         reqs=tuple(req_statuses),
         tickets=tuple(tickets),
+        work_items=tuple(work_items),
+        repo_url=repo_url,
+        usage_days=usage_days,
         metrics=metrics,
         github_connected=gh_connected,
         runtime_backend=runtime_backend,
