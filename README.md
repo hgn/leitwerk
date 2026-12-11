@@ -672,6 +672,10 @@ The traceability graph shows which work implements which requirement. Each high-
 
 ![Traceability graph from HLR to REQ to work items](assets/dashboard-traceability.png)
 
+The **Agent flow** section draws one box per role card in `.agents/roles`. A box shows the adapter and model of the active model profile, the role's skills, and live numbers from the `[usage] days` window: runs, tokens in and out, median duration and halts. Box colour is the provider, so you see at a glance that author and verifier differ. Arrows follow the order of the ticket loop. Their width and label count how often one role really ran right after another, taken from the recorded steps of each ticket. The reviewer to implementer loop shows all rework rounds and the maximum for one ticket. Side branches show HALT, quota pauses and `gate:decision` with the operator's fix or defer. Roles without runs in the window are drawn dashed and muted.
+
+The **Ticket flow** section has one collapsed entry per ticket with runs in the window. The summary gives ticket number, title, active time and the outcome (merged, halted, deferred or open). Opened, it shows one lane per role that ran and one bar per run on a shared time axis. Idle gaps over ten minutes are cut and marked, so short bars stay readable. Bars take the provider colour. Hatched bars asked for changes, dashed red outlines mark halts and failures, and implementer and reviewer bars carry their round number. Hover a bar for model, duration, tokens and verdict. Runs recorded before v0.14.0 carry no step end times, so their bars are placed by estimate and say so.
+
 Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in-place** (zero comment spam) with a status alert banner, KPI bar, pipeline timeline, changed files, and collapsible step notes:
 
 ![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)

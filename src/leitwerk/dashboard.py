@@ -6,12 +6,18 @@ from pathlib import Path
 from leitwerk import __version__
 from leitwerk.dashbase import STATUS_STYLE, esc, status_label
 from leitwerk.dashcharts import MAX_TASK_ROWS, ModelBars, TaskBars, role_model_chart, task_chart
+from leitwerk.dashflow import agent_flow, providers_in_use
+from leitwerk.dashflow import legend as flow_legend
+from leitwerk.dashlanes import legend as lanes_legend
+from leitwerk.dashlanes import ticket_details, ticket_rows
 from leitwerk.dashtrace import trace_graph
+from leitwerk.flowdata import timed_runs
 from leitwerk.metrics import (
     RoleModelUsage,
     TicketRunMetric,
     UsageTotals,
     format_cache_hit,
+    is_gated,
     metric_local_time,
     split_by_age,
     summarize_runs,
@@ -214,7 +220,7 @@ def _overview(snap: ProjectSnapshot) -> str:
 
 
 def _gated(runs: list[TicketRunMetric]) -> list[TicketRunMetric]:
-    return [m for m in runs if m.kind != "run"]
+    return [m for m in runs if is_gated(m)]
 
 
 def _cost_note(runs: list[TicketRunMetric]) -> str:
@@ -623,7 +629,7 @@ def _metrics_section(snap: ProjectSnapshot, now: datetime) -> str:
         )
     return _section(
         "metrics",
-        "4. Agent usage and quality metrics",
+        "6. Agent usage and quality metrics",
         f"What the agent workflow produced and consumed. Days, weeks and months use local time "
         f"({tz_name}). The key figures and the period table cover all recorded runs.",
         body,
@@ -675,6 +681,43 @@ def _traceability(snap: ProjectSnapshot) -> str:
         "work implements them: Feature Slices with their pull requests and follow-ups, plus "
         "other issues that name a requirement.",
         trace_graph(snap),
+    )
+
+
+def _agent_flow_section(snap: ProjectSnapshot, now: datetime) -> str:
+    recent, _, first_day = split_by_age(list(snap.metrics), now, snap.usage_days)
+    profile = f"Model profile: {snap.model_profile}. " if snap.model_profile else ""
+    return _section(
+        "agent-flow",
+        "4. Agent flow",
+        f"Every role of the project with its model and what it did since {first_day.isoformat()} "
+        f"(the [usage] days setting, {snap.usage_days} days). {profile}Arrows follow the order "
+        "of the ticket loop; their width and number count how often that handoff really "
+        "happened in the recorded runs.",
+        flow_legend(providers_in_use(snap.roles))
+        + agent_flow(snap.roles, recent, timed_runs(recent))
+        + '<p class="hint">Side branches show the loop roles only; halts of other roles count '
+        "in their own box.</p>",
+    )
+
+
+def _ticket_flow_section(snap: ProjectSnapshot, now: datetime) -> str:
+    recent, _, first_day = split_by_age(list(snap.metrics), now, snap.usage_days)
+    known = {t.number: t for t in (*snap.tickets, *snap.work_items)}
+    rows = ticket_rows(recent, timed_runs(recent), known)
+    tz = now.tzinfo or UTC
+    if rows:
+        body = lanes_legend() + "".join(ticket_details(row, tz) for row in rows)
+    else:
+        body = '<p class="callout">No role runs were recorded in this window.</p>'
+    return _section(
+        "ticket-flow",
+        "5. Ticket flow",
+        f"What ran for each ticket since {first_day.isoformat()}, one lane per role on a shared "
+        "time axis. Open a ticket to see it. Idle gaps over ten minutes are cut and marked, so "
+        "bars stay readable; hover a bar for model, duration, tokens and verdict. Times are "
+        "local.",
+        body,
     )
 
 
@@ -757,6 +800,24 @@ tr.group th { background:#E4E9EF; font-size:11px; letter-spacing:0.05em; text-tr
 .empty { color:var(--muted); font-size:12px; padding:4px 2px; }
 .legend { display:flex; flex-wrap:wrap; gap:16px; margin:4px 0 8px; font-size:12px; }
 .legend-item { display:inline-flex; align-items:center; gap:6px; }
+.swatch.line { height:0; width:22px; border-width:0 0 3px; border-radius:0; }
+.swatch.solid { background:#6B7280; border-color:#6B7280; }
+.swatch.hatched { border-color:#6B7280;
+  background:repeating-linear-gradient(135deg,#6B7280 0 3px,#fff 3px 6px); }
+.swatch.halted { border:2px dashed #D55E00; background:#F4F6F9; }
+details.ticket { background:var(--card); border:1px solid var(--line); border-radius:4px;
+  margin:6px 0; }
+details.ticket > summary { cursor:pointer; padding:8px 12px; display:flex; gap:12px;
+  align-items:baseline; }
+details.ticket[open] > summary { border-bottom:1px solid var(--line); }
+.tk-num { font-weight:700; color:var(--accent); min-width:34px; }
+.tk-title { flex:1; font-weight:600; }
+.tk-meta { color:var(--muted); font-size:12px; white-space:nowrap; }
+details.ticket svg.lanes { display:block; width:100%; height:auto; padding:6px 8px;
+  font-family:inherit; }
+details.ticket .hint { margin:0 12px 8px; }
+svg#flow-svg { width:100%; height:auto; background:var(--card); border:1px solid var(--line);
+  border-radius:4px; font-family:inherit; }
 .swatch { width:16px; height:12px; border:1.5px solid; border-radius:2px; }
 svg#trace-svg { width:100%; height:auto; background:var(--card); border:1px solid var(--line);
   border-radius:4px; font-family:inherit; }
@@ -901,6 +962,8 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
             _overview(snap),
             _board(snap),
             _traceability(snap),
+            _agent_flow_section(snap, ref_now),
+            _ticket_flow_section(snap, ref_now),
             _metrics_section(snap, ref_now),
             _terms(),
         ]

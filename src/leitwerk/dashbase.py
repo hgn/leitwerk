@@ -28,3 +28,36 @@ def truncate(text: str, width_px: float, font_px: float, bold: bool) -> str:
     """Cut text to roughly fit width_px; SVG has no text measurement, so this is an estimate."""
     limit = max(4, int(width_px / (font_px * (0.57 if bold else 0.52))))
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+# Okabe-Ito based like the status colours. The provider tells who wrote and who verified.
+PROVIDER_STYLE: dict[str, tuple[str, str, str, str]] = {
+    # provider: (label, border, text, tint)
+    "claude": ("Claude", "#C77F00", "#6B4300", "#FCEFD2"),
+    "openai": ("OpenAI", "#0072B2", "#00436A", "#DDEBF6"),
+    "other": ("Other", "#9C4F7F", "#5E2A4A", "#F4E4EE"),
+    "none": ("Not assigned", "#6B7280", "#374151", "#F0F1F3"),
+}
+
+
+def provider_of(adapter: str) -> str:
+    """Provider key of an adapter name; empty means the role has no model assigned."""
+    if not adapter:
+        return "none"
+    return {"claude": "claude", "codex": "openai"}.get(adapter, "other")
+
+
+def hatch_path(x: float, y: float, w: float, h: float, color: str, step: float = 5.0) -> str:
+    """Diagonal stripes clipped to a rectangle, drawn as plain lines (no pattern or clip refs)."""
+    parts = []
+    t = -h + step / 2
+    while t < w:
+        lo, hi = max(0.0, -t), min(h, w - t)
+        if lo < hi:
+            parts.append(f"M{x + t + lo:.1f} {y + h - lo:.1f}L{x + t + hi:.1f} {y + h - hi:.1f}")
+        t += step
+    return (
+        f'<path d="{"".join(parts)}" stroke="{color}" stroke-width="1.6" fill="none"/>'
+        if parts
+        else ""
+    )

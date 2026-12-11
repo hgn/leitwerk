@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,8 @@ from leitwerk.config import (
     factory_state_dir,
     load_budgets_config,
     load_implementation_profile,
+    load_role_cards,
+    load_roles_config,
     project_name,
 )
 from leitwerk.gates import has_open_questions
@@ -83,6 +86,16 @@ class HlrStatus:
 
 
 @dataclass(frozen=True)
+class RoleInfo:
+    """A role card with the adapter and model the active model profile gives it."""
+
+    name: str
+    adapter: str = ""  # empty when roles.toml does not configure the role
+    model: str = ""
+    skills: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ProjectSnapshot:
     repo_name: str
     generated_at: str
@@ -110,6 +123,7 @@ class ProjectSnapshot:
     pilot_exit_lines: list[str] = field(default_factory=list)
     flight_max_parallel: int = 1
     project_summary: str = ""
+    roles: tuple[RoleInfo, ...] = ()
 
 
 PHASES: tuple[str, ...] = (
@@ -348,6 +362,27 @@ def _compute_phase_and_next(
     )
 
 
+def collect_roles(repo_root: Path) -> tuple[RoleInfo, ...]:
+    """Role cards of the project; adapter and model come from the active model profile."""
+    try:
+        cards = load_role_cards(repo_root)
+    except (OSError, ValueError):
+        return ()
+    try:
+        configured = load_roles_config(repo_root).roles
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        configured = {}
+    return tuple(
+        RoleInfo(
+            name,
+            configured[name].adapter if name in configured else "",
+            configured[name].model if name in configured else "",
+            tuple(card.skills),
+        )
+        for name, card in sorted(cards.items())
+    )
+
+
 def collect_project_snapshot(
     repo_root: Path,
     *,
@@ -511,6 +546,7 @@ def collect_project_snapshot(
         model_profile=active_profile_name(factory_state_dir(repo_root)),
         pilot_exit_lines=pilot_exit_lines,
         flight_max_parallel=flight_parallel,
+        roles=collect_roles(repo_root),
     )
 
 
