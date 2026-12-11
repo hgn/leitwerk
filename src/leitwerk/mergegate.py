@@ -152,11 +152,16 @@ class ReviewGate:
 
 def review_required(root: Path, changed_files: list[str]) -> bool:
     """True when the diff touches anything an agent review covers."""
+    covered = _covered_paths(root)
+    return any(is_path_allowed_for_role(rel, covered) for rel in changed_files)
+
+
+def _covered_paths(root: Path) -> list[str]:
     covered = list(_REVIEWED_PREFIXES)
     cards = load_role_cards(root)
     if "implementer" in cards:
         covered.extend(cards["implementer"].mount_rw)
-    return any(is_path_allowed_for_role(rel, covered) for rel in changed_files)
+    return covered
 
 
 def mark_review_not_required(root: Path, base: str, head: str) -> str:
@@ -173,6 +178,90 @@ def mark_review_not_required(root: Path, base: str, head: str) -> str:
         msg = f"could not set {REVIEW_CONTEXT}: {res.stderr.strip()}"
         raise RuntimeError(msg)
     return "not-required"
+
+
+def change_fingerprint(root: Path, base: str, sha: str, paths: list[str]) -> str | None:
+    """Stable patch-id of the PR's own reviewable change at sha, or None if there is none.
+
+    The diff starts at the merge base with base, so merging main into the branch does not
+    change it. Only an identical own change gives an identical fingerprint.
+    """
+    mb = _git(root, ["merge-base", base, sha])
+    if not mb:
+        return None
+    diff = subprocess.run(
+        ["git", "-C", str(root), "diff", "--no-ext-diff", f"{mb}..{sha}", "--", *paths],
+        capture_output=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if diff.returncode != 0 or not diff.stdout:
+        return None
+    pid = subprocess.run(
+        ["git", "-C", str(root), "patch-id", "--stable"],
+        input=diff.stdout,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    fields = pid.stdout.split()
+    return fields[0].decode() if pid.returncode == 0 and fields else None
+
+
+def _review_state(root: Path, sha: str) -> tuple[str, str] | None:
+    """(state, description) of leitwerk/review on sha, None when the status is missing."""
+    res = _run_gh(["api", f"repos/{{owner}}/{{repo}}/commits/{sha}/status"], cwd=root)
+    if not res.ok:
+        msg = f"could not read commit status of {sha[:12]}: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    for item in json.loads(res.stdout).get("statuses", []):
+        if item.get("context") == REVIEW_CONTEXT:
+            return str(item["state"]), str(item.get("description", ""))
+    return None
+
+
+def _pr_commits(root: Path, pr: str) -> list[str]:
+    res = _run_gh(
+        ["api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr}/commits", "--jq", ".[].sha"],
+        cwd=root,
+    )
+    if not res.ok:
+        msg = f"could not list the commits of PR #{pr}: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    return res.stdout.split()
+
+
+def carry_over_review(root: Path, base: str, head: str, pr: str) -> str:
+    """Copy a success of leitwerk/review to head when the PR's own change is unchanged.
+
+    Strict branch protection forces "update branch" merges of main into the PR. These give a
+    new head without a status. The review covered the own change, and an equal patch-id proves
+    that this change is the same. Returns "carried" or a reason why not.
+    """
+    if _review_state(root, head) is not None:
+        return "kept: head already has a review status"
+    reviewed = None
+    for sha in reversed(_pr_commits(root, pr)):
+        if sha == head:
+            continue
+        state = _review_state(root, sha)
+        if state is not None and state[0] == "success":
+            reviewed = sha
+            break
+    if reviewed is None:
+        return "not carried: no earlier commit of the PR has a successful review"
+    paths = _covered_paths(root)
+    old = change_fingerprint(root, base, reviewed, paths)
+    new = change_fingerprint(root, base, head, paths)
+    if old is None or old != new:
+        return f"not carried: own change differs from the reviewed {reviewed[:12]}"
+    res = set_commit_status(
+        root, head, "success", f"carried over from {reviewed[:7]}: own change unchanged"
+    )
+    if not res.ok:
+        msg = f"could not set {REVIEW_CONTEXT}: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    return "carried"
 
 
 @dataclass(frozen=True)

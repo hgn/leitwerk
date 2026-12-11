@@ -65,6 +65,7 @@ from leitwerk.implementation import (
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.mergegate import (
     ReviewGate,
+    carry_over_review,
     protection_problems,
     protection_report,
     required_checks,
@@ -3077,6 +3078,122 @@ def test_review_status_skip_unreviewed_for_docs_only_pr(
     assert fake.statuses() == []
 
 
+class CarryGh(FakeGh):
+    """FakeGh that serves a PR commit list and per-commit leitwerk/review states."""
+
+    def __init__(self, repo: Path, states: dict[str, str]) -> None:
+        super().__init__(repo)
+        self.states = states
+        self.commits: list[str] = []
+
+    def __call__(self, args: list[str], cwd: Path, *, input_text: str | None = None) -> GhResult:
+        if args[0] == "api" and any(a.endswith("/commits") for a in args):
+            self.calls.append(args)
+            return GhResult(ok=True, stdout="\n".join(self.commits), stderr="")
+        if args[0] == "api" and args[-1].endswith("/status"):
+            self.calls.append(args)
+            sha = args[-1].split("/")[-2]
+            state = self.states.get(sha)
+            statuses = [{"context": "leitwerk/review", "state": state}] if state else []
+            return GhResult(ok=True, stdout=json.dumps({"statuses": statuses}), stderr="")
+        return super().__call__(args, cwd, input_text=input_text)
+
+
+def _git_ok(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+@pytest.fixture()
+def carry_repo(pr_repo: Path) -> tuple[Path, str, str]:
+    """Branch with one reviewed implementation commit, main moved by a main-only commit."""
+    fork = _head(pr_repo)
+    reviewed = _commit_file(pr_repo, "implementation/app.py")
+    _git_ok(pr_repo, "checkout", "-q", "-b", "main-moved", fork)
+    main_tip = _commit_file(pr_repo, "notes/main-only.txt")
+    _git_ok(pr_repo, "checkout", "-q", "ticket/gh-1")
+    return pr_repo, reviewed, main_tip
+
+
+def _run_carry(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, reviewed: str, main_tip: str, state: str
+) -> tuple[str, CarryGh]:
+    head = _head(repo)
+    fake = CarryGh(repo, {reviewed: state})
+    fake.commits = [reviewed, head] if head != reviewed else [reviewed]
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    return carry_over_review(repo, main_tip, head, "7"), fake
+
+
+def test_carry_over_review_after_main_merge(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    _git_ok(repo, "merge", "-q", "--no-edit", "--no-gpg-sign", main_tip)
+    result, fake = _run_carry(repo, monkeypatch, reviewed, main_tip, "success")
+    assert result == "carried"
+    assert fake.statuses() == [
+        (_head(repo), "success", f"carried over from {reviewed[:7]}: own change unchanged")
+    ]
+
+
+def test_carry_over_review_blocks_reviewed_file_change(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    _git_ok(repo, "merge", "-q", "--no-edit", "--no-gpg-sign", main_tip)
+    (repo / "implementation/app.py").write_text("changed\n", encoding="utf-8")
+    _git_ok(repo, "commit", "-q", "-am", "edit", "--no-gpg-sign")
+    result, fake = _run_carry(repo, monkeypatch, reviewed, main_tip, "success")
+    assert result.startswith("not carried: own change differs")
+    assert fake.statuses() == []
+
+
+def test_carry_over_review_ignores_unreviewed_path_change(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    _git_ok(repo, "merge", "-q", "--no-edit", "--no-gpg-sign", main_tip)
+    _commit_file(repo, "notes/own-note.txt")
+    result, _ = _run_carry(repo, monkeypatch, reviewed, main_tip, "success")
+    assert result == "carried"
+
+
+@pytest.mark.parametrize("state", ["failure", "pending"])
+def test_carry_over_review_never_carries_non_success(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    _git_ok(repo, "merge", "-q", "--no-edit", "--no-gpg-sign", main_tip)
+    result, fake = _run_carry(repo, monkeypatch, reviewed, main_tip, state)
+    assert result.startswith("not carried: no earlier commit")
+    assert fake.statuses() == []
+
+
+def test_carry_over_review_keeps_existing_head_status(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    fake = CarryGh(repo, {reviewed: "failure"})
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    assert carry_over_review(repo, main_tip, reviewed, "7").startswith("kept")
+    assert fake.statuses() == []
+
+
+def test_review_status_cli_carries_over_with_pr(
+    carry_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, reviewed, main_tip = carry_repo
+    _git_ok(repo, "merge", "-q", "--no-edit", "--no-gpg-sign", main_tip)
+    head = _head(repo)
+    fake = CarryGh(repo, {reviewed: "success"})
+    fake.commits = [reviewed, head]
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    args = ["review-status", "--skip-unreviewed", "--base", main_tip, "--head", head]
+    res = CliRunner().invoke(cli_app, [*args, "--pr", "7", "--repo-root", str(repo)])
+    assert res.exit_code == 0, res.output
+    assert res.stdout.split() == ["required", "carried"]
+
+
 def test_pr_gate_workflows_grant_statuses_write() -> None:
     reusable = (LEITWERK_ROOT / ".github/workflows/reusable-pr-gate.yml").read_text("utf-8")
     wrapper = (LEITWERK_ROOT / "src/leitwerk/templates/github/workflows/pr-gate.yml").read_text(
@@ -3085,6 +3202,7 @@ def test_pr_gate_workflows_grant_statuses_write() -> None:
     assert "statuses: write" in reusable
     assert "statuses: write" in wrapper
     assert "review-status --skip-unreviewed" in reusable
+    assert '--pr "$PR_NUMBER"' in reusable
 
 
 @pytest.mark.parametrize(

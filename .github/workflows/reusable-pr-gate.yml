@@ -53,13 +53,14 @@ jobs:
             leitwerk path-guard --role "$ROLE" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --repo-root "$GITHUB_WORKSPACE"
 
-      - name: Mark PRs without reviewable changes as reviewed
+      - name: Mark PRs without reviewable changes as reviewed, carry over unchanged reviews
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
             leitwerk review-status --skip-unreviewed --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --repo-root "$GITHUB_WORKSPACE"
+            --pr "$PR_NUMBER" --repo-root "$GITHUB_WORKSPACE"

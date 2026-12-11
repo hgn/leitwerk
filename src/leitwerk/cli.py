@@ -69,6 +69,7 @@ from leitwerk.mergegate import (
     ReviewGate,
     apply_protection,
     approve_by_human,
+    carry_over_review,
     default_branch,
     fetch_protection,
     fetch_pull_request,
@@ -829,7 +830,8 @@ def review_status(
         bool,
         typer.Option(
             "--skip-unreviewed",
-            help="CI: set success when --base...--head changes nothing a review covers",
+            help="CI: set success when --base...--head changes nothing a review covers; "
+            "with --pr, carry over an earlier review when the own change is unchanged",
         ),
     ] = False,
     base: Annotated[str | None, typer.Option("--base", help="Base commit (with CI mode)")] = None,
@@ -850,7 +852,10 @@ def review_status(
     # typer.Exit is a RuntimeError, so all argument checks stay outside the try block.
     try:
         if skip_unreviewed:
-            typer.echo(mark_review_not_required(root, str(base), str(head)))
+            outcome = mark_review_not_required(root, str(base), str(head))
+            typer.echo(outcome)
+            if outcome == "required" and pr:
+                typer.echo(carry_over_review(root, str(base), str(head), pr))
             return
         pull = fetch_pull_request(root, pr)
         if approve:

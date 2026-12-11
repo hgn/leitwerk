@@ -144,6 +144,9 @@ the human.
 - `leitwerk protect` makes GitHub enforce it with branch protection.
 - A PR that changes nothing the review covers (no implementation changes) gets the status
   automatically.
+- After "update branch" (main merged into the PR), the gate carries a `success` over to the new
+  head when the PR's own change is unchanged (equal `git patch-id`). If the own change differs,
+  the status stays missing and you must run the reviewer again.
 - Only the human merges. You report that the PR is ready and wait.
 
 ## Git hygiene for agents

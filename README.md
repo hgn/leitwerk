@@ -283,6 +283,7 @@ A pull request must not be merged before the independent review approved its exa
 - **Success or failure:** the review result is set on the commit that was reviewed. Only `ok` with both review stages passed gives `success`. `changes_requested`, `halt`, an error, or a timeout give `failure`. If the branch moved during the review, the new head gets no status, so it stays blocked.
 - **New push, new gate:** every new commit starts without a status, so the gate closes again by itself.
 - **No implementation change:** the PR governance gate sets `success` ("No implementation change, agent review not required") when a PR touches nothing under `implementation/`, `tests/component/`, `tests/scenarios/`, or the implementer's writable paths. The wrapper workflow needs `statuses: write`, which `leitwerk upgrade` adds.
+- **Update branch keeps the review:** strict branch protection forces a merge of main into the PR branch, and the new head has no status. On `synchronize` the PR governance gate finds the newest PR commit with `leitwerk/review` = `success` and compares the PR's own reviewable change (`git patch-id --stable` of the diff from the merge base, limited to the reviewed paths) at that commit and at the new head. If both are equal, the new head gets `success` ("carried over from <sha>: own change unchanged"). If not, the status stays missing, the job log says why, and a new review is needed. A failure or a missing status is never carried over.
 
 If there is no PR or `gh` fails, the review only prints a warning on stderr and carries on.
 
