@@ -33,11 +33,13 @@ from leitwerk.config import (
     load_roles_config,
 )
 from leitwerk.dashboard import write_dashboard_html
+from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.github import (
     JournalStep,
+    checkout_ticket_branch,
     commit_and_open_ticket_pr,
     create_slice_issues,
     enable_pr_auto_merge,
@@ -1436,6 +1438,27 @@ def ticket(
     Exit codes: 0 approved, 1 error, 2 HALT, 3 quota pause, 4 auth pause, 5 review round limit
     reached with blockers left (label gate:decision, PR stays open for the operator).
     """
+    _run_ticket(
+        issue,
+        dry_run=dry_run,
+        no_github=no_github,
+        no_auto_merge=no_auto_merge,
+        quiet=quiet,
+        repo_root=repo_root,
+    )
+
+
+def _run_ticket(
+    issue: str,
+    *,
+    dry_run: bool,
+    no_github: bool,
+    no_auto_merge: bool,
+    quiet: bool,
+    repo_root: Path | None,
+    fix_blockers: list[dict[str, object]] | None = None,
+) -> None:
+    """Ticket loop. With `fix_blockers` (from `leitwerk decide fix`): no planner, one review."""
     root = _root(repo_root)
     gate = run_ticket_gate(root)
     if not gate.ok and not dry_run:
@@ -1447,9 +1470,13 @@ def ticket(
     budgets_cfg = load_budgets_config(root)
     loop_budget = budgets_cfg.loop
     phase_cfg = budgets_cfg.phase
-    round_limit = review_round_limit(phase_cfg, loop_budget.max_iterations_per_ticket)
+    round_limit = (
+        1
+        if fix_blockers is not None
+        else review_round_limit(phase_cfg, loop_budget.max_iterations_per_ticket)
+    )
     review_round = 0
-    previous_blockers: list[dict[str, object]] = []
+    previous_blockers: list[dict[str, object]] = list(fix_blockers or [])
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     tracker = StrikeTracker(max_strikes=loop_budget.max_strikes_same_finding)
     journal_steps: list[JournalStep] = []
@@ -1539,7 +1566,9 @@ def ticket(
     progress.banner(
         f"Issue #{issue}: {issue_title}",
         goal=(
-            "Plan test-first slice, implement in implementation/, run fitness gate, "
+            "Fix only the blockers named by `leitwerk decide fix`, then pass one more review."
+            if fix_blockers is not None
+            else "Plan test-first slice, implement in implementation/, run fitness gate, "
             "open PR, and pass independent review."
         ),
         runtime=budgets_cfg.container.runtime,
@@ -1549,116 +1578,124 @@ def ticket(
     plan_cfg = roles_cfg.roles["planner"]
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
-    t0 = time.monotonic()
-    with progress.step(
-        f"[1/3] planner [{plan_cfg.adapter}/{plan_cfg.model}]",
-        goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
-    ) as plan_ui:
-        try:
-            plan_payload, _, plan_usage = _execute_role(
-                root,
-                "planner",
-                f"Research codebase and produce a minimal test-first plan for:\n\n{issue_context}",
-                skill="plan-ticket",
-                issue=issue,
-                dry_run=dry_run,
-            )
-        except AuthExpiredError as exc:
-            plan_ui.fail(
-                f"auth expired: {exc}",
-                next_step=f"Run `leitwerk auth-{plan_cfg.adapter}` and retry.",
-            )
-            typer.echo(
-                f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=4) from None
-        except QuotaExceededError as exc:
-            plan_ui.fail(
-                f"quota/rate-limit: {exc}",
-                next_step="Wait for quota reset or switch planner model in roles.toml.",
-            )
-            typer.echo(
-                f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
-                err=True,
-            )
-            raise typer.Exit(code=3) from None
-        except (RuntimeError, ValueError, PermissionError) as exc:
-            plan_ui.fail(
-                str(exc).splitlines()[0][:160],
-                next_step=f"Fix the planner error, remove gate:halt on issue #{issue}, and retry.",
-            )
-            halt_on_step_error("planner", t0, 0, exc)
-        if not dry_run:
-            if plan_payload.get("status") == "halt":
-                plan_ui.fail(
-                    str(plan_payload.get("summary", "planner halted"))[:160],
-                    next_step=f"Resolve the clarification on issue #{issue} and remove gate:halt.",
+    plan_payload: dict[str, object] = {}
+    if fix_blockers is None:
+        t0 = time.monotonic()
+        with progress.step(
+            f"[1/3] planner [{plan_cfg.adapter}/{plan_cfg.model}]",
+            goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
+        ) as plan_ui:
+            try:
+                plan_payload, _, plan_usage = _execute_role(
+                    root,
+                    "planner",
+                    "Research codebase and produce a minimal test-first plan for:\n\n"
+                    f"{issue_context}",
+                    skill="plan-ticket",
+                    issue=issue,
+                    dry_run=dry_run,
                 )
-            else:
-                plan_ui.ok(
-                    str(plan_payload.get("summary", "Plan ready"))[:160],
-                    usage=plan_usage.format_compact(),
+            except AuthExpiredError as exc:
+                plan_ui.fail(
+                    f"auth expired: {exc}",
+                    next_step=f"Run `leitwerk auth-{plan_cfg.adapter}` and retry.",
+                )
+                typer.echo(
+                    f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=4) from None
+            except QuotaExceededError as exc:
+                plan_ui.fail(
+                    f"quota/rate-limit: {exc}",
+                    next_step="Wait for quota reset or switch planner model in roles.toml.",
+                )
+                typer.echo(
+                    f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=3) from None
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                plan_ui.fail(
+                    str(exc).splitlines()[0][:160],
                     next_step=(
-                        f"Start [2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] "
-                        "to build and test implementation/."
+                        f"Fix the planner error, remove gate:halt on issue #{issue}, and retry."
                     ),
                 )
-    if dry_run:
-        impl_payload, _, _ = _execute_role(
-            root,
-            "implementer",
-            f"Implement issue #{issue} strictly from the approved plan (ticket-level test-first).",
-            issue=issue,
-            dry_run=True,
-        )
-        rev_payload, _, _ = _execute_role(
-            root,
-            "reviewer",
-            f"Run two-stage review-pr for issue #{issue}.",
-            skill="review-pr",
-            issue=issue,
-            dry_run=True,
-        )
-        typer.echo(f"[1/3 planner]     {plan_payload['dry_run_command']}")
-        typer.echo(f"[2/3 implementer] {impl_payload['dry_run_command']}")
-        typer.echo(f"[3/3 reviewer]    {rev_payload['dry_run_command']}")
-        return
-
-    plan_cfg = roles_cfg.roles["planner"]
-    journal_steps.append(
-        JournalStep(
-            role="planner",
-            adapter=plan_cfg.adapter,
-            model=plan_cfg.model,
-            status=str(plan_payload.get("status", "unknown")),
-            elapsed_seconds=time.monotonic() - t0,
-            detail=str(plan_payload.get("summary", ""))[:400],
-            usage=plan_usage.format_compact(),
-            input_tokens=plan_usage.input_tokens or 0,
-            output_tokens=plan_usage.output_tokens or 0,
-            cached_input_tokens=plan_usage.cached_input_tokens or 0,
-            cache_creation_tokens=plan_usage.cache_creation_tokens or 0,
-            cost_usd=plan_usage.cost_usd or 0.0,
-        )
-    )
-    if plan_payload.get("status") == "halt":
-        reason = str(plan_payload.get("summary", "planner halted"))
-        if not no_github:
-            journal_md = format_execution_journal(
-                issue,
-                branch,
-                0,
-                changed,
-                journal_steps,
-                auto_merge_status="halted",
+                halt_on_step_error("planner", t0, 0, exc)
+            if not dry_run:
+                if plan_payload.get("status") == "halt":
+                    plan_ui.fail(
+                        str(plan_payload.get("summary", "planner halted"))[:160],
+                        next_step=(
+                            f"Resolve the clarification on issue #{issue} and remove gate:halt."
+                        ),
+                    )
+                else:
+                    plan_ui.ok(
+                        str(plan_payload.get("summary", "Plan ready"))[:160],
+                        usage=plan_usage.format_compact(),
+                        next_step=(
+                            f"Start [2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] "
+                            "to build and test implementation/."
+                        ),
+                    )
+        if dry_run:
+            impl_payload, _, _ = _execute_role(
+                root,
+                "implementer",
+                f"Implement issue #{issue} strictly from the approved plan "
+                "(ticket-level test-first).",
+                issue=issue,
+                dry_run=True,
             )
-            mark_issue_halt(root, issue, "planner", reason, journal_md=journal_md)
-        record_kpi("halt", 0)
-        typer.echo(f"HALT in planner: {reason}", err=True)
-        raise typer.Exit(code=2)
+            rev_payload, _, _ = _execute_role(
+                root,
+                "reviewer",
+                f"Run two-stage review-pr for issue #{issue}.",
+                skill="review-pr",
+                issue=issue,
+                dry_run=True,
+            )
+            typer.echo(f"[1/3 planner]     {plan_payload['dry_run_command']}")
+            typer.echo(f"[2/3 implementer] {impl_payload['dry_run_command']}")
+            typer.echo(f"[3/3 reviewer]    {rev_payload['dry_run_command']}")
+            return
 
-    feedback = ""
+        plan_cfg = roles_cfg.roles["planner"]
+        journal_steps.append(
+            JournalStep(
+                role="planner",
+                adapter=plan_cfg.adapter,
+                model=plan_cfg.model,
+                status=str(plan_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t0,
+                detail=str(plan_payload.get("summary", ""))[:400],
+                usage=plan_usage.format_compact(),
+                input_tokens=plan_usage.input_tokens or 0,
+                output_tokens=plan_usage.output_tokens or 0,
+                cached_input_tokens=plan_usage.cached_input_tokens or 0,
+                cache_creation_tokens=plan_usage.cache_creation_tokens or 0,
+                cost_usd=plan_usage.cost_usd or 0.0,
+            )
+        )
+        if plan_payload.get("status") == "halt":
+            reason = str(plan_payload.get("summary", "planner halted"))
+            if not no_github:
+                journal_md = format_execution_journal(
+                    issue,
+                    branch,
+                    0,
+                    changed,
+                    journal_steps,
+                    auto_merge_status="halted",
+                )
+                mark_issue_halt(root, issue, "planner", reason, journal_md=journal_md)
+            record_kpi("halt", 0)
+            typer.echo(f"HALT in planner: {reason}", err=True)
+            raise typer.Exit(code=2)
+
+    feedback = json.dumps(fix_blockers) if fix_blockers is not None else ""
 
     for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
         elapsed_total = time.monotonic() - ticket_start
@@ -1677,7 +1714,12 @@ def ticket(
 
         t_impl = time.monotonic()
         impl_prompt = (
-            f"Implement {issue_context}\n\nApproved plan:\n{json.dumps(plan_payload)}"
+            f"Implement {issue_context}"
+            + (
+                ""
+                if fix_blockers is not None
+                else f"\n\nApproved plan:\n{json.dumps(plan_payload)}"
+            )
             + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
             + f"\n\n{reviewer_phase_prompt(phase_cfg)}"
         )
@@ -1985,7 +2027,7 @@ def ticket(
                     root,
                     str(issue),
                     pr_url,
-                    remaining,
+                    previous_blockers,
                     round_limit=round_limit,
                     phase=phase_cfg.current,
                 )
@@ -2043,6 +2085,129 @@ def ticket(
     record_kpi("halt", loop_budget.max_iterations_per_ticket)
     typer.echo(f"HALT: issue #{issue} {reason}.", err=True)
     raise typer.Exit(code=2)
+
+
+@app.command()
+def decide(
+    action: Annotated[
+        str, typer.Argument(help="defer (merge with follow-up issue) or fix (one targeted fix)")
+    ],
+    issue: Annotated[
+        str, typer.Option("--issue", help="GitHub issue number parked by gate:decision")
+    ],
+    no_auto_merge: Annotated[
+        bool, typer.Option("--no-auto-merge", help="fix only: leave an approved PR open")
+    ] = False,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
+    ] = False,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Resolve a ticket parked with gate:decision: defer its blockers or run one targeted fix.
+
+    Exit codes: 0 done, 1 error or the reviewer still requests changes, 5 gate:decision set
+    again, 3 quota pause, 4 auth pause.
+    """
+    root = _root(repo_root)
+    if action not in {"defer", "fix"}:
+        typer.echo("ERROR: action must be `defer` or `fix`.", err=True)
+        raise typer.Exit(code=1)
+    phase_cfg = load_budgets_config(root).phase
+    ProgressReporter(enabled=not quiet).banner(
+        f"Decide #{issue}: {action}",
+        goal="Resolve the review round limit with the blockers named by the last gate:decision.",
+        phase=phase_cfg.current,
+    )
+    if action == "defer" and phase_cfg.current == "maintain":
+        typer.echo(
+            "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
+            f"{issue} fix`.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        pr_url, blockers = load_decision(root, issue)
+        checkout_ticket_branch(root, issue)
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    listed = "\n".join(f"- {format_blocker(b)}" for b in blockers)
+
+    if action == "fix":
+        try:
+            release(
+                root,
+                issue,
+                pr_url,
+                f"Operator decision for #{issue}: one targeted fix of these blockers, then one "
+                f"more review.\n\n{listed}",
+            )
+        except RuntimeError as exc:
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        _run_ticket(
+            issue,
+            dry_run=False,
+            no_github=False,
+            no_auto_merge=no_auto_merge,
+            quiet=quiet,
+            repo_root=repo_root,
+            fix_blockers=blockers,
+        )
+        return
+
+    ids = [str(b.get("id", "?")) for b in blockers]
+    try:
+        ref = file_review_followups(
+            root,
+            issue,
+            as_findings(blockers),
+            pr_ref=pr_url,
+            head=head_sha(root) or "",
+            deferred_by_operator=True,
+        )
+        release(
+            root,
+            issue,
+            pr_url,
+            f"Operator decision for #{issue}: merge with follow-up. These blockers are deferred "
+            f"to {ref}:\n\n{listed}",
+        )
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    prompt = (
+        f"Confirmation review for issue #{issue}. At the review round limit the operator "
+        f"deferred these findings to {ref}: {', '.join(ids)}. Do not report them again. Check "
+        "only the acceptance criteria of the ticket and crash or hang on realistic input.\n\n"
+        f"{reviewer_phase_prompt(phase_cfg)}"
+    )
+    retry = (
+        "Retry the confirmation review with "
+        f"`leitwerk run reviewer --skill review-pr --issue {issue}`."
+    )
+    try:
+        payload, _, _ = _execute_role(root, "reviewer", prompt, skill="review-pr", issue=issue)
+    except AuthExpiredError as exc:
+        typer.echo(f"PAUSED (auth expired): {exc}\n{retry}", err=True)
+        raise typer.Exit(code=4) from None
+    except QuotaExceededError as exc:
+        typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
+        raise typer.Exit(code=3) from None
+    except (RuntimeError, ValueError, PermissionError) as exc:
+        typer.echo(f"ERROR: {exc}\n{retry}", err=True)
+        raise typer.Exit(code=1) from None
+    if payload.get("status") != "ok":
+        findings = [f for f in payload.get("findings", []) if isinstance(f, dict)]  # type: ignore[attr-defined]
+        for f in findings:
+            typer.echo(f"  {f.get('severity', '?')}: {format_blocker(f)}", err=True)
+        typer.echo(
+            f"STOPPED: the reviewer still requests changes for #{issue}: {payload.get('summary')}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    _file_followups(root, issue, payload, pr_url)
+    typer.echo(f"OK: #{issue} deferred to {ref} and confirmed by the reviewer. The human merges.")
 
 
 @app.command()
@@ -2169,7 +2334,9 @@ def task(
     """Run a fast-track one-shot bugfix or maintenance task (implement -> fitness -> review)."""
     root = _root(repo_root)
     roles_cfg = load_roles_config(root)
-    runtime_name = load_budgets_config(root).container.runtime
+    budgets = load_budgets_config(root)
+    runtime_name = budgets.container.runtime
+    phase_cfg = budgets.phase
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     if not dry_run:
         task_label = f"Issue #{issue}" if issue else (prompt or "maintenance task")[:60]
@@ -2177,7 +2344,7 @@ def task(
             f"Fast-Track Task: {task_label}",
             goal="Implement bounded fix, run fitness & regression checks, and pass review.",
             runtime=runtime_name,
-            phase=_phase_name(root),
+            phase=phase_cfg.current,
         )
 
     def _exec(
@@ -2190,6 +2357,8 @@ def task(
             if role == "implementer"
             else "Audit fast-track diff against specs, fitness, and regression results."
         )
+        if role in PHASE_AWARE_ROLES:
+            role_prompt = f"{role_prompt}\n\n{reviewer_phase_prompt(phase_cfg)}"
         with progress.step(f"{role} [{tag}]", goal=goal) as step_ui:
             payload, changed_files, usage = _execute_role(r, role, role_prompt, issue=issue_nr)
             st = str(payload.get("status", "ok"))
@@ -2385,6 +2554,8 @@ def fly(
         typer.echo(
             f"[{tag}] #{outcome.issue_number} {outcome.title} ({outcome.duration_seconds:.1f}s)"
         )
+        if outcome.exit_code != 0 and outcome.detail:
+            typer.echo(f"      {outcome.detail}")
     for note in report.notes:
         typer.echo(note)
     if report.exit_code != 0:

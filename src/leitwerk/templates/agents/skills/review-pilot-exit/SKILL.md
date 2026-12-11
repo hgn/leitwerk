@@ -46,6 +46,9 @@ The host reviews the current HEAD of `main`. The sandbox has no git and no GitHu
 - Vague findings without file, line, rule or `REQ-ID`.
 - Giving `ok` while a blocker exists.
 
+## Writing rule
+The host copies findings into GitHub issues for a developer new to the project. Put in `explanation` 1 to 2 plain sentences: what goes wrong and for whom, with a tiny example input when you have one. Plain English (about 80% ASD-STE100), explain terms, no internal jargon without explanation.
+
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory. Use `status: "changes_requested"`
 if at least one `blocker` exists. Otherwise use `ok` and still list all `major` and `minor`

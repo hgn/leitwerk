@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from leitwerk.github import _run_gh, ensure_label
+from leitwerk.github import _run_gh, ensure_label, format_finding
 
 PILOT_EXIT_LABEL = "pilot-exit"
 ACCEPTED_LABEL = "accepted"
@@ -25,7 +25,7 @@ MARKER_RE = re.compile(
     r"<!-- leitwerk:pilot-exit sha=([0-9a-f]{40}) verdict=(ok|changes_requested) -->"
 )
 # Anonymous commenters must not be able to forge a passing marker.
-_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _BODY_CAP = 1500
 _PROMPT_SLICES_CAP = 30_000
 
@@ -92,7 +92,7 @@ def latest_marker(comments: list[dict[str, Any]]) -> tuple[str, str] | None:
     """Latest marker among trusted comments, oldest first as the API returns them."""
     result = None
     for comment in comments:
-        if str(comment.get("authorAssociation", "")) not in _TRUSTED_ASSOCIATIONS:
+        if str(comment.get("authorAssociation", "")) not in TRUSTED_ASSOCIATIONS:
             continue
         marker = parse_marker(str(comment.get("body", "")))
         if marker is not None:
@@ -233,13 +233,10 @@ def verdict_of(payload: dict[str, object]) -> str:
     return "ok" if approved and not has_blocker else "changes_requested"
 
 
-def _finding_text(finding: dict[str, Any]) -> str:
-    return (
-        f"- Location: {finding.get('location', '?')}\n"
-        f"- Rule or requirement: {finding.get('rule_or_req', '?')}\n"
-        f"- Expected: {finding.get('expected', '')}\n"
-        f"- Actual: {finding.get('actual', '')}\n"
-    )
+_PILOT_EXIT_EXPLAINER = (
+    "The pilot exit is the full review of the whole codebase that must pass before the project "
+    "moves from phase `pilot` to phase `maintain`."
+)
 
 
 def _file_issue(root: Path, existing: dict[str, str], title: str, body: str) -> str:
@@ -279,14 +276,19 @@ def file_findings(root: Path, sha: str, payload: dict[str, object]) -> list[str]
     refs = []
     for finding in (f for f in findings if f.get("severity") == "blocker"):
         title = f"[DEFECT] Pilot exit: {finding.get('id', '?')}"
-        body = f"Blocker from the pilot exit review of {sha}.\n\n{_finding_text(finding)}"
+        body = (
+            f"This is a blocker from the pilot exit review of `{sha}`. {_PILOT_EXIT_EXPLAINER} "
+            "A blocker must be fixed before the switch.\n\n" + format_finding(finding)
+        )
         refs.append(_file_issue(root, existing, title, body))
     others = [f for f in findings if f.get("severity") != "blocker"]
     if others:
-        listed = "\n".join(
-            f"### {f.get('id', '?')} ({f.get('severity')})\n{_finding_text(f)}" for f in others
+        listed = "\n".join(format_finding(f) for f in others)
+        body = (
+            f"These are major and minor findings from the pilot exit review of `{sha}`. "
+            f"{_PILOT_EXIT_EXPLAINER} They do not block the switch, but a human should decide "
+            f"which to fix.\n\n{listed}"
         )
-        body = f"Major and minor findings from the pilot exit review of {sha}.\n\n{listed}"
         refs.append(_file_issue(root, existing, FOLLOWUPS_TITLE, body))
     return refs
 

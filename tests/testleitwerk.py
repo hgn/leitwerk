@@ -3287,13 +3287,22 @@ def test_followup_helpers_keep_only_nonblocking_findings() -> None:
     kept = nonblocking_findings({"findings": FOLLOWUP_FINDINGS})
     assert [f["id"] for f in kept] == ["F1", "F2"]
     assert nonblocking_findings({"findings": "junk"}) == []
-    body = format_followup_body("7", kept, "https://x/pull/9")
-    assert "issue #7 in https://x/pull/9" in body
-    assert "### F2 (major)" in body
+    body = format_followup_body("7", kept, "https://x/pull/9", slice_title="Demo slice")
+    assert body.startswith("These are non-blocking findings from the review of PR #9")
+    assert 'for slice #7 "Demo slice"' in body
+    assert "maintain phase" in body
+    assert "### F2: value 2" in body
+    assert "Problem: value 2" in body
+    assert "Impact: Users can hit this in realistic use" in body
+    assert "Suggested fix: value 1" in body
     assert "- Location: implementation/a.py:3" in body
     assert "- Expected: value 1" in body
     assert "- Actual: value 2" in body
     assert "F3" not in body
+    explained = [{**kept[0], "explanation": "The sum is wrong for 0 items. Users see 1."}]
+    text = format_followup_body("7", explained)
+    assert "### F1: The sum is wrong for 0 items" in text
+    assert "Problem: The sum is wrong for 0 items. Users see 1." in text
 
 
 def test_file_review_followups_creates_or_comments(
@@ -3308,11 +3317,14 @@ def test_file_review_followups_creates_or_comments(
         calls.append(args)
         if args[:2] == ["issue", "list"]:
             return GhResult(ok=True, stdout=listing["out"], stderr="")
+        if args[:2] == ["issue", "view"]:
+            return GhResult(ok=True, stdout="[SLICE] Demo slice\n", stderr="")
         return GhResult(ok=True, stdout="https://x/issues/5\n", stderr="")
 
     monkeypatch.setattr(github, "_run_gh", fake_gh)
     findings = FOLLOWUP_FINDINGS[:2]
-    title = "[DEFECT] Review follow-ups for #7"
+    marker = "<!-- leitwerk:followups issue=7 -->"
+    title = "[DEFECT] Slice #7 follow-ups: line off by one, value 2"
     assert github.file_review_followups(tmp_path, "7", []) == ""
     assert calls == []
     assert github.file_review_followups(tmp_path, "7", findings) == "https://x/issues/5"
@@ -3320,15 +3332,23 @@ def test_file_review_followups_creates_or_comments(
     assert create[:2] == ["issue", "create"]
     assert create[create.index("--title") + 1] == title
     assert create[create.index("--label") + 1] == "type:defect"
+    body = create[create.index("--body") + 1]
+    assert body.startswith(marker)
+    assert 'for slice #7 "Demo slice"' in body
 
+    # The title is free text now: only the hidden marker in the body ties an issue to the slice.
     listing["out"] = json.dumps(
-        [{"number": 4, "title": title + " and more"}, {"number": 6, "title": title}]
+        [
+            {"number": 4, "body": "<!-- leitwerk:followups issue=70 -->\nother"},
+            {"number": 6, "body": f"{marker}\nOld text, human edited title"},
+        ]
     )
     calls.clear()
     assert github.file_review_followups(tmp_path, "7", findings, head="abcdef0123456789") == "#6"
     assert calls[-1][:3] == ["issue", "comment", "6"]
     assert "Review of head abcdef012345" in calls[-1][-1]
     assert not any(c[:2] == ["issue", "create"] for c in calls)
+    assert any(c[:4] == ["issue", "list", "--state", "open"] and "deferred" in c for c in calls)
 
 
 def test_ticket_approves_with_nonblocking_findings_without_looping(
@@ -3646,7 +3666,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     issue, pr, blockers, limit, phase = marked[0]
     assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "pilot")
     assert len(blockers) == 1
-    assert blockers[0].startswith("F3")
+    assert blockers[0]["id"] == "F3"
     assert "GATE DECISION" in res.output
 
 
@@ -3691,7 +3711,7 @@ def test_ticket_round_limit_is_capped_by_max_iterations(
 def test_mark_gate_decision_labels_issue_and_pr_and_comments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from leitwerk import github
+    from leitwerk import decide, github
 
     calls: list[list[str]] = []
 
@@ -3700,16 +3720,23 @@ def test_mark_gate_decision_labels_issue_and_pr_and_comments(
         return GhResult(ok=True, stdout="", stderr="")
 
     monkeypatch.setattr(github, "_run_gh", fake_gh)
+    blocker = {"id": "F3", "location": "a.py:1", "actual": "broken <b> --> end"}
     github.mark_gate_decision(
-        tmp_path, "7", "https://x/pull/9", ["F3: broken"], round_limit=2, phase="pilot"
+        tmp_path, "7", "https://x/pull/9", [blocker], round_limit=2, phase="pilot"
     )
     assert calls[0][:3] == ["label", "create", "gate:decision"]
     assert ["issue", "edit", "7", "--add-label", "gate:decision"] in calls
     assert ["pr", "edit", "https://x/pull/9", "--add-label", "gate:decision"] in calls
     comment = next(c for c in calls if c[:2] == ["pr", "comment"])[-1]
-    assert "- F3: broken" in comment
-    assert "Merge with follow-up" in comment
-    assert "One targeted fix" in comment
+    assert comment.startswith("The review of #7 stopped after 2 rounds")
+    assert "- F3 at a.py:1: broken <b> --> end" in comment
+    assert "leitwerk decide --issue 7 defer" in comment
+    assert "leitwerk decide --issue 7 fix" in comment
+    marker = comment.splitlines()[2]
+    assert marker.endswith(" -->") and marker.count("-->") == 1
+    assert decide.parse_blockers([{"authorAssociation": "MEMBER", "body": comment}], "7") == [
+        {"id": "F3", "location": "a.py:1", "actual": "broken <b> --> end"}
+    ]
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -4082,3 +4109,351 @@ def test_compat_rules_per_phase_in_templates() -> None:
     for skill in ("review-pr", "implement-ticket"):
         text = (TEMPLATES / f"agents/skills/{skill}/SKILL.md").read_text("utf-8")
         assert "pilot" in text and "maintain" in text
+
+
+SLICE_ITEM = {
+    "slug": "csv-import",
+    "title": "Import CSV files",
+    "goal": "A user can load a CSV file and see its rows.",
+    "background": "Demo is a tool for tables. This is the first slice. A row is one CSV line.",
+    "changes": ["The tool reads a CSV file", "Bad lines are reported"],
+    "req_ids": ["REQ-0001"],
+    "depends_on": ["other"],
+    "acceptance_criteria": ["Given a CSV, when loaded, then all rows show"],
+    "test_seam": "CLI",
+    "allowed_paths": ["implementation/src", "implementation/tests"],
+}
+
+
+def test_slice_body_has_human_sections_then_factory_data_and_still_parses() -> None:
+    from leitwerk.github import format_slice_issue_body
+
+    body = format_slice_issue_body(SLICE_ITEM)
+    order = [
+        body.index(h)
+        for h in ("## Goal", "## Background", "## What changes", "## Done when", "## Factory data")
+    ]
+    assert order == sorted(order)
+    assert "- The tool reads a CSV file" in body
+    assert "### Requirement IDs\nREQ-0001" in body
+    parsed = parse_slice_ticket(
+        {"number": 7, "title": "[FEATURE SLICE] Import CSV files", "body": body}
+    )
+    assert parsed.slug == "csv-import"
+    assert parsed.depends_on == ("other",)
+    assert parsed.allowed_paths == ("implementation/src", "implementation/tests")
+
+
+def test_slice_schema_requires_human_fields_and_reviewer_schemas_allow_explanation() -> None:
+    skills = TEMPLATES / "agents/skills"
+    slice_schema = json.loads((skills / "slice-tickets/schema.json").read_text("utf-8"))
+    item = slice_schema["properties"]["slices"]["items"]
+    assert {"goal", "background", "changes"} <= set(item["required"])
+    for name in ("review-pr", "review-pilot-exit"):
+        schema = json.loads((skills / name / "schema.json").read_text("utf-8"))
+        props = schema["properties"]["findings"]["items"]
+        assert "explanation" in props["properties"]
+        assert "explanation" not in props["required"]
+    assert "new to the project" in (TEMPLATES / "docs/operator-guide.md").read_text("utf-8")
+
+
+def test_halt_comment_starts_with_plain_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk import github
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        github, "_run_gh", lambda args, cwd, **_k: calls.append(args) or GhResult(True, "", "")
+    )
+    github.mark_issue_halt(tmp_path, "5", "reviewer", "boom", assignee="bob")
+    body = next(c for c in calls if c[:2] == ["issue", "comment"])[-1]
+    assert body.startswith("The automatic run for #5 stopped at the `reviewer` step")
+    assert "remove `gate:halt`" in body.splitlines()[0]
+
+
+def test_followup_title_is_human_and_marker_is_the_dedupe_key() -> None:
+    from leitwerk.github import followups_marker, followups_title
+
+    title = followups_title("5", FOLLOWUP_FINDINGS[:2])
+    assert title == "[DEFECT] Slice #5 follow-ups: line off by one, value 2"
+    assert "(+1 more)" in followups_title("5", FOLLOWUP_FINDINGS)
+    assert followups_marker("5") == "<!-- leitwerk:followups issue=5 -->"
+
+
+def test_status_issue_names_project_and_explains_itself(demo_project: Path, tmp_path: Path) -> None:
+    (demo_project / ".leitwerk/version.toml").write_text(
+        'project_name = "real-name"\n', encoding="utf-8"
+    )
+    sandbox = tmp_path / "leitwerk-ticket-5-y5elislc"
+    shutil.copytree(demo_project, sandbox, symlinks=True)
+    snap = collect_project_snapshot(sandbox, include_github=False, metrics_dir=tmp_path / "m")
+    md = format_status_markdown(snap)
+    assert md.startswith("# Project Status: real-name\n")
+    assert "leitwerk-ticket" not in md
+    assert "automatically updated status board" in md.splitlines()[2]
+
+
+class DecideGh:
+    """Stands in for gh around `leitwerk decide`: one parked issue with a marker comment."""
+
+    def __init__(self, blockers: list[dict], assoc: str = "OWNER", labeled: bool = True) -> None:
+        marker = github_marker("5", blockers)
+        self.calls: list[list[str]] = []
+        self.labeled = labeled
+        self.pr_comments = [{"authorAssociation": assoc, "body": f"Text\n\n{marker}\nmore"}]
+
+    def __call__(self, args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        self.calls.append(args)
+        out = ""
+        if args[:2] == ["issue", "view"] and "labels,comments" in args:
+            labels = [{"name": "gate:decision"}] if self.labeled else []
+            out = json.dumps({"labels": labels, "comments": []})
+        elif args[:2] == ["pr", "list"]:
+            out = json.dumps([{"url": "https://x/pull/9"}])
+        elif args[:2] == ["pr", "view"]:
+            out = json.dumps({"comments": self.pr_comments})
+        elif args[:2] == ["issue", "view"]:
+            out = "[FEATURE SLICE] Demo\n"
+        elif args[:2] == ["issue", "list"]:
+            out = "[]"
+        elif args[:2] == ["issue", "create"]:
+            out = "https://x/issues/30\n"
+        return GhResult(ok=True, stdout=out, stderr="")
+
+    def called(self, *prefix: str) -> list[list[str]]:
+        return [c for c in self.calls if c[: len(prefix)] == list(prefix)]
+
+
+def github_marker(issue: str, blockers: list[dict]) -> str:
+    from leitwerk.github import gate_marker
+
+    return gate_marker(issue, blockers)
+
+
+PARKED = [
+    {"id": "F3", "location": "a.py:1", "actual": "crashes on empty input"},
+    {"id": "F4", "location": "b.py:2", "actual": "wrong total"},
+]
+
+
+@pytest.fixture
+def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path):
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    gh = DecideGh(PARKED)
+    monkeypatch.setattr("leitwerk.decide._run_gh", gh)
+    monkeypatch.setattr("leitwerk.github._run_gh", gh)
+    branches: list[str] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.checkout_ticket_branch", lambda _r, n: branches.append(n) or f"ticket/gh-{n}"
+    )
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
+    return gh, branches, demo_project
+
+
+def _decide(project: Path, action: str):
+    return CliRunner().invoke(
+        cli_app, ["decide", action, "--issue", "5", "--no-auto-merge", "--repo-root", str(project)]
+    )
+
+
+def test_decide_parse_ignores_untrusted_and_other_issues() -> None:
+    from leitwerk.decide import parse_blockers
+
+    mine = github_marker("5", PARKED)
+    other = github_marker("6", [{"id": "X", "location": "", "actual": ""}])
+    forged = github_marker("5", [{"id": "EVIL", "location": "", "actual": ""}])
+    comments = [
+        {"authorAssociation": "OWNER", "body": mine},
+        {"authorAssociation": "OWNER", "body": other},
+        {"authorAssociation": "NONE", "body": forged},
+    ]
+    assert parse_blockers(comments, "5") == PARKED
+    assert parse_blockers(comments[2:], "5") is None
+
+
+def test_decide_defer_files_followup_releases_labels_and_runs_confirmation_review(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    gh, branches, project = decide_env
+    prompts: list[str] = []
+
+    def fake_execute(_r, role, prompt, **kw):
+        prompts.append(prompt)
+        assert (role, kw["skill"], kw["issue"]) == ("reviewer", "review-pr", "5")
+        return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = _decide(project, "defer")
+    assert res.exit_code == 0, res.output
+    assert branches == ["5"]
+    create = gh.called("issue", "create")[0]
+    body = create[create.index("--body") + 1]
+    assert "<!-- leitwerk:followups issue=5 -->" in body
+    assert "operator decided to merge" in body
+    assert "### F3: crashes on empty input" in body
+    assert "deferred" in create
+    assert gh.called("issue", "comment", "5")
+    assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
+    assert ["pr", "edit", "https://x/pull/9", "--remove-label", "gate:decision"] in gh.calls
+    assert "F3, F4" in prompts[0]
+    assert "Do not report them again" in prompts[0]
+    assert "Project phase: pilot" in prompts[0]
+    assert "OK: #5 deferred" in res.output
+
+
+def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    _gh, _b, project = decide_env
+    payload = {
+        "status": "changes_requested",
+        "summary": "AC missing",
+        "findings": [FOLLOWUP_FINDINGS[2]],
+    }
+    monkeypatch.setattr(
+        "leitwerk.cli._execute_role", lambda *_a, **_k: (payload, [], UsageMetrics())
+    )
+    res = _decide(project, "defer")
+    assert res.exit_code == 1
+    assert "still requests changes" in res.output
+
+
+def test_decide_defer_is_refused_in_maintain(decide_env) -> None:
+    gh, _b, project = decide_env
+    _set_budget_phase(project, "maintain")
+    res = _decide(project, "defer")
+    assert res.exit_code == 1
+    assert "refused in phase `maintain`" in res.output
+    assert not gh.called("issue", "create")
+    assert not gh.called("issue", "edit")
+
+
+@pytest.mark.parametrize("what", ["unlabeled", "untrusted", "bad-action"])
+def test_decide_refuses_when_nothing_to_decide(decide_env, what: str) -> None:
+    gh, _b, project = decide_env
+    gh.labeled = what != "unlabeled"
+    if what == "untrusted":
+        gh.pr_comments[0]["authorAssociation"] = "NONE"
+    res = _decide(project, "nonsense" if what == "bad-action" else "fix")
+    assert res.exit_code == 1
+    assert not gh.called("issue", "edit")
+
+
+def test_decide_fix_runs_one_iteration_with_only_the_listed_blockers(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    gh, _branches, project = decide_env
+    _patch_ticket_github(monkeypatch, project.parent / "t")
+    roles: list[str] = []
+    prompts: dict[str, str] = {}
+
+    def fake_execute(_r, role, prompt, **_kw):
+        roles.append(role)
+        prompts[role] = prompt
+        if role == "reviewer":
+            return {"status": "ok", "summary": "good", "findings": []}, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = _decide(project, "fix")
+    assert res.exit_code == 0, res.output
+    assert roles == ["implementer", "reviewer"]
+    assert "Approved plan" not in prompts["implementer"]
+    assert "crashes on empty input" in prompts["implementer"]
+    assert "Project phase: pilot" in prompts["implementer"]
+    assert "Review round: 1 of 1." in prompts["reviewer"]
+    assert "F4 at b.py:2: wrong total" in prompts["reviewer"]
+    assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
+
+
+def test_decide_fix_sets_gate_decision_again_when_blockers_remain(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    _gh, _b, project = decide_env
+    _patch_ticket_github(monkeypatch, project.parent / "t")
+    marked: list[list[dict]] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_gate_decision",
+        lambda _r, _i, _p, blockers, **_k: marked.append(blockers),
+    )
+    seen: list[str] = []
+
+    def fake_execute(_r, role, _prompt, **_kw):
+        seen.append(role)
+        if role == "reviewer":
+            payload = {
+                "status": "changes_requested",
+                "summary": "no",
+                "findings": [FOLLOWUP_FINDINGS[2]],
+            }
+            return payload, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = _decide(project, "fix")
+    assert res.exit_code == 5, res.output
+    assert seen == ["implementer", "reviewer"]
+    assert [b["id"] for b in marked[0]] == ["F3"]
+
+
+def test_fast_track_task_passes_phase_line_to_implementer(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    prompts: dict[str, str] = {}
+
+    def fake_execute(_r, role, prompt, **_kw):
+        prompts[role] = prompt
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    CliRunner().invoke(
+        cli_app, ["task", "Fix it", "--local", "-q", "--repo-root", str(demo_project)]
+    )
+    assert "Project phase: pilot" in prompts["implementer"]
+
+
+def test_fly_prints_one_reason_line_per_failed_slice(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.autopilot import AutopilotReport, _failure_reason
+
+    stderr = "==> x\n  blocker: F3: a\n  blocker: F4: b\nGATE DECISION: issue #5 reached..."
+    assert _failure_reason(5, "5", stderr) == (
+        "gate:decision: 2 blockers remain, run leitwerk decide --issue 5 defer|fix"
+    )
+    assert _failure_reason(2, "6", "x\nHALT in implementer: no spec\nlast") == (
+        "HALT in implementer: no spec"
+    )
+    assert _failure_reason(0, "7", "fine") == ""
+
+    report = AutopilotReport(
+        level="queue",
+        dry_run=False,
+        outcomes=[
+            WorkerOutcome("5", "Five", 5, 1.0, _failure_reason(5, "5", stderr)),
+            WorkerOutcome("7", "Seven", 0, 1.0, "ok"),
+        ],
+        exit_code=2,
+    )
+    monkeypatch.setattr("leitwerk.cli.run_autopilot", lambda *_a, **_k: report)
+    res = CliRunner().invoke(cli_app, ["fly", "--repo-root", str(demo_project)])
+    lines = res.output.splitlines()
+    first = next(i for i, ln in enumerate(lines) if ln.startswith("[EXIT(5)] #5 Five"))
+    assert lines[first + 1].strip().startswith("gate:decision: 2 blockers remain")
+    assert lines[-1].startswith("[PASS] #7")
+
+
+def test_pilot_exit_issue_bodies_explain_themselves(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.pilotexit import file_findings
+
+    payload = {"findings": [FOLLOWUP_FINDINGS[2], FOLLOWUP_FINDINGS[1]]}
+    file_findings(Path("."), SHA, payload)
+    bodies = [c[c.index("--body") + 1] for c in pilot_gh.calls if c[:2] == ["issue", "create"]]
+    assert len(bodies) == 2
+    assert "full review of the whole codebase" in bodies[0]
+    assert "Problem: y" in bodies[0]
+    assert "Suggested fix:" in bodies[1]

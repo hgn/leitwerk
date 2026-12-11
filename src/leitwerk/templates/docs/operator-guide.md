@@ -105,12 +105,21 @@ limit with blockers left, `leitwerk ticket` does not HALT. It labels the issue a
 `gate:decision`, comments the remaining blockers on the PR, leaves the PR open and exits with
 code 5. The operator decides:
 
-1. Merge with follow-up: only if no remaining blocker concerns a missing acceptance criterion.
-   File the blockers in an issue labeled `deferred`.
-2. Otherwise one targeted fix: give the implementer only the listed blockers, run one more
-   review.
+1. `leitwerk decide --issue N defer`: merge with follow-up. Use it only if no remaining blocker
+   concerns a missing acceptance criterion. It files the blockers in a `deferred` issue, removes
+   `gate:decision` and runs one confirmation review that does not report them again. If the
+   reviewer approves, the review status passes and the human merges. It is refused in phase
+   `maintain`.
+2. `leitwerk decide --issue N fix`: one targeted fix. The implementer gets only the listed
+   blockers, then one more review runs. If blockers remain, `gate:decision` is set again.
 
-Then remove the label: `gh issue edit N --remove-label gate:decision`.
+You never approve the PR yourself. The reviewer sets the review status.
+
+## Write issues for new readers
+
+Every issue you write or ask a role to write is for a developer who is new to the project. Use
+plain English (about 80% ASD-STE100), explain terms and avoid internal jargon without
+explanation.
 
 ## Resume after a HALT
 
@@ -175,4 +184,4 @@ Rules:
   Tell the human, and try again later.
 - 4: PAUSED, expired login. Run `leitwerk auth-agy` or `leitwerk auth-claude`.
 - 5: DECISION, review round limit reached with blockers left (label `gate:decision`). See
-  "Handle gate:decision".
+  "Handle gate:decision" and run `leitwerk decide`.

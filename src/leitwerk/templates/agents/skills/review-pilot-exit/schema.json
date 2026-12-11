@@ -23,7 +23,8 @@
           "location": { "type": "string" },
           "rule_or_req": { "type": "string" },
           "expected": { "type": "string" },
-          "actual": { "type": "string" }
+          "actual": { "type": "string" },
+          "explanation": { "type": "string" }
         }
       }
     }

@@ -114,3 +114,13 @@ def load_role_cards(repo_root: Path) -> dict[str, RoleCard]:
             raise ValueError(msg)
         cards[card.role] = card
     return cards
+
+
+def project_name(repo_root: Path) -> str:
+    """Name from .leitwerk/version.toml; the directory name is wrong in temp worktrees."""
+    path = repo_root / ".leitwerk/version.toml"
+    try:
+        name = str(tomllib.loads(path.read_text(encoding="utf-8")).get("project_name", ""))
+    except (OSError, tomllib.TOMLDecodeError):
+        name = ""
+    return name or repo_root.resolve().name

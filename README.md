@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.10.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.10.1
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -465,7 +465,7 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 The command exits with `0` only if the preconditions hold and the verdict is `ok`. `leitwerk phase maintain` then checks again: the preconditions still hold, and the latest marker says `ok` for the current `origin/main`. Any later commit on `main` makes the review stale, and the gate has to run again. Switching back to `pilot` is allowed at any time (for example to start a larger new feature track), but it prints a warning. The next switch to `maintain` needs a fresh gate on the then current `main`: an old `ok` marker is for an older SHA and does not count.
 
-**Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then chooses: merge with a follow-up (only if no blocker concerns a missing acceptance criterion), or order one targeted fix of the listed blockers followed by one more review. Remove the label when done.
+**Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then runs `leitwerk decide --issue N defer` (merge with a follow-up, only if no blocker concerns a missing acceptance criterion: the blockers go into a `deferred` issue and a confirmation review runs that does not report them again) or `leitwerk decide --issue N fix` (one targeted fix of the listed blockers followed by one more review; `gate:decision` is set again if blockers remain). `defer` is refused in phase `maintain`. The blockers travel in a hidden marker in the `gate:decision` comment, and only comments from the owner, members and collaborators count. Exit codes of `decide`: `0` done, `1` the reviewer still requests changes, `5` `gate:decision` set again, `3` and `4` quota and auth pauses. `leitwerk fly` prints one reason line per non-zero slice.
 
 **Typical lifecycle.**
 
@@ -532,7 +532,7 @@ leitwerk task --issue 14
 - **Exit code `2` (`gate:halt`):** Spec conflict, scope cap, fitness violation, 3 identical findings, or timeout. Halted issues and `[CLARIFY]` requests are assigned to the responsible decision owner (implementation commitment vs. software architecture). Document the decision in the issue (and update `specs/` or `specs/adr/` first if the product contract changed), remove `gate:halt`, restore `status:open`, and re-run.
 - **Exit code `3` (`PAUSED`, quota/rate limit):** Wait for provider reset and re-run (no strikes burned).
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
-- **Exit code `5` (`gate:decision`, review round limit):** Blockers remain and the PR is open. Merge with a follow-up or order one targeted fix (see Project Phase), then remove `gate:decision`.
+- **Exit code `5` (`gate:decision`, review round limit):** Blockers remain and the PR is open. Run `leitwerk decide --issue N defer` or `fix` (see Project Phase).
 
 ### Verify a Release Candidate (`leitwerk gate exit`)
 `leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes:

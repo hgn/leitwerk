@@ -3,6 +3,32 @@ description: One small feature, delivered end to end and testable on its own, li
 title: "[FEATURE SLICE] "
 labels: ["type:slice", "status:open"]
 body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal (1 to 3 plain sentences; what a user can do after this slice and why it matters)
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: Background (2 to 4 sentences for a developer new to the project; explain terms)
+    validations:
+      required: true
+  - type: textarea
+    id: changes
+    attributes:
+      label: What changes (short bullet list in plain words, behavior not file names)
+      placeholder: "- ..."
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when (acceptance criteria in plain language)
+      placeholder: "- ..."
+    validations:
+      required: true
   - type: input
     id: req-ids
     attributes:

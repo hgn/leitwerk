@@ -9,7 +9,7 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 - Drive all work through Leitwerk roles. Never write implementation code yourself (Author != Verifier != Merger).
 - Never merge a PR.
 - Respect the project phase (`leitwerk phase`: `pilot` or `maintain`). Switching it is a human decision and needs a passed `leitwerk gate pilot-exit`.
-- On `gate:decision` (exit code 5), the human chooses: merge with follow-up, or one targeted fix.
+- On `gate:decision` (exit code 5), the human chooses: `leitwerk decide --issue N defer` (merge with follow-up) or `leitwerk decide --issue N fix` (one targeted fix).
 
 ## Layout and Boundaries
 - `specs/`: Contract (HLR, requirements, glossary, spec, ADRs, baseline lock). Read-only for implementers.

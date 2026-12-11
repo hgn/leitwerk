@@ -10,7 +10,12 @@ from typing import Any
 
 import yaml
 
-from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
+from leitwerk.config import (
+    factory_state_dir,
+    load_budgets_config,
+    load_implementation_profile,
+    project_name,
+)
 from leitwerk.gates import has_open_questions
 from leitwerk.metrics import (
     TicketRunMetric,
@@ -87,6 +92,7 @@ class ProjectSnapshot:
     project_phase: str = "pilot"
     pilot_exit_lines: list[str] = field(default_factory=list)
     flight_max_parallel: int = 1
+    project_summary: str = ""
 
 
 PHASES: tuple[str, ...] = (
@@ -400,7 +406,8 @@ def collect_project_snapshot(
     metrics = tuple(load_ticket_metrics(repo_root, metrics_dir=metrics_dir))
 
     return ProjectSnapshot(
-        repo_name=repo_root.resolve().name,
+        repo_name=project_name(repo_root),
+        project_summary=_project_summary(repo_root),
         generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         language=language,
         baseline_name=baseline_name,
@@ -553,6 +560,20 @@ def build_traceability_mermaid(snap: ProjectSnapshot) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _project_summary(repo_root: Path) -> str:
+    """First plain prose line of specs/spec.md or README.md, for readers new to the project."""
+    for name in ("specs/spec.md", "README.md"):
+        try:
+            lines = (repo_root / name).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            text = line.strip()
+            if len(text) > 30 and text[0].isalnum():
+                return text[:240]
+    return ""
+
+
 def format_status_markdown(snap: ProjectSnapshot) -> str:
     """Render the pinned GitHub status issue (progress, Mermaid graph, tickets, KPIs)."""
     done_slices = sum(1 for t in snap.tickets if t.status == "done")
@@ -581,6 +602,11 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
 
     return (
         f"# Project Status: {snap.repo_name}\n\n"
+        "This issue is an automatically updated status board. Do not edit it by hand: the next "
+        "Leitwerk run overwrites it. "
+        f"{snap.repo_name} is built with Leitwerk, which cuts specifications into small tickets "
+        "and has AI agents plan, implement and review them."
+        f"{' About the project: ' + snap.project_summary if snap.project_summary else ''}\n\n"
         f"> [!IMPORTANT]\n"
         f"> **Next Action:** {snap.next_action}\n"
         f"> ```bash\n"

@@ -308,6 +308,20 @@ def update_flight_config(
     return load_budgets_config(repo_root).flight
 
 
+def _failure_reason(exit_code: int, issue: str, output: str) -> str:
+    """One short reason line for a non-zero ticket run, from its stderr text."""
+    lines = [ln.strip() for ln in output.strip().splitlines() if ln.strip()]
+    if exit_code == 5:
+        count = sum(1 for ln in lines if ln.startswith("blocker:"))
+        return (
+            f"gate:decision: {count} blockers remain, run leitwerk decide --issue {issue} defer|fix"
+        )
+    if exit_code == 0 or not lines:
+        return ""
+    halts = [ln for ln in lines if ln.startswith(("HALT", "PAUSED", "ERROR"))]
+    return (halts[0] if halts else lines[-1])[:200]
+
+
 def _default_ticket_worker(
     worktree_dir: Path,
     ticket: SliceTicket,
@@ -329,8 +343,7 @@ def _default_ticket_worker(
     t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=str(worktree_dir), capture_output=True, text=True, check=False)
     dur = time.monotonic() - t0
-    tail = (proc.stderr or proc.stdout).strip().splitlines()
-    detail = tail[-1][:200] if tail else ""
+    detail = _failure_reason(proc.returncode, ticket.number, proc.stderr or proc.stdout)
     return WorkerOutcome(
         issue_number=ticket.number,
         title=ticket.title,

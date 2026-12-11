@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -12,6 +13,7 @@ from leitwerk.config import factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens
 from leitwerk.models import FEATURE_SLICE_PREFIX, strip_ticket_prefix
+from leitwerk.phase import format_blocker
 
 STATUS_ISSUE_TITLE = "[DASHBOARD] Project Status"
 _LEGACY_DASHBOARD_TITLES: frozenset[str] = frozenset(
@@ -109,41 +111,57 @@ def list_deferred_issues(repo_root: Path) -> list[tuple[str, str]]:
     return [(str(r["number"]), str(r["title"])) for r in rows if isinstance(r, dict)]
 
 
+GATE_MARKER_RE = re.compile(r"<!-- leitwerk:gate-decision issue=(\d+) blockers=(\[.*?\]) -->")
+
+
+def gate_marker(issue_number: str, blockers: list[dict[str, object]]) -> str:
+    """Machine-readable line for `leitwerk decide`. `<` and `>` are escaped (no early `-->`)."""
+    slim = [
+        {
+            "id": str(b.get("id", "?")),
+            "location": str(b.get("location", "")),
+            "actual": str(b.get("actual") or b.get("expected") or ""),
+        }
+        for b in blockers
+    ]
+    text = json.dumps(slim, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<!-- leitwerk:gate-decision issue={issue_number} blockers={text} -->"
+
+
 def mark_gate_decision(
     repo_root: Path,
     issue_number: str,
     pr_url: str,
-    blockers: list[str],
+    blockers: list[dict[str, object]],
     *,
     round_limit: int,
     phase: str,
 ) -> None:
-    """Park a ticket whose review rounds ran out: label issue and PR, comment, keep PR open."""
+    """Park a ticket whose review rounds ran out: label issue and PR, comment, keep PR open.
+
+    `blockers` are review findings (dicts with id, location, actual).
+    """
     try:
         ensure_label(repo_root, "gate:decision")
     except RuntimeError as exc:
         print(f"WARNING: {exc}", file=sys.stderr)
-    _run_gh(
-        [
-            "issue",
-            "edit",
-            str(issue_number),
-            "--add-label",
-            "gate:decision",
-        ],
-        cwd=repo_root,
-    )
+    _run_gh(["issue", "edit", str(issue_number), "--add-label", "gate:decision"], cwd=repo_root)
     if pr_url:
         _run_gh(["pr", "edit", pr_url, "--add-label", "gate:decision"], cwd=repo_root)
-    listed = "\n".join(f"- {b}" for b in blockers) or "- (none listed)"
+    listed = "\n".join(f"- {format_blocker(b)}" for b in blockers) or "- (none listed)"
     comment = (
+        f"The review of #{issue_number} stopped after {round_limit} rounds and blockers remain. "
+        f"The operator must now run `leitwerk decide --issue {issue_number} defer` or "
+        f"`leitwerk decide --issue {issue_number} fix`.\n\n"
+        f"{gate_marker(issue_number, blockers)}\n"
         f"Review round limit reached ({round_limit} rounds, phase `{phase}`) for "
         f"#{issue_number}. These blockers remain:\n\n{listed}\n\n"
         "Operator options:\n"
-        "1. Merge with follow-up. Use this only if no remaining blocker concerns a missing "
-        "acceptance criterion. File the blockers as a `deferred` issue.\n"
-        "2. One targeted fix. Fix only the listed blockers, then run one more review.\n\n"
-        "When decided, remove `gate:decision`."
+        f"1. `leitwerk decide --issue {issue_number} defer`: merge with follow-up. Use this only "
+        "if no remaining blocker concerns a missing acceptance criterion. The blockers go into a "
+        "`deferred` issue and the reviewer runs once more.\n"
+        f"2. `leitwerk decide --issue {issue_number} fix`: one targeted fix of the listed "
+        "blockers, then one more review."
     )
     if pr_url:
         post_comment = _run_gh(["pr", "comment", pr_url, "--body", comment], cwd=repo_root)
@@ -226,6 +244,7 @@ def validate_slices_dag(slices: list[dict[str, Any]]) -> list[str]:
 
 
 def format_slice_issue_body(slice_item: dict[str, Any]) -> str:
+    """Human sections first, then the machine sections the autopilot parses under Factory data."""
     req_ids = ", ".join(str(r) for r in slice_item.get("req_ids", []))
     slug = str(slice_item.get("slug", "")).strip()
     deps = ", ".join(str(d) for d in slice_item.get("depends_on", [])) or "none"
@@ -233,7 +252,17 @@ def format_slice_issue_body(slice_item: dict[str, Any]) -> str:
     criteria = "\n".join(f"- [ ] {c}" for c in slice_item.get("acceptance_criteria", []))
     seam = str(slice_item.get("test_seam", ""))
     slug_block = f"### Slice Slug\n{slug}\n\n" if slug else ""
+    changes = "\n".join(f"- {c}" for c in slice_item.get("changes", []))
+    done_when = "\n".join(f"- {c}" for c in slice_item.get("acceptance_criteria", []))
+    human = (
+        f"## Goal\n{str(slice_item.get('goal', '')).strip()}\n\n"
+        f"## Background\n{str(slice_item.get('background', '')).strip()}\n\n"
+        f"## What changes\n{changes}\n\n"
+        f"## Done when\n{done_when}\n\n"
+    )
     return (
+        f"{human}"
+        "## Factory data\n\n"
         f"{slug_block}"
         f"### Requirement IDs\n{req_ids}\n\n"
         f"### Dependencies\n{deps}\n\n"
@@ -435,6 +464,8 @@ def mark_issue_halt(
     _run_gh(edit_args, cwd=repo_root)
     owner_line = f"- **Decision owner:** @{resolved_assignee}\n" if resolved_assignee else ""
     comment = (
+        f"The automatic run for #{issue_number} stopped at the `{sender}` step and needs a human "
+        "decision. Read the reason below, fix the cause, then remove `gate:halt` and run again.\n\n"
         f"{sender} to Human Operator: Halt #{issue_number}\n\n"
         f"- **Status:** `halt`\n"
         f"{owner_line}"
@@ -578,6 +609,27 @@ def format_execution_journal(
     )
 
 
+def checkout_ticket_branch(repo_root: Path, issue_number: str) -> str:
+    """Switch to the ticket branch (from origin when not local) so follow-up work builds on it."""
+    branch = f"ticket/gh-{issue_number}"
+    git = ["git", "-C", str(repo_root)]
+    subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
+    local = subprocess.run(
+        [*git, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        capture_output=True,
+        check=False,
+    )
+    args = (
+        ["checkout", branch]
+        if local.returncode == 0
+        else ["checkout", "-b", branch, f"origin/{branch}"]
+    )
+    proc = subprocess.run([*git, *args], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"cannot check out {branch}: {proc.stderr.strip()}")
+    return branch
+
+
 def commit_and_open_ticket_pr(
     repo_root: Path,
     *,
@@ -665,26 +717,95 @@ def nonblocking_findings(payload: dict[str, object]) -> list[dict[str, object]]:
     return [f for f in raw if isinstance(f, dict) and f.get("severity") != "blocker"]
 
 
-def format_followup_body(
-    issue_number: str, findings: list[dict[str, object]], pr_ref: str = ""
-) -> str:
-    """Issue body that lists every non-blocking finding of an approved review."""
-    where = f" in {pr_ref}" if pr_ref else ""
-    lines = [
-        f"The reviewer approved issue #{issue_number}{where}. "
-        "These findings do not block the merge.",
-        "",
+_IMPACT_BY_SEVERITY = {
+    "blocker": "The change is not safe to use as it is. A user can hit this in normal use.",
+    "major": "Users can hit this in realistic use. It is not a crash, but it is wrong or risky.",
+    "minor": "Low risk. Few users notice it. It is a quality issue.",
+}
+
+
+def _first_sentence(text: str, limit: int = 90) -> str:
+    flat = " ".join(text.split())
+    cut = flat.split(". ")[0].rstrip(".")
+    return cut if len(cut) <= limit else cut[: limit - 3].rstrip() + "..."
+
+
+def format_finding(finding: dict[str, object]) -> str:
+    """One finding in plain words (Problem, Impact, Suggested fix), then the raw fields."""
+    actual = str(finding.get("actual", "")).strip()
+    problem = str(finding.get("explanation") or actual).strip()
+    expected = str(finding.get("expected", "")).strip()
+    fix = _first_sentence(expected, 200) if expected else "Decide during the pilot exit review."
+    impact = _IMPACT_BY_SEVERITY.get(str(finding.get("severity")), _IMPACT_BY_SEVERITY["minor"])
+    raw = [
+        ("Severity", finding.get("severity", "")),
+        ("Location", finding.get("location", "")),
+        ("Rule or requirement", finding.get("rule_or_req", "")),
+        ("Expected", expected),
+        ("Actual", actual),
     ]
-    for f in findings:
-        lines += [
-            f"### {f.get('id', '?')} ({f.get('severity', '?')})",
-            f"- Location: {f.get('location', '')}",
-            f"- Rule or requirement: {f.get('rule_or_req', '')}",
-            f"- Expected: {f.get('expected', '')}",
-            f"- Actual: {f.get('actual', '')}",
+    return "\n".join(
+        [
+            f"### {finding.get('id', '?')}: {_first_sentence(problem)}",
+            f"Problem: {problem}",
+            f"Impact: {impact}",
+            f"Suggested fix: {fix}",
+            "",
+            *(f"- {label}: {value}" for label, value in raw if value),
             "",
         ]
-    return "\n".join(lines)
+    )
+
+
+def format_followup_body(
+    issue_number: str,
+    findings: list[dict[str, object]],
+    pr_ref: str = "",
+    *,
+    slice_title: str = "",
+    deferred_by_operator: bool = False,
+) -> str:
+    """Issue body with a short intro, then every finding in plain words."""
+    pr_number = pr_ref.strip().rstrip("/").rsplit("/", 1)[-1].lstrip("#")
+    pr_part = f" of PR #{pr_number}" if pr_number.isdigit() else (f" of {pr_ref}" if pr_ref else "")
+    title_part = f' "{slice_title}"' if slice_title else ""
+    if deferred_by_operator:
+        intro = (
+            f"These are blockers from the review{pr_part} for slice #{issue_number}{title_part}. "
+            "The review round limit was reached, and the operator decided to merge and fix them "
+            "later. They are fixed in the maintain phase. Open `deferred` issues must be closed "
+            "before the pilot exit gate passes."
+        )
+    else:
+        intro = (
+            f"These are non-blocking findings from the review{pr_part} for slice "
+            f"#{issue_number}{title_part}. The reviewer approved the change. In phase `pilot` "
+            "only blockers stop a merge, so these findings were deferred. They are fixed in the "
+            "maintain phase. Open `deferred` issues must be closed before the pilot exit gate "
+            "passes."
+        )
+    return "\n".join([intro, "", *(format_finding(f) for f in findings)])
+
+
+def followups_marker(issue_number: str) -> str:
+    """Hidden line that ties a follow-up issue to its slice, so the title can stay human."""
+    return f"<!-- leitwerk:followups issue={issue_number} -->"
+
+
+def followups_title(issue_number: str, findings: list[dict[str, object]]) -> str:
+    parts = [
+        _first_sentence(str(f.get("explanation") or f.get("actual") or f.get("id", "")), 45)
+        for f in findings[:2]
+    ]
+    more = f" (+{len(findings) - 2} more)" if len(findings) > 2 else ""
+    return f"[DEFECT] Slice #{issue_number} follow-ups: {', '.join(parts)}{more}"
+
+
+def _slice_title(repo_root: Path, issue_number: str) -> str:
+    res = _run_gh(
+        ["issue", "view", str(issue_number), "--json", "title", "--jq", ".title"], repo_root
+    )
+    return strip_ticket_prefix(res.stdout.strip()) if res.ok else ""
 
 
 def file_review_followups(
@@ -694,6 +815,7 @@ def file_review_followups(
     *,
     pr_ref: str = "",
     head: str = "",
+    deferred_by_operator: bool = False,
 ) -> str:
     """Collect findings in one open follow-up issue per ticket; return its URL or number.
 
@@ -702,20 +824,27 @@ def file_review_followups(
     """
     if not findings:
         return ""
-    title = f"[DEFECT] Review follow-ups for #{issue_number}"
-    body = format_followup_body(issue_number, findings, pr_ref)
+    marker = followups_marker(issue_number)
+    title = followups_title(issue_number, findings)
+    body = f"{marker}\n" + format_followup_body(
+        issue_number,
+        findings,
+        pr_ref,
+        slice_title=_slice_title(repo_root, issue_number),
+        deferred_by_operator=deferred_by_operator,
+    )
     found = _run_gh(
         [
             "issue",
             "list",
             "--state",
             "open",
-            "--search",
-            f'"{title}" in:title',
+            "--label",
+            "deferred",
             "--json",
-            "number,title",
+            "number,body",
             "--limit",
-            "50",
+            "200",
         ],
         cwd=repo_root,
     )
@@ -725,7 +854,7 @@ def file_review_followups(
         except json.JSONDecodeError:
             rows = []
         for row in rows:
-            if isinstance(row, dict) and row.get("title") == title:
+            if isinstance(row, dict) and marker in str(row.get("body", "")):
                 number = str(row["number"])
                 note = f"Review of head {head[:12]}\n\n{body}" if head else body
                 res = _run_gh(["issue", "comment", number, "--body", note], cwd=repo_root)
