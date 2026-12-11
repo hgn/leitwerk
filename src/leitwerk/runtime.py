@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -297,3 +299,48 @@ def update_runtime_config(repo_root: Path, *, runtime: RuntimeBackend) -> Runtim
     new_text = text[: match.start()] + header + new_body + text[match.end() :]
     budgets_path.write_text(new_text, encoding="utf-8")
     return load_budgets_config(repo_root).container.runtime
+
+
+def run_agent_process(
+    argv: list[str],
+    *,
+    cwd: str | None,
+    env: dict[str, str] | None,
+    timeout: float,
+    grace_seconds: float = 10,
+) -> subprocess.CompletedProcess[str]:
+    """Run an agent CLI in its own process group; on timeout stop the whole group.
+
+    Plain `subprocess.run(timeout=)` kills only the direct child, so the sandbox and agent
+    processes below it could keep writing into the workspace while it is collected. Here the
+    group gets SIGTERM, `grace_seconds` to flush, then SIGKILL. Raises TimeoutExpired carrying
+    the output written so far.
+    """
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, signal.SIGTERM)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=grace_seconds)
+            _signal_group(proc, signal.SIGKILL)
+            stdout, stderr = proc.communicate()
+            raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr) from None
+        except BaseException:
+            _signal_group(proc, signal.SIGKILL)
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def _signal_group(proc: subprocess.Popen[str], sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, sig)

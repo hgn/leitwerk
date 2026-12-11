@@ -405,23 +405,12 @@ def collect_staged_changes(staged: StagedWorkspace, card: RoleCard) -> list[str]
     return [k for k in all_keys if staged.before_hashes.get(k) != after_hashes.get(k)]
 
 
-def apply_verified_changes(
+def _copy_staged_files(
     repo_root: Path,
-    card: RoleCard,
     staged: StagedWorkspace,
-    *,
-    holdout_root: Path | None = None,
-) -> list[str]:
-    changed = collect_staged_changes(staged, card)
-    for rel in changed:
-        if rel == ".review" or rel.startswith(".review/"):
-            msg = f"Path guard violation during apply: '{rel}' is host-written review context."
-            raise PermissionError(msg)
-    violations = validate_changed_paths(repo_root, card.role, changed)
-    if violations:
-        msg = "Path guard violation during apply:\n" + "\n".join(violations)
-        raise PermissionError(msg)
-
+    changed: list[str],
+    holdout_root: Path | None,
+) -> None:
     for rel in changed:
         if rel == "holdout" or rel.startswith("holdout/"):
             if holdout_root is None:
@@ -439,7 +428,47 @@ def apply_verified_changes(
             shutil.copy2(src, dst)
         elif dst.is_file():
             dst.unlink()
+
+
+def apply_verified_changes(
+    repo_root: Path,
+    card: RoleCard,
+    staged: StagedWorkspace,
+    *,
+    holdout_root: Path | None = None,
+) -> list[str]:
+    changed = collect_staged_changes(staged, card)
+    for rel in changed:
+        if rel == ".review" or rel.startswith(".review/"):
+            msg = f"Path guard violation during apply: '{rel}' is host-written review context."
+            raise PermissionError(msg)
+    violations = validate_changed_paths(repo_root, card.role, changed)
+    if violations:
+        msg = "Path guard violation during apply:\n" + "\n".join(violations)
+        raise PermissionError(msg)
+    _copy_staged_files(repo_root, staged, changed, holdout_root)
     return changed
+
+
+def salvage_staged_changes(
+    repo_root: Path, card: RoleCard, staged: StagedWorkspace
+) -> tuple[list[str], list[str]]:
+    """Apply what a failed agent run already wrote; returns (applied, rejected) paths.
+
+    Same path guard as `apply_verified_changes`, but a violation rejects only that file
+    instead of dropping the whole run. Holdout files are never salvaged.
+    """
+    applied: list[str] = []
+    rejected: list[str] = []
+    for rel in collect_staged_changes(staged, card):
+        host_written = rel == ".review" or rel.startswith(".review/")
+        in_holdout = rel == "holdout" or rel.startswith("holdout/")
+        if host_written or in_holdout or validate_changed_paths(repo_root, card.role, [rel]):
+            rejected.append(rel)
+        else:
+            applied.append(rel)
+    _copy_staged_files(repo_root, staged, applied, None)
+    return applied, rejected
 
 
 def podman_available() -> bool:

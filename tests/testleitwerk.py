@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -872,6 +873,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
         reason: str,
         *,
         journal_md: str | None = None,
+        notes: str = "",
     ) -> None:
         halt_calls.append((issue_number, sender, reason, journal_md))
 
@@ -5535,3 +5537,176 @@ def test_ticket_records_a_quota_pause_with_the_role_that_hit_it(
     assert (record.outcome, record.paused_role) == ("paused", "implementer")
     assert [s.role for s in record.steps] == ["planner"]
     assert summarize_runs([record]).gated_runs == 0
+
+
+def test_run_agent_process_stops_the_whole_group_and_keeps_output(tmp_path: Path) -> None:
+    import sys
+
+    from leitwerk.runtime import run_agent_process
+
+    pidfile = tmp_path / "child.pid"
+    # The child ignores SIGTERM, so only the SIGKILL after the grace period can stop it.
+    script = (
+        "import os, signal, subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        run_agent_process(
+            [sys.executable, "-c", script], cwd=None, env=None, timeout=2, grace_seconds=0.5
+        )
+    assert "started" in str(caught.value.stdout)
+    child_pid = int(pidfile.read_text(encoding="utf-8"))
+    for _ in range(50):
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the agent's child process survived the timeout")
+
+
+def test_salvage_applies_allowed_files_and_rejects_guarded_ones(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.podman import salvage_staged_changes
+
+    def refuse_bad(_root: Path, _role: str, changed: list[str]) -> list[str]:
+        return [f"refused {p}" for p in changed if "bad" in p]
+
+    monkeypatch.setattr("leitwerk.podman.validate_changed_paths", refuse_bad)
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    try:
+        (staged.root / "rw/implementation/good.py").write_text("ok = 1\n", encoding="utf-8")
+        (staged.root / "rw/implementation/bad.py").write_text("no = 1\n", encoding="utf-8")
+        applied, rejected = salvage_staged_changes(demo_project, card, staged)
+    finally:
+        shutil.rmtree(staged.root, ignore_errors=True)
+    assert applied == ["implementation/good.py"]
+    assert rejected == ["implementation/bad.py"]
+    assert (demo_project / "implementation/good.py").is_file()
+    assert not (demo_project / "implementation/bad.py").exists()
+
+
+class _FakeAgentAdapter:
+    """Adapter whose agent writes a file, then ends the way the test parameter says."""
+
+    name = "codex"
+
+    def __init__(self, ending: str) -> None:
+        self.ending = ending
+
+    def build_command(self, spec: object) -> list[str]:
+        import sys
+
+        script = (
+            "import pathlib, sys, time\n"
+            "pathlib.Path('implementation/partial.py').write_text('x = 1\\n')\n"
+            "pathlib.Path('implementation/bad.py').write_text('y = 2\\n')\n"
+            "print('working', flush=True)\n"
+            f"ending = {self.ending!r}\n"
+            "if ending == 'sleep':\n"
+            "    time.sleep(60)\n"
+            "if ending == 'exit':\n"
+            "    sys.exit(3)\n"
+            "print('this is not json')\n"
+        )
+        return [sys.executable, "-c", script]
+
+    def parse_output_with_usage(
+        self, _role: str, stdout: str, **_kw: object
+    ) -> tuple[object, UsageMetrics]:
+        msg = f"invalid JSON output: {stdout.strip()}"
+        raise ValueError(msg)
+
+
+@pytest.mark.parametrize(
+    ("ending", "expect_hint"), [("sleep", True), ("exit", False), ("garbage", False)]
+)
+def test_stopped_implementer_keeps_its_work_and_the_rerun_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+    remote_project: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ending: str,
+    expect_hint: bool,
+) -> None:
+    import leitwerk.cli as cli_module
+    from leitwerk.runtime import run_agent_process
+
+    update_runtime_config(remote_project, runtime="unboxed")
+    _git(remote_project, "add", "-A")
+    _git(remote_project, "commit", "-s", "-m", "chore: run unboxed")
+    _git(remote_project, "push", "origin", "main")
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        if args[:2] == ["pr", "create"]:
+            return GhResult(ok=True, stdout="https://github.com/hgn/demo/pull/7\n", stderr="")
+        return GhResult(ok=False, stdout="", stderr="none")
+
+    monkeypatch.setattr("leitwerk.github._run_gh", fake_gh)
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    halts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_issue_halt",
+        lambda _r, _i, _role, reason, **kw: halts.append((reason, kw.get("notes", ""))),
+    )
+
+    # The model config minimum is 30 s; the fake agent should not make the test wait that long.
+    def quick_run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return run_agent_process(argv, **{**kw, "timeout": 2, "grace_seconds": 1})
+
+    monkeypatch.setattr("leitwerk.cli.run_agent_process", quick_run)
+    real_run_once = cli_module._run_role_once
+    monkeypatch.setattr("leitwerk.cli.get_adapter", lambda _name: _FakeAgentAdapter(ending))
+    monkeypatch.setattr("leitwerk.cli.detect_quota_or_rate_limit", lambda _text: None)
+
+    def fake_execute(
+        root: Path, role: str, prompt: str, **kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if role == "planner":
+            return {"status": "ok", "summary": "planned"}, [], UsageMetrics()
+        return real_run_once(root, role, prompt, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    # Allow only good files: pretend the guard refuses bad.py like a real violation would.
+    monkeypatch.setattr(
+        "leitwerk.podman.validate_changed_paths",
+        lambda _r, _role, changed: [f"refused {p}" for p in changed if p.endswith("bad.py")],
+    )
+
+    wt = checkout_ticket_worktree(remote_project, "7", base_ref="HEAD")
+    res = CliRunner().invoke(cli_app, ["ticket", "--issue", "7", "--repo-root", str(wt)])
+    assert res.exit_code == 2
+    reason, notes = halts[0]
+    assert {"sleep": "exceeded timeout", "exit": "working", "garbage": "invalid JSON"}[
+        ending
+    ] in reason
+    assert "partial work" in notes.lower()
+    assert "`ticket/gh-7`" in notes
+    assert "resumes" in notes
+    assert "implementation/bad.py" in notes
+    assert ("timeout_seconds" in notes) is expect_hint
+    assert not (wt / "implementation/bad.py").exists()
+
+    assert cleanup_ticket_worktree(remote_project, wt) is True
+    remote = tmp_path / "origin.git"
+    assert _git_out(remote, "show", "ticket/gh-7:implementation/partial.py") == "x = 1"
+    assert "Work in progress" in _git_out(remote, "log", "-1", "--format=%B", "ticket/gh-7")
+
+    again = checkout_ticket_worktree(remote_project, "7", base_ref="HEAD")
+    assert (again / "implementation/partial.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert _git_out(again, "branch", "--show-current") == "ticket/gh-7"
+    cleanup_ticket_worktree(remote_project, again, force=True)

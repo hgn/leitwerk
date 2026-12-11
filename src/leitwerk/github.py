@@ -448,6 +448,7 @@ def mark_issue_halt(
     journal_md: str | None = None,
     decision_type: str = "product",
     assignee: str | None = None,
+    notes: str = "",
 ) -> None:
     resolved_assignee = (assignee or resolve_decision_assignee(repo_root, decision_type)).lstrip(
         "@"
@@ -464,6 +465,7 @@ def mark_issue_halt(
     if resolved_assignee:
         edit_args.extend(["--add-assignee", resolved_assignee])
     _run_gh(edit_args, cwd=repo_root)
+    notes_line = f"- **Saved work:** {notes}\n" if notes else ""
     owner_line = f"- **Decision owner:** @{resolved_assignee}\n" if resolved_assignee else ""
     comment = (
         f"The automatic run for #{issue_number} stopped at the `{sender}` step and needs a human "
@@ -472,6 +474,7 @@ def mark_issue_halt(
         f"- **Status:** `halt`\n"
         f"{owner_line}"
         f"- **Reason:** {reason}\n"
+        f"{notes_line}"
         "- **Action:** Record the decision in this issue (and update `specs/` or `specs/adr/` "
         "first if the decision changes the product contract or architecture), then remove "
         "`gate:halt`, restore `status:open`, and re-run.\n"

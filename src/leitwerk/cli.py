@@ -143,6 +143,7 @@ from leitwerk.podman import (
     persist_adapter_auth,
     podman_available,
     review_execution_lock,
+    salvage_staged_changes,
     stage_workspace,
 )
 from leitwerk.progress import ProgressReporter
@@ -152,6 +153,7 @@ from leitwerk.runtime import (
     build_runtime_plan,
     bwrap_available,
     make_writable_tree,
+    run_agent_process,
     runtime_available,
     update_runtime_config,
 )
@@ -1216,6 +1218,46 @@ def _output_tail(stdout: str | bytes | None, stderr: str | bytes | None, lines: 
     return "\n".join(parts[-lines:])
 
 
+class AgentStoppedError(RuntimeError):
+    """An agent run failed after it may have written files.
+
+    `applied` are the files salvaged into the working tree, `rejected` the ones the path guard
+    kept out. Both are empty for roles that do not salvage.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        applied: list[str] | None = None,
+        rejected: list[str] | None = None,
+        *,
+        timed_out: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.applied = applied or []
+        self.rejected = rejected or []
+        self.timed_out = timed_out
+
+
+def _salvage_notes(role: str, exc: AgentStoppedError, branch: str) -> str:
+    """Markdown for the halt comment: what was saved, what was refused, what to do next."""
+    lines: list[str] = []
+    if exc.applied:
+        lines.append(
+            f"Partial work ({len(exc.applied)} file(s)) was saved on branch `{branch}`. "
+            "The next run resumes from it."
+        )
+    if exc.rejected:
+        listed = ", ".join(f"`{p}`" for p in exc.rejected)
+        lines.append(f"Not applied, the path guard refused these files: {listed}.")
+    if exc.timed_out:
+        lines.append(
+            f"If the timeout repeats, raise `timeout_seconds` for `{role}` in "
+            "`.leitwerk/config/roles.toml`."
+        )
+    return "\n".join(lines)
+
+
 def _execute_role(
     root: Path,
     role: str,
@@ -1417,41 +1459,63 @@ def _run_role_once(
             if role == "reviewer" and budgets_cfg.flight.max_concurrent_reviews == 1
             else nullcontext()
         )
+
+        def salvage() -> tuple[list[str], list[str]]:
+            # Only the implementer's work is worth keeping: its files are the ticket.
+            if role != "implementer":
+                return [], []
+            return salvage_staged_changes(root, card, staged)
+
         try:
             with review_ctx:
                 # An inherited open stdin pipe makes agent CLIs such as "codex exec" wait for
                 # extra input forever, so a run hung until its timeout.
-                proc = subprocess.run(
+                proc = run_agent_process(
                     plan.argv,
                     cwd=str(plan.cwd) if plan.cwd is not None else None,
                     env=plan.env,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=False,
                     timeout=model_cfg.timeout_seconds,
                 )
         except subprocess.TimeoutExpired as exc:
             msg = f"role '{role}' exceeded timeout ({model_cfg.timeout_seconds}s)."
             tail = _output_tail(exc.stdout, exc.stderr)
-            raise RuntimeError(
-                f"{msg}\nLast output before the timeout:\n{tail}" if tail else msg
+            raise AgentStoppedError(
+                f"{msg}\nLast output before the timeout:\n{tail}" if tail else msg,
+                *salvage(),
+                timed_out=True,
             ) from None
         if proc.returncode != 0:
             combined = "\n".join(part for part in (proc.stderr, proc.stdout) if part).strip()
             auth_hit = detect_auth_expired(combined)
+            quota_hit = detect_quota_or_rate_limit(combined)
+            applied, rejected = salvage()
+            if auth_hit is not None or quota_hit is not None:
+                # The pause exceptions carry no file lists, so say it here.
+                if applied:
+                    typer.echo(
+                        f"Salvaged {len(applied)} file(s) written before the stop.", err=True
+                    )
+                if rejected:
+                    typer.echo(f"Not applied (path guard): {', '.join(rejected)}", err=True)
             if auth_hit is not None:
                 raise AuthExpiredError(auth_hit)
-            quota_hit = detect_quota_or_rate_limit(combined)
             if quota_hit is not None:
                 raise QuotaExceededError(quota_hit, model_cfg.adapter)
-            raise RuntimeError(extract_cli_error(combined) or f"exit code {proc.returncode}")
-        result, usage = adapter.parse_output_with_usage(
-            role,
-            proc.stdout,
-            schema_path=host_schema_path,
-        )
-        changed = apply_verified_changes(root, card, staged, holdout_root=effective_holdout)
+            raise AgentStoppedError(
+                extract_cli_error(combined) or f"exit code {proc.returncode}", applied, rejected
+            )
+        try:
+            result, usage = adapter.parse_output_with_usage(
+                role,
+                proc.stdout,
+                schema_path=host_schema_path,
+            )
+        except ValueError as exc:
+            raise AgentStoppedError(str(exc), *salvage()) from exc
+        try:
+            changed = apply_verified_changes(root, card, staged, holdout_root=effective_holdout)
+        except PermissionError as exc:
+            raise AgentStoppedError(str(exc), *salvage()) from exc
         if role == "implementer" and changed:
             # Host toolchain, deterministic: formatting never goes through the LLM or review.
             changed = sorted(set(changed) | set(run_format_stage(root, role).changed))
@@ -1815,6 +1879,11 @@ def _ticket_steps(
 
     def halt_on_step_error(role: str, started_at: float, attempt_num: int, exc: Exception) -> None:
         cfg = roles_cfg.roles[role]
+        if isinstance(exc, AgentStoppedError):
+            all_changed.update(exc.applied)
+            notes = _salvage_notes(role, exc, branch)
+        else:
+            notes = ""
         raw_err = str(exc).strip()
         err_line = raw_err.splitlines()[0][:160] if raw_err else type(exc).__name__
         journal_steps.append(
@@ -1837,12 +1906,14 @@ def _ticket_steps(
             auto_merge_status="halted",
         )
         if not no_github:
-            mark_issue_halt(root, issue, role, err_line, journal_md=journal_md)
+            mark_issue_halt(root, issue, role, err_line, journal_md=journal_md, notes=notes)
             if pr_url:
                 update_pr_body(root, pr_url, f"Closes #{issue}\n\n{journal_md}")
                 post_pr_comment(root, pr_url, f"Run halted on `{role}` error: {err_line}")
         record_kpi("error", attempt_num)
         typer.echo(f"HALT (error) in {role} for issue #{issue}: {err_line}", err=True)
+        if notes:
+            typer.echo(notes.replace("`", ""), err=True)
         raise typer.Exit(code=2)
 
     if not dry_run and not no_github:
