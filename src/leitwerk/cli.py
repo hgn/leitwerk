@@ -90,6 +90,7 @@ from leitwerk.metrics import (
     StepMetric,
     build_ticket_metric,
     record_ticket_metric,
+    utc_stamp,
 )
 from leitwerk.modelprofile import (
     ENV_VAR as MODEL_PROFILE_ENV,
@@ -1479,6 +1480,49 @@ def _file_followups(root: Path, issue: str, payload: dict[str, object], pr_ref: 
     typer.echo(f"Filed {len(findings)} non-blocking finding(s) in {ref}", err=True)
 
 
+def _record_role_run(
+    root: Path,
+    role: str,
+    *,
+    issue: str | None,
+    label: str,
+    status: str,
+    elapsed: float,
+    usage: UsageMetrics,
+    decision: str = "",
+) -> None:
+    """Metric line for one role run that is not part of a ticket loop."""
+    role_cfg = load_roles_config(root).roles.get(role)
+    step = StepMetric(
+        role=role,
+        adapter=role_cfg.adapter if role_cfg else "unknown",
+        model=role_cfg.model if role_cfg else "unknown",
+        status=status,
+        elapsed_seconds=elapsed,
+        input_tokens=usage.input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_creation_tokens=usage.cache_creation_tokens or 0,
+        cost_usd=usage.cost_usd or 0.0,
+        ended_at=utc_stamp(),
+    )
+    record_ticket_metric(
+        root,
+        build_ticket_metric(
+            issue_number=issue or f"run:{role}",
+            issue_title=label,
+            outcome=status,
+            attempts=1,
+            elapsed_seconds=elapsed,
+            pr_url="",
+            steps=[step],
+            kind="run",
+            model_profile=active_profile_name(factory_state_dir(root)),
+            decision=decision,
+        ),
+    )
+
+
 @app.command()
 def run(
     role: Annotated[str, typer.Argument(help="Role name from .agents/roles/")],
@@ -1552,33 +1596,14 @@ def run(
         )
     if role == "reviewer" and issue and run_status == "ok" and not no_github:
         _file_followups(root, issue, payload)
-    elapsed = time.monotonic() - started
-    label = f"{role}/{skill}" if skill else role
-    step = StepMetric(
-        role=role,
-        adapter=role_cfg.adapter if role_cfg else "unknown",
-        model=role_cfg.model if role_cfg else "unknown",
-        status=run_status,
-        elapsed_seconds=elapsed,
-        input_tokens=usage.input_tokens or 0,
-        output_tokens=usage.output_tokens or 0,
-        cached_input_tokens=usage.cached_input_tokens or 0,
-        cache_creation_tokens=usage.cache_creation_tokens or 0,
-        cost_usd=usage.cost_usd or 0.0,
-    )
-    record_ticket_metric(
+    _record_role_run(
         root,
-        build_ticket_metric(
-            issue_number=issue or f"run:{role}",
-            issue_title=label,
-            outcome=run_status,
-            attempts=1,
-            elapsed_seconds=elapsed,
-            pr_url="",
-            steps=[step],
-            kind="run",
-            model_profile=active_profile_name(factory_state_dir(root)),
-        ),
+        role,
+        issue=issue,
+        label=f"{role}/{skill}" if skill else role,
+        status=run_status,
+        elapsed=time.monotonic() - started,
+        usage=usage,
     )
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
 
@@ -1749,7 +1774,7 @@ def _ticket_steps(
     changed: list[str] = []
     all_changed = prog.files
 
-    def record_kpi(outcome: str, attempts_used: int) -> None:
+    def record_kpi(outcome: str, attempts_used: int, paused_role: str = "") -> None:
         if dry_run:
             return
         step_metrics = [
@@ -1764,6 +1789,7 @@ def _ticket_steps(
                 cached_input_tokens=s.cached_input_tokens,
                 cache_creation_tokens=s.cache_creation_tokens,
                 cost_usd=s.cost_usd,
+                ended_at=s.ended_at,
             )
             for s in journal_steps
         ]
@@ -1776,6 +1802,8 @@ def _ticket_steps(
             pr_url=pr_url,
             steps=step_metrics,
             model_profile=active_profile_name(factory_state_dir(root)),
+            decision="fix" if fix_blockers is not None else "",
+            paused_role=paused_role,
         )
         record_ticket_metric(root, metric)
         if not no_github:
@@ -1878,6 +1906,7 @@ def _ticket_steps(
                     err=True,
                 )
                 _echo_quota_next_step(root, exc)
+                record_kpi("paused", 0, "planner")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 plan_ui.fail(
@@ -2028,6 +2057,7 @@ def _ticket_steps(
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
                 _echo_quota_next_step(root, exc)
+                record_kpi("paused", attempt, "implementer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 impl_ui.fail(
@@ -2187,6 +2217,7 @@ def _ticket_steps(
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
                 _echo_quota_next_step(root, exc)
+                record_kpi("paused", attempt, "reviewer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 rev_ui.fail(
@@ -2465,8 +2496,9 @@ def decide(
         "Retry the confirmation review with "
         f"`leitwerk run reviewer --skill review-pr --issue {issue}`."
     )
+    started = time.monotonic()
     try:
-        payload, _, _ = _execute_role(root, "reviewer", prompt, skill="review-pr", issue=issue)
+        payload, _, usage = _execute_role(root, "reviewer", prompt, skill="review-pr", issue=issue)
     except AuthExpiredError as exc:
         typer.echo(f"PAUSED (auth expired): {exc}\n{retry}", err=True)
         raise typer.Exit(code=4) from None
@@ -2477,6 +2509,16 @@ def decide(
     except (RuntimeError, ValueError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
         raise typer.Exit(code=1) from None
+    _record_role_run(
+        root,
+        "reviewer",
+        issue=issue,
+        label="reviewer/review-pr",
+        status=str(payload.get("status", "ok")),
+        elapsed=time.monotonic() - started,
+        usage=usage,
+        decision="defer",
+    )
     if payload.get("status") != "ok":
         findings = [f for f in payload.get("findings", []) if isinstance(f, dict)]  # type: ignore[attr-defined]
         for f in findings:

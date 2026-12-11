@@ -5,13 +5,13 @@ import re
 import subprocess
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from leitwerk.config import factory_state_dir
 from leitwerk.gitcommit import git_commit, off_hours_enabled
-from leitwerk.metrics import format_cost, format_duration, format_tokens
+from leitwerk.metrics import format_cost, format_duration, format_tokens, utc_stamp
 from leitwerk.models import FEATURE_SLICE_PREFIX, strip_ticket_prefix
 from leitwerk.phase import format_blocker
 
@@ -342,6 +342,8 @@ class JournalStep:
     cost_usd: float = 0.0
     cached_input_tokens: int = 0
     cache_creation_tokens: int = 0
+    # Steps are recorded right after they end, so the creation time is the end time.
+    ended_at: str = field(default_factory=utc_stamp)
 
 
 def fetch_issue(repo_root: Path, issue_number: str) -> TicketIssue:

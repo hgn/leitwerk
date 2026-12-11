@@ -10,6 +10,10 @@ from typing import Any
 FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk"
 
 
+def utc_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 @dataclass(frozen=True)
 class StepMetric:
     role: str
@@ -24,6 +28,8 @@ class StepMetric:
     cache_creation_tokens: int = 0
     # False for lines written before cache tracking existed; their cache counts are unknown.
     cache_tracked: bool = True
+    # UTC end of the step; the start is this minus elapsed_seconds. Empty for older lines.
+    ended_at: str = ""
 
     @property
     def total_tokens(self) -> int:
@@ -53,6 +59,8 @@ class TicketRunMetric:
     cache_creation_tokens: int = 0
     cache_tracked: bool = True
     model_profile: str = ""
+    decision: str = ""  # "fix" or "defer" when the run follows an operator gate decision
+    paused_role: str = ""  # role that hit the quota, set when outcome is "paused"
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -75,6 +83,8 @@ class TicketRunMetric:
             "cost_usd": round(self.cost_usd, 6),
             "pr_url": self.pr_url,
             "model_profile": self.model_profile,
+            "decision": self.decision,
+            "paused_role": self.paused_role,
             "steps": [
                 {
                     "role": s.role,
@@ -87,6 +97,7 @@ class TicketRunMetric:
                     "cached_input_tokens": s.cached_input_tokens,
                     "cache_creation_tokens": s.cache_creation_tokens,
                     "cost_usd": round(s.cost_usd, 6),
+                    "ended_at": s.ended_at,
                 }
                 for s in self.steps
             ],
@@ -108,6 +119,7 @@ class TicketRunMetric:
                 cached_input_tokens=int(item.get("cached_input_tokens", 0)),
                 cache_creation_tokens=int(item.get("cache_creation_tokens", 0)),
                 cache_tracked="cached_input_tokens" in item,
+                ended_at=str(item.get("ended_at", "")),
             )
             for item in raw_steps
             if isinstance(item, dict)
@@ -130,6 +142,8 @@ class TicketRunMetric:
             cache_creation_tokens=int(raw.get("cache_creation_tokens", 0)),
             cache_tracked="cached_input_tokens" in raw,
             model_profile=str(raw.get("model_profile", "")),
+            decision=str(raw.get("decision", "")),
+            paused_role=str(raw.get("paused_role", "")),
         )
 
 
@@ -246,9 +260,11 @@ def build_ticket_metric(
     steps: list[StepMetric],
     kind: str = "ticket",
     model_profile: str = "",
+    decision: str = "",
+    paused_role: str = "",
 ) -> TicketRunMetric:
     return TicketRunMetric(
-        timestamp=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        timestamp=utc_stamp(),
         issue_number=issue_number,
         issue_title=issue_title,
         outcome=outcome,
@@ -264,6 +280,8 @@ def build_ticket_metric(
         cached_input_tokens=sum(s.cached_input_tokens for s in steps),
         cache_creation_tokens=sum(s.cache_creation_tokens for s in steps),
         model_profile=model_profile,
+        decision=decision,
+        paused_role=paused_role,
     )
 
 
@@ -318,8 +336,13 @@ class UsageTotals:
         return self.halted_runs / self.gated_runs if self.gated_runs else None
 
 
+def is_gated(run: TicketRunMetric) -> bool:
+    """Ticket and task runs that ended; a quota pause is not an outcome, the run continues."""
+    return run.kind != "run" and run.outcome != "paused"
+
+
 def summarize_runs(runs: list[TicketRunMetric]) -> UsageTotals:
-    gated = [m for m in runs if m.kind != "run"]
+    gated = [m for m in runs if is_gated(m)]
     return UsageTotals(
         runs=len(runs),
         calls=sum(agent_calls(m) for m in runs),
@@ -484,7 +507,7 @@ def format_kpi_dashboard(
             "or `leitwerk run <role>` to collect KPIs.\n"
         )
 
-    ticket_runs = [m for m in metrics if m.kind != "run"]
+    ticket_runs = [m for m in metrics if is_gated(m)]
     ticket_total = len(ticket_runs)
     approved = sum(1 for m in ticket_runs if m.outcome == "approved")
     first_pass = sum(1 for m in ticket_runs if m.first_pass)

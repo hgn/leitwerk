@@ -82,6 +82,7 @@ from leitwerk.metrics import (
     load_ticket_metrics,
     metrics_file_for_repo,
     record_ticket_metric,
+    summarize_runs,
 )
 from leitwerk.models import (
     AdrFrontmatter,
@@ -5489,3 +5490,48 @@ def test_implementer_prompt_carries_pilot_failing_test_rule() -> None:
     maintain = implementer_phase_prompt(PhaseConfig(current="maintain"))
     assert "no reason to halt" in pilot
     assert "no reason to halt" not in maintain
+
+
+def test_decide_records_which_way_the_operator_went(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    _gh, _branches, project = decide_env
+    _patch_ticket_github(monkeypatch, project.parent / "t")
+
+    def fake_execute(_r, role, _prompt, **_kw):
+        if role == "reviewer":
+            return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    assert _decide(project, "defer").exit_code == 0
+    assert _decide(project, "fix").exit_code == 0
+    records = load_ticket_metrics(project, metrics_dir=project.parent / "t/metrics")
+    assert [(r.decision, r.kind, [s.role for s in r.steps]) for r in records] == [
+        ("defer", "run", ["reviewer"]),
+        ("fix", "ticket", ["implementer", "reviewer"]),
+    ]
+    assert all(s.ended_at for r in records for s in r.steps)
+
+
+def test_ticket_records_a_quota_pause_with_the_role_that_hit_it(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    _patch_ticket_github(monkeypatch, tmp_path)
+
+    def fake_execute(_r, role, _prompt, **_kw):
+        if role == "implementer":
+            raise QuotaExceededError("usage limit reached", "claude")
+        return {"status": "ok", "summary": "plan"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 3, res.output
+    (record,) = load_ticket_metrics(demo_project, metrics_dir=tmp_path / "metrics")
+    assert (record.outcome, record.paused_role) == ("paused", "implementer")
+    assert [s.role for s in record.steps] == ["planner"]
+    assert summarize_runs([record]).gated_runs == 0

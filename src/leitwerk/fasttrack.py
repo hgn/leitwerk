@@ -259,6 +259,7 @@ def run_fast_track_task(
                     cached_input_tokens=s.cached_input_tokens,
                     cache_creation_tokens=s.cache_creation_tokens,
                     cost_usd=s.cost_usd,
+                    ended_at=s.ended_at,
                 )
                 for s in journal_steps
             ]
