@@ -33,9 +33,9 @@ max_concurrent_reviews = 1
 poll_interval_seconds = 30
 
 [phase]
-# build: fast feature work, narrow reviews. maintain: full review depth.
-current = "build"
-build_review_rounds = 2
+# pilot: fast feature work, narrow reviews. maintain: full review depth.
+current = "pilot"
+pilot_review_rounds = 2
 maintain_review_rounds = 4
 
 [fast_track]

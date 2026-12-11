@@ -68,11 +68,12 @@ class ProgressReporter:
             return
         print(message, file=sys.stderr, flush=True)
 
-    def banner(self, title: str, *, goal: str, runtime: str = "") -> None:
+    def banner(self, title: str, *, goal: str, runtime: str = "", phase: str = "") -> None:
         if not self.enabled:
             return
         rt_part = f" [runtime: {runtime}]" if runtime else ""
-        self.emit(f"==> {title}{rt_part}")
+        phase_part = f" [phase: {phase}]" if phase else ""
+        self.emit(f"==> {title}{rt_part}{phase_part}")
         self.emit(f"    Goal: {goal}")
 
     def info(self, message: str) -> None:

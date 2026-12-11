@@ -14,7 +14,7 @@ description: Review depth, finding severities, and the merge gate for reviews.
   silently wrong verdict (gate result, coverage, exit code), no write outside the workspace.
   Imprecise diagnostics (line numbers, message text) are acceptable.
 
-Phase `build` narrows the blockers and the re-reviews. Rule `05-project-phase.md` then
+Phase `pilot` narrows the blockers and the re-reviews. Rule `05-project-phase.md` then
 overrides the severities and the re-review text below. Phase `maintain` uses this rule as is.
 
 ## Severities

@@ -8,7 +8,7 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 - Run `leitwerk guide` once per session. It is the workflow handbook.
 - Drive all work through Leitwerk roles. Never write implementation code yourself (Author != Verifier != Merger).
 - Never merge a PR.
-- Respect the project phase (`leitwerk phase`: `build` or `maintain`). Switching it is a human decision.
+- Respect the project phase (`leitwerk phase`: `pilot` or `maintain`). Switching it is a human decision and needs a passed `leitwerk gate pilot-exit`.
 - On `gate:decision` (exit code 5), the human chooses: merge with follow-up, or one targeted fix.
 
 ## Layout and Boundaries
@@ -38,7 +38,8 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Open the HTML status report (progress, board, traceability, KPIs): `leitwerk dashboard --open`
 - Bootstrap stack skills: `leitwerk bootstrap-skills`
 - Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
-- Show or switch the project phase (`build` / `maintain`): `leitwerk phase`
+- Pilot exit gate (full review of main, required before `maintain`): `leitwerk gate pilot-exit`
+- Show or switch the project phase (`pilot` / `maintain`): `leitwerk phase`
 - Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`
 - Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
 - Build layered project containers: `leitwerk build-containers`

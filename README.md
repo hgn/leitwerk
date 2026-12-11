@@ -28,7 +28,7 @@ Leitwerk is **primarily designed and optimized for new projects (Path A)**. Adop
 
 ```bash
 # 1. Install the Leitwerk CLI once (or run directly via uvx)
-uv tool install git+https://github.com/hgn/leitwerk@v0.9.0
+uv tool install git+https://github.com/hgn/leitwerk@v0.10.0
 
 # 2. Initialize a new repository and bootstrap Leitwerk (pure Python, no shell scripts)
 mkdir my-project && cd my-project
@@ -227,7 +227,7 @@ your-project/                       # Branch: main
 ├── .agents/                        # Managed core rules/roles/skills + your project-specific skills
 │   ├── rules/                      # 4 always-on base rules (<= 50 lines/file)
 │   ├── roles/                      # 11 role cards (YAML mounts + skills, <= 40 lines)
-│   └── skills/<name>/SKILL.md      # 23 core skills + project stack/security/testing skills
+│   └── skills/<name>/SKILL.md      # 24 core skills + project stack/security/testing skills
 ├── .github/                        # Issue forms, CODEOWNERS, thin reusable workflow wrappers
 ├── .leitwerk/                      # Project config (implementation.toml, fitness.toml, roles.toml,
 │                                   # budgets.toml, ratchet.json), registries, Containerfiles
@@ -438,24 +438,51 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
 
-### Project Phase
+### Project Phases: pilot and maintain
 
-A project is in phase `build` or `maintain`. New projects start in `build`. Reviews of a new project never converge when the reviewer hunts every exotic edge case, so `build` keeps them narrow:
+**Why phases exist.** In the first weeks of a project the architecture is not settled. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So a project has a phase, and the phase sets how deep the review goes.
 
-| | `build` | `maintain` |
+**`pilot`** is the first phase, and every new project starts in it. The goal is to build features fast and to make them work flawlessly for real use. The reviewer goes over everything with a light touch. It checks that each acceptance criterion and `REQ-*` behavior works end to end for realistic input, that the happy paths and the error paths a normal user hits are correct, and that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it notices by the way are listed as `major` or `minor` findings and land in one follow-up issue labeled `deferred`. That issue list is the hardening backlog.
+
+**`maintain`** is the full-rigor phase for a project that works. Safety guarantees for any input are blockers, re-reviews are full, and the review round limit is higher.
+
+| | `pilot` | `maintain` |
 | :--- | :--- | :--- |
+| Goal | Fast features that work for real use | Full rigor, hardening |
 | Blockers | Missing acceptance criterion or `REQ-*` behavior, crash or hang on realistic input, security problem, failing build or tests | Also safety guarantees for any input |
+| Corner cases | Not hunted. `major` or `minor`, filed as `deferred` | Blockers if they break a guarantee |
 | Re-review | Delta only | Full |
-| Review rounds | `build_review_rounds` (2) | `maintain_review_rounds` (4) |
-| Test authors | Acceptance criteria and spec examples | Plus boundary cases |
+| Review rounds | `pilot_review_rounds` (2) | `maintain_review_rounds` (4) |
+| Test authors | Acceptance criteria, spec examples, normal error paths | Plus boundary and exotic cases |
+| API stability | Plays no role: breaking changes are free, no shims, aliases or migration code, and the reviewer never flags a break | A break of a public interface is a blocker unless an accepted ADR or a spec change authorizes it, and it needs a migration note |
 
-`leitwerk phase` shows the phase, `leitwerk phase maintain` switches it (a human decision; commit `budgets.toml` afterwards). The switch lists the open issues labeled `deferred`, the hardening backlog that review follow-ups fill. When the review round limit is reached with blockers left, `leitwerk ticket` labels the issue and PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator merges with a follow-up (only if no blocker concerns a missing acceptance criterion) or orders one targeted fix. `leitwerk status` and the dashboard show the phase.
+**The pilot exit gate.** Rigor is not skipped, it is paid back at the end of the pilot. The switch to `maintain` is a human decision, and it is enforced by `leitwerk gate pilot-exit`. There is no bypass flag. The gate works in this order:
+
+1. All feature slices (`type:slice`) must be closed. No issue may be labeled `deferred`: each one is closed, or a human relabels it `accepted` to accept the risk. Accepted issues are listed in the report.
+2. The reviewer runs one big full review of the current `main` with the skill `review-pilot-exit`: the whole codebase against all `HLR-*` and `REQ-*`, the acceptance criteria of all closed slices, the spec examples, `tests/component` and `tests/scenarios`, the architecture fitness checks, and robustness on exotic input. It uses the `maintain` depth.
+3. Each blocker becomes its own issue `[DEFECT] Pilot exit: <finding id>`. Majors and minors go into one issue `[DEFECT] Pilot exit follow-ups`. Both carry the label `pilot-exit`.
+4. The result is recorded as a comment on the issue `[GATE] Pilot exit review`, with a marker line (`<!-- leitwerk:pilot-exit sha=<sha> verdict=ok|changes_requested -->`).
+
+The command exits with `0` only if the preconditions hold and the verdict is `ok`. `leitwerk phase maintain` then checks again: the preconditions still hold, and the latest marker says `ok` for the current `origin/main`. Any later commit on `main` makes the review stale, and the gate has to run again. Switching back to `pilot` is allowed at any time (for example to start a larger new feature track), but it prints a warning. The next switch to `maintain` needs a fresh gate on the then current `main`: an old `ok` marker is for an older SHA and does not count.
+
+**Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then chooses: merge with a follow-up (only if no blocker concerns a missing acceptance criterion), or order one targeted fix of the listed blockers followed by one more review. Remove the label when done.
+
+**Typical lifecycle.**
+
+```text
+leitwerk init              # new project starts in pilot
+leitwerk ticket --issue N  # slices, light reviews, deferred follow-ups, gate:decision if needed
+leitwerk gate pilot-exit   # all slices closed, deferred cleared, big full review of main
+leitwerk phase maintain    # human decision, only after the gate passed
+```
+
+`leitwerk phase` shows the phase and `leitwerk phase maintain` switches it (commit `budgets.toml` afterwards). The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in `leitwerk status`, and as a badge in the dashboard (with the gate state while in `pilot`). `leitwerk upgrade` renames the `build` phase of v0.9.0 projects to `pilot`.
 
 ---
 
 ## 10. Guided Stack and Domain Skill Onboarding
 
-Leitwerk ships with **23 core skills** (`.agents/skills/`), including **`token-efficiency`** and **`bootstrap-skills`**. Once your first architecture ADR chooses the implementation language and stack, run:
+Leitwerk ships with **24 core skills** (`.agents/skills/`), including **`token-efficiency`** and **`bootstrap-skills`**. Once your first architecture ADR chooses the implementation language and stack, run:
 
 ```bash
 leitwerk bootstrap-skills

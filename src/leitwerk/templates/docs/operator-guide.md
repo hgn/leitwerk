@@ -56,20 +56,47 @@ in one issue, `[DEFECT] Review follow-ups for #N`. Plan that issue as normal wor
 
 ## Project phase
 
-A project is in phase `build` or `maintain` (`leitwerk phase`, see `[phase]` in
+A project is in phase `pilot` or `maintain` (`leitwerk phase`, see `[phase]` in
 `.leitwerk/config/budgets.toml`). `leitwerk status` shows it.
 
-- `build`: fast feature work. A blocker is only a missing acceptance criterion or `REQ-*`
-  behavior for realistic input, a crash or hang on realistic input, a security problem, or a
-  failing build or test. Exotic input gives `major` or `minor` findings. Re-reviews are delta
-  reviews. Test authors cover acceptance criteria and spec examples. The loop allows
-  `build_review_rounds` reviews (default 2).
+- `pilot`: build features fast and make them work flawlessly for real use. The reviewer goes over
+  everything with a light touch. It checks that each acceptance criterion and `REQ-*` behavior
+  works for realistic input, that the happy paths and the normal error paths are correct, and
+  that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it notices
+  by the way are `major` or `minor` findings and land in the `deferred` follow-up. A blocker is
+  only a missing acceptance criterion or `REQ-*` behavior, a crash or hang on realistic input, a
+  security problem, or a failing build or test. Re-reviews are delta reviews. Test authors cover
+  acceptance criteria, spec examples and normal error paths. The loop allows
+  `pilot_review_rounds` reviews (default 2).
 - `maintain`: full review depth and `maintain_review_rounds` reviews (default 4). Test authors
-  add boundary cases.
+  add boundary cases. Breaking a public interface (library API, CLI, file and config formats,
+  exit codes, documented output formats) is a blocker unless an accepted ADR or a spec change
+  authorizes it. Such a change needs a migration note.
 
-New projects start in `build`. Switching the phase is a human decision. Ask the human, then run
-`leitwerk phase maintain` and commit `.leitwerk/config/budgets.toml`. The switch prints the open
-issues labeled `deferred`. These are the hardening backlog.
+In `pilot`, API stability plays no role. Breaking changes are free. There are no deprecation
+shims, compatibility layers, aliases or migration code, and the reviewer never flags a
+compatibility break.
+
+New projects start in `pilot`. Switching to `maintain` is a human decision, and it is only
+possible after the pilot exit gate:
+
+1. Close all feature slices. Close each `deferred` issue, or let the human relabel it
+   `accepted` (the human accepts the risk).
+2. Run `leitwerk gate pilot-exit` on a clean checkout of the current `main`. The reviewer does a
+   full review of the whole codebase (skill `review-pilot-exit`). Each blocker becomes an issue
+   `[DEFECT] Pilot exit: <id>`. Majors and minors go into `[DEFECT] Pilot exit follow-ups`. The
+   result is recorded in the issue `[GATE] Pilot exit review`. Exit code 0 means it passed.
+3. If it did not pass, fix the blockers, merge, and run the gate again.
+4. Ask the human. Then run `leitwerk phase maintain` and commit `.leitwerk/config/budgets.toml`.
+   The command refuses unless the latest recorded review is `ok` for the current `origin/main`.
+   There is no force flag.
+
+Switching back to `pilot` is allowed at any time, for example to start a larger new feature
+track. It prints a warning. The next switch to `maintain` needs a new gate on the then current
+`main`, because an old `ok` review is for an older SHA.
+
+The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in
+`leitwerk status` and as a badge in the dashboard.
 
 ## Handle gate:decision
 

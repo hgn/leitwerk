@@ -3426,7 +3426,7 @@ def _set_budget_phase(project: Path, phase: str | None = None) -> Path:
     path = project / ".leitwerk/config/budgets.toml"
     if phase is not None:
         path.write_text(
-            path.read_text(encoding="utf-8").replace('current = "build"', f'current = "{phase}"'),
+            path.read_text(encoding="utf-8").replace('current = "pilot"', f'current = "{phase}"'),
             encoding="utf-8",
         )
     return path
@@ -3438,15 +3438,23 @@ def test_phase_config_defaults_and_validation(demo_project: Path) -> None:
     from leitwerk.models import PhaseConfig
 
     cfg = load_budgets_config(demo_project).phase
-    assert (cfg.current, cfg.build_review_rounds, cfg.maintain_review_rounds) == ("build", 2, 4)
+    assert (cfg.current, cfg.pilot_review_rounds, cfg.maintain_review_rounds) == ("pilot", 2, 4)
     assert cfg.review_rounds == 2
     assert PhaseConfig(current="maintain").review_rounds == 4
-    for bad in ({"current": "ship"}, {"build_review_rounds": 0}, {"maintain_review_rounds": 11}):
+    for bad in (
+        {"current": "ship"},
+        {"current": "build"},
+        {"pilot_review_rounds": 0},
+        {"maintain_review_rounds": 11},
+    ):
         with pytest.raises(ValidationError):
             PhaseConfig(**bad)
 
 
-def test_phase_cli_shows_and_switches_without_touching_formatting(demo_project: Path) -> None:
+def test_phase_cli_shows_and_switches_without_touching_formatting(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
     budgets = _set_budget_phase(demo_project)
     before = budgets.read_text(encoding="utf-8")
     runner = CliRunner()
@@ -3454,19 +3462,20 @@ def test_phase_cli_shows_and_switches_without_touching_formatting(demo_project: 
 
     shown = runner.invoke(cli_app, ["phase", *root])
     assert shown.exit_code == 0, shown.output
-    assert "Project phase: build" in shown.stdout
+    assert "Project phase: pilot" in shown.stdout
     assert "blocker" in shown.stdout
 
     switched = runner.invoke(cli_app, ["phase", "maintain", "--no-github", *root])
     assert switched.exit_code == 0, switched.output
     assert "maintain" in switched.stdout
     after = budgets.read_text(encoding="utf-8")
-    assert after == before.replace('current = "build"', 'current = "maintain"')
+    assert after == before.replace('current = "pilot"', 'current = "maintain"')
     assert after.count("\n\n") == before.count("\n\n")
     assert load_budgets_config(demo_project).phase.current == "maintain"
 
-    back = runner.invoke(cli_app, ["phase", "build", *root])
+    back = runner.invoke(cli_app, ["phase", "pilot", *root])
     assert back.exit_code == 0, back.output
+    assert "WARNING: back to pilot" in back.output
     assert budgets.read_text(encoding="utf-8") == before
 
     bad = runner.invoke(cli_app, ["phase", "ship", *root])
@@ -3476,6 +3485,7 @@ def test_phase_cli_shows_and_switches_without_touching_formatting(demo_project: 
 def test_phase_switch_to_maintain_lists_deferred_issues(
     monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
     monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(
         "leitwerk.cli.list_deferred_issues",
@@ -3489,9 +3499,15 @@ def test_phase_switch_to_maintain_lists_deferred_issues(
 
 def test_status_and_dashboard_show_phase(demo_project: Path) -> None:
     snap = collect_project_snapshot(demo_project, include_github=False)
-    assert snap.project_phase == "build"
-    assert "Project phase: build" in format_status_text(snap)
-    assert "Project phase: build" in render_dashboard_html(snap)
+    assert snap.project_phase == "pilot"
+    assert "Project phase: pilot" in format_status_text(snap)
+    html = render_dashboard_html(snap)
+    assert 'class="phase phase-pilot"' in html
+    assert "Pilot exit gate" in html
+    assert "Not available without GitHub" in html
+    html = render_dashboard_html(dataclasses.replace(snap, project_phase="maintain"))
+    assert 'class="phase phase-maintain"' in html
+    assert "Pilot exit gate" not in html
 
 
 def test_upgrade_adds_phase_table_to_old_budgets(demo_project: Path) -> None:
@@ -3499,13 +3515,13 @@ def test_upgrade_adds_phase_table_to_old_budgets(demo_project: Path) -> None:
     old = budgets.read_text(encoding="utf-8").split("[phase]")[0].rstrip("\n") + "\n"
     budgets.write_text(old, encoding="utf-8")
     assert "[phase]" not in old
-    assert load_budgets_config(demo_project).phase.current == "build"
+    assert load_budgets_config(demo_project).phase.current == "pilot"
 
     report = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
     assert any("[phase]" in n for n in report.notes)
     text = budgets.read_text(encoding="utf-8")
     assert text.startswith(old)
-    assert 'current = "build"' in text
+    assert 'current = "pilot"' in text
     assert (demo_project / ".agents/rules/05-project-phase.md").is_file()
 
     again = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
@@ -3521,7 +3537,7 @@ def test_reviewer_phase_prompt_has_phase_round_and_previous_blockers() -> None:
     prompt = reviewer_phase_prompt(
         PhaseConfig(), round_no=2, round_limit=2, previous_blockers=[blocker]
     )
-    assert "Project phase: build" in prompt
+    assert "Project phase: pilot" in prompt
     assert "Review round: 2 of 2." in prompt
     assert "F3 at a.py:1: no output" in prompt
     assert "Review round" not in reviewer_phase_prompt(PhaseConfig(current="maintain"))
@@ -3557,7 +3573,7 @@ def test_run_reviewer_prompt_includes_phase(
     )
     assert res.exit_code == 0, res.output
     assert prompts[0].startswith("go")
-    assert "Project phase: build" in prompts[0]
+    assert "Project phase: pilot" in prompts[0]
 
 
 def _patch_ticket_github(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -3620,7 +3636,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     assert halted == []
     assert roles_run.count("reviewer") == 2
     assert roles_run.count("implementer") == 2
-    assert "Project phase: build" in review_prompts[0]
+    assert "Project phase: pilot" in review_prompts[0]
     assert "Review round: 1 of 2." in review_prompts[0]
     assert "Previous blockers" not in review_prompts[0]
     assert "Review round: 2 of 2." in review_prompts[1]
@@ -3628,7 +3644,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     assert "F1" not in review_prompts[1]
     assert len(marked) == 1
     issue, pr, blockers, limit, phase = marked[0]
-    assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "build")
+    assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "pilot")
     assert len(blockers) == 1
     assert blockers[0].startswith("F3")
     assert "GATE DECISION" in res.output
@@ -3685,7 +3701,7 @@ def test_mark_gate_decision_labels_issue_and_pr_and_comments(
 
     monkeypatch.setattr(github, "_run_gh", fake_gh)
     github.mark_gate_decision(
-        tmp_path, "7", "https://x/pull/9", ["F3: broken"], round_limit=2, phase="build"
+        tmp_path, "7", "https://x/pull/9", ["F3: broken"], round_limit=2, phase="pilot"
     )
     assert calls[0][:3] == ["label", "create", "gate:decision"]
     assert ["issue", "edit", "7", "--add-label", "gate:decision"] in calls
@@ -3731,3 +3747,338 @@ def test_phase_rule_fits_line_cap_and_templates_mention_phase() -> None:
         "utf-8"
     )
     assert "leitwerk phase" in (TEMPLATES / "docs/operator-guide.md").read_text("utf-8")
+
+
+LEGACY_PHASE = (
+    "[phase]\n# build: fast feature work, narrow reviews. maintain: full review depth.\n"
+    'current   =   "build"   # keep this comment\nbuild_review_rounds = 3\n'
+    "maintain_review_rounds = 4\n"
+)
+
+
+def test_upgrade_migrates_legacy_build_phase_and_keeps_formatting(demo_project: Path) -> None:
+    budgets = _set_budget_phase(demo_project)
+    head = budgets.read_text(encoding="utf-8").split("[phase]")[0]
+    budgets.write_text(f"{head}{LEGACY_PHASE}\n# tail\n", encoding="utf-8")
+    with pytest.raises(Exception, match="build"):
+        load_budgets_config(demo_project)
+
+    report = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
+    assert any("`build` to `pilot`" in n for n in report.notes)
+    text = budgets.read_text(encoding="utf-8")
+    assert 'current   =   "pilot"   # keep this comment\npilot_review_rounds = 3\n' in text
+    assert "# pilot: fast feature work" in text
+    assert text.endswith("\n# tail\n")
+    assert "build_review" not in text
+    cfg = load_budgets_config(demo_project).phase
+    assert (cfg.current, cfg.pilot_review_rounds) == ("pilot", 3)
+
+    again = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
+    assert not any("`build`" in n for n in again.notes)
+    assert budgets.read_text(encoding="utf-8") == text
+
+
+SHA = "a" * 40
+OTHER_SHA = "b" * 40
+
+
+class PilotGh:
+    """Stands in for gh: issue lists by (state, label), tracking issue comments, a call log."""
+
+    def __init__(self) -> None:
+        self.lists: dict[tuple[str, str], list[dict]] = {}
+        self.comments: list[dict] = []
+        self.tracking = True
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        self.calls.append(args)
+        out = ""
+        if args[:2] == ["issue", "list"]:
+            state, label = args[3], args[5]
+            rows = list(self.lists.get((state, label), []))
+            if label == "pilot-exit" and self.tracking:
+                rows.append({"number": 9, "title": "[GATE] Pilot exit review", "state": "OPEN"})
+            out = json.dumps(rows)
+        elif args[:2] == ["issue", "view"]:
+            out = json.dumps({"comments": self.comments})
+        elif args[:2] == ["issue", "create"]:
+            out = "https://github.com/o/r/issues/31\n"
+        return GhResult(ok=True, stdout=out, stderr="")
+
+    def created_titles(self) -> list[str]:
+        return [c[c.index("--title") + 1] for c in self.calls if c[:2] == ["issue", "create"]]
+
+
+def marker_comment(sha: str, verdict: str, assoc: str = "OWNER") -> dict:
+    body = f"<!-- leitwerk:pilot-exit sha={sha} verdict={verdict} -->\nsummary"
+    return {"body": body, "authorAssociation": assoc}
+
+
+@pytest.fixture
+def pilot_gh(monkeypatch: pytest.MonkeyPatch) -> PilotGh:
+    fake = PilotGh()
+    monkeypatch.setattr("leitwerk.pilotexit._run_gh", fake)
+    monkeypatch.setattr("leitwerk.github._run_gh", fake)
+    monkeypatch.setattr("leitwerk.pilotexit.origin_main_sha", lambda _r, **_k: SHA)
+    monkeypatch.setattr("leitwerk.cli.origin_main_sha", lambda _r: SHA)
+    return fake
+
+
+def test_marker_parsing_takes_latest_trusted_marker() -> None:
+    from leitwerk.pilotexit import latest_marker, parse_marker
+
+    assert parse_marker("no marker here") is None
+    assert parse_marker("<!-- leitwerk:pilot-exit sha=abc verdict=ok -->") is None
+    assert parse_marker(marker_comment(SHA, "ok")["body"]) == (SHA, "ok")
+    comments = [
+        marker_comment(SHA, "changes_requested"),
+        marker_comment(OTHER_SHA, "ok"),
+        marker_comment(SHA, "ok", assoc="NONE"),
+    ]
+    assert latest_marker(comments) == (OTHER_SHA, "ok")
+    assert latest_marker([marker_comment(SHA, "ok", assoc="NONE")]) is None
+
+
+def test_preconditions_block_on_open_slices_and_deferred(pilot_gh: PilotGh, tmp_path: Path) -> None:
+    from leitwerk.pilotexit import check_preconditions
+
+    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "Slice"}]
+    pilot_gh.lists[("open", "deferred")] = [{"number": 4, "title": "Hardening"}]
+    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
+    pre = check_preconditions(tmp_path)
+    assert not pre.ok
+    assert len(pre.missing()) == 2
+    assert pre.accepted == [("5", "Risk")]
+    pilot_gh.lists.clear()
+    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
+    assert check_preconditions(tmp_path).ok
+
+
+@pytest.mark.parametrize(
+    ("comments", "deferred", "expected"),
+    [
+        ([], False, "No pilot exit review is recorded"),
+        ([marker_comment(SHA, "changes_requested")], False, "did not pass"),
+        ([marker_comment(OTHER_SHA, "ok")], False, "but origin/main is"),
+        ([marker_comment(SHA, "ok", assoc="NONE")], False, "No pilot exit review is recorded"),
+        ([marker_comment(SHA, "ok")], True, "labeled `deferred`"),
+    ],
+)
+def test_phase_maintain_refuses(
+    pilot_gh: PilotGh, demo_project: Path, comments: list[dict], deferred: bool, expected: str
+) -> None:
+    pilot_gh.comments = comments
+    if deferred:
+        pilot_gh.lists[("open", "deferred")] = [{"number": 4, "title": "Hardening"}]
+    before = _set_budget_phase(demo_project).read_text(encoding="utf-8")
+    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1, res.output
+    assert expected in res.output
+    assert "leitwerk gate pilot-exit" in res.output
+    assert (demo_project / ".leitwerk/config/budgets.toml").read_text(encoding="utf-8") == before
+
+
+def test_phase_maintain_refuses_without_tracking_issue(
+    pilot_gh: PilotGh, demo_project: Path
+) -> None:
+    pilot_gh.tracking = False
+    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+    assert "No pilot exit review is recorded" in res.output
+
+
+def test_phase_maintain_succeeds_after_passed_gate(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
+    pilot_gh.comments = [marker_comment(OTHER_SHA, "changes_requested"), marker_comment(SHA, "ok")]
+    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
+    assert res.exit_code == 0, res.output
+    assert load_budgets_config(demo_project).phase.current == "maintain"
+
+
+def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict) -> list[str]:
+    seen: list[str] = []
+
+    def fake_run_role(_root: Path, role: str, prompt: str, **kw: object) -> tuple:
+        seen.append(f"{role}:{kw.get('skill')}")
+        return payload, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
+    monkeypatch.setattr("leitwerk.cli._pilot_exit_evidence", lambda _r: ["- fitness: OK"])
+    return seen
+
+
+def test_gate_pilot_exit_stops_on_open_slice_without_review(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    seen = _fake_reviewer(monkeypatch, {})
+    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "Slice"}]
+    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+    assert "Feature slice #3 is still open" in res.output
+    assert seen == []
+    assert pilot_gh.created_titles() == []
+
+
+def test_gate_pilot_exit_ok_records_marker_and_lists_accepted(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    payload = {
+        "status": "ok",
+        "stage1_spec_ok": True,
+        "stage2_quality_ok": True,
+        "summary": "All good.",
+        "findings": [FOLLOWUP_FINDINGS[0]],
+    }
+    seen = _fake_reviewer(monkeypatch, payload)
+    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
+    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
+    assert res.exit_code == 0, res.output
+    assert seen == ["reviewer:review-pilot-exit"]
+    assert "ACCEPTED RISK: #5 Risk" in res.output
+    assert pilot_gh.created_titles() == ["[DEFECT] Pilot exit follow-ups"]
+    comment = next(c for c in pilot_gh.calls if c[:3] == ["issue", "comment", "9"])[-1]
+    assert f"<!-- leitwerk:pilot-exit sha={SHA} verdict=ok -->" in comment
+    assert "#5 Risk" in comment
+    assert next(c for c in pilot_gh.calls if c[:2] == ["label", "create"])[:3] == [
+        "label",
+        "create",
+        "pilot-exit",
+    ]
+
+
+def test_gate_pilot_exit_files_each_blocker_and_fails(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    def finding(fid: str, severity: str) -> dict:
+        return {
+            "id": fid,
+            "stage": "code-quality",
+            "severity": severity,
+            "location": "a.py:1",
+            "rule_or_req": "REQ-1",
+            "expected": "x",
+            "actual": "y",
+        }
+
+    payload = {
+        "status": "changes_requested",
+        "stage1_spec_ok": False,
+        "stage2_quality_ok": True,
+        "summary": "Blockers.",
+        "findings": [finding("F1", "blocker"), finding("F2", "blocker"), finding("F3", "minor")],
+    }
+    _fake_reviewer(monkeypatch, payload)
+    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1, res.output
+    assert pilot_gh.created_titles() == [
+        "[DEFECT] Pilot exit: F1",
+        "[DEFECT] Pilot exit: F2",
+        "[DEFECT] Pilot exit follow-ups",
+    ]
+    comment = next(c for c in pilot_gh.calls if c[:3] == ["issue", "comment", "9"])[-1]
+    assert f"sha={SHA} verdict=changes_requested" in comment
+
+
+def test_gate_pilot_exit_rejects_blocker_with_ok_status() -> None:
+    from leitwerk.pilotexit import verdict_of
+
+    payload = {
+        "status": "ok",
+        "stage1_spec_ok": True,
+        "stage2_quality_ok": True,
+        "findings": [{"severity": "blocker"}],
+    }
+    assert verdict_of(payload) == "changes_requested"
+
+
+def test_gate_pilot_exit_needs_current_main_checkout(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    seen = _fake_reviewer(monkeypatch, {})
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: OTHER_SHA)
+    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+    assert "origin/main" in res.output
+    assert seen == []
+
+
+def test_pilot_exit_skill_role_and_labels() -> None:
+    import tomllib
+
+    skill = TEMPLATES / "agents/skills/review-pilot-exit"
+    cap = tomllib.loads((TEMPLATES / "config/budgets.toml").read_text("utf-8"))["line_limits"]
+    assert len((skill / "SKILL.md").read_text("utf-8").splitlines()) <= cap["skill_md"]
+    assert json.loads((skill / "schema.json").read_text("utf-8"))["required"]
+    assert "review-pilot-exit" in (TEMPLATES / "agents/roles/reviewer.md").read_text("utf-8")
+    from leitwerk.github import FACTORY_LABELS
+
+    names = {n for n, _c, _d in FACTORY_LABELS}
+    assert {"pilot-exit", "accepted", "deferred", "gate:decision"} <= names
+    for doc in ("docs/operator-guide.md", "root/AGENTS.md"):
+        assert "pilot-exit" in (TEMPLATES / doc).read_text("utf-8")
+    assert len((TEMPLATES / "root/AGENTS.md").read_text("utf-8").splitlines()) <= cap["agents_md"]
+
+
+def test_phase_switch_both_ways_needs_fresh_gate_after_maintain(
+    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
+    runner = CliRunner()
+    args = ["--repo-root", str(demo_project)]
+    pilot_gh.comments = [marker_comment(SHA, "ok")]
+    assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
+    assert load_budgets_config(demo_project).phase.current == "maintain"
+
+    back = runner.invoke(cli_app, ["phase", "pilot", *args])
+    assert back.exit_code == 0, back.output
+    assert "WARNING" in back.output
+    assert load_budgets_config(demo_project).phase.current == "pilot"
+
+    # main moved on during the new feature track: the old ok marker is stale
+    monkeypatch.setattr("leitwerk.pilotexit.origin_main_sha", lambda _r, **_k: OTHER_SHA)
+    stale = runner.invoke(cli_app, ["phase", "maintain", *args])
+    assert stale.exit_code == 1
+    assert "but origin/main is" in stale.output
+    assert load_budgets_config(demo_project).phase.current == "pilot"
+
+    pilot_gh.comments.append(marker_comment(OTHER_SHA, "ok"))
+    assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
+    assert load_budgets_config(demo_project).phase.current == "maintain"
+
+
+def test_banner_and_run_header_show_phase(
+    capsys: pytest.CaptureFixture[str], demo_project: Path
+) -> None:
+    from leitwerk.progress import ProgressReporter
+
+    ProgressReporter().banner("Issue #4: Demo", goal="g", runtime="bwrap", phase="pilot")
+    assert "==> Issue #4: Demo [runtime: bwrap] [phase: pilot]" in capsys.readouterr().err
+    res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
+    assert "==> Gate ticket [phase: pilot]" in res.output
+    res = CliRunner().invoke(
+        cli_app, ["run", "reviewer", "--prompt", "x", "--dry-run", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 0, res.output
+
+
+def test_pilot_gate_state_lines_summarize_gate(pilot_gh: PilotGh, tmp_path: Path) -> None:
+    from leitwerk.pilotexit import gate_state_lines
+
+    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "S"}]
+    pilot_gh.comments = [marker_comment(SHA, "ok")]
+    lines = gate_state_lines(tmp_path)
+    assert lines[0] == "Open feature slices: 1"
+    assert "ok for" in lines[2]
+
+
+def test_compat_rules_per_phase_in_templates() -> None:
+    rule = (TEMPLATES / "agents/rules/05-project-phase.md").read_text("utf-8")
+    assert "API stability plays no role" in rule
+    assert "Breaking a public interface is a `blocker`" in rule
+    for skill in ("review-pr", "implement-ticket"):
+        text = (TEMPLATES / f"agents/skills/{skill}/SKILL.md").read_text("utf-8")
+        assert "pilot" in text and "maintain" in text

@@ -1,11 +1,11 @@
 ---
 role: reviewer
 trigger: Pull request created or updated
-mount_ro: [specs, implementation, tests/component]
+mount_ro: [specs, implementation, tests/component, tests/scenarios]
 mount_rw: []
 hidden: [holdout]
 network: unrestricted
-skills: [review-pr, token-efficiency]
+skills: [review-pr, review-pilot-exit, token-efficiency]
 ---
 
 # Role: PR Reviewer (Second Model)

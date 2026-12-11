@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,8 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("gate:human-decision", "d4c5f9", "Waiting on a human gate decision"),
     ("gate:decision", "d4c5f9", "Review round limit reached; operator decides how to proceed"),
     ("deferred", "ededed", "Non-blocking review finding, part of the hardening backlog"),
+    ("pilot-exit", "0e8a16", "Pilot exit review: gate, findings and tracking issue"),
+    ("accepted", "c5def5", "Deferred finding whose risk a human accepted"),
     ("run:agent", "c2e0c6", "Trigger isolated agent container run"),
     ("role:implementer", "c5def5", "PR opened by implementer role"),
     ("severity:escape", "d93f0b", "Escaped defect; escape analysis required"),
@@ -70,13 +73,15 @@ def init_github_labels(repo_root: Path) -> list[str]:
 
 
 def ensure_label(repo_root: Path, name: str) -> None:
-    """Create a factory label when it is missing (idempotent)."""
+    """Create a factory label when it is missing (idempotent). Raises RuntimeError on failure."""
     for label, color, desc in FACTORY_LABELS:
         if label == name:
-            _run_gh(
+            res = _run_gh(
                 ["label", "create", name, "--color", color, "--description", desc, "--force"],
                 cwd=repo_root,
             )
+            if not res.ok:
+                raise RuntimeError(f"cannot create label '{name}': {res.stderr.strip()}")
             return
     raise ValueError(f"unknown factory label '{name}'.")
 
@@ -114,7 +119,10 @@ def mark_gate_decision(
     phase: str,
 ) -> None:
     """Park a ticket whose review rounds ran out: label issue and PR, comment, keep PR open."""
-    ensure_label(repo_root, "gate:decision")
+    try:
+        ensure_label(repo_root, "gate:decision")
+    except RuntimeError as exc:
+        print(f"WARNING: {exc}", file=sys.stderr)
     _run_gh(
         [
             "issue",

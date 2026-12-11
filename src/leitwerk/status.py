@@ -28,6 +28,7 @@ from leitwerk.models import (
     RequirementsFile,
     strip_ticket_prefix,
 )
+from leitwerk.pilotexit import gate_state_lines
 
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
 _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
@@ -83,7 +84,8 @@ class ProjectSnapshot:
     github_connected: bool = False
     runtime_backend: str = "podman"
     flight_level: str = "manual"
-    project_phase: str = "build"
+    project_phase: str = "pilot"
+    pilot_exit_lines: list[str] = field(default_factory=list)
     flight_max_parallel: int = 1
 
 
@@ -304,7 +306,7 @@ def collect_project_snapshot(
     runtime_backend = "podman"
     flight_level = "manual"
     flight_parallel = 1
-    project_phase = "build"
+    project_phase = "pilot"
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
         b_cfg = load_budgets_config(repo_root)
         runtime_backend = b_cfg.container.runtime
@@ -330,8 +332,11 @@ def collect_project_snapshot(
 
     gh_connected = False
     tickets: list[TicketStatus] = []
+    pilot_exit_lines: list[str] = []
     if include_github:
         gh_connected, raw_issues, pr_by_issue = _fetch_github_slices_and_prs(repo_root)
+        if gh_connected and project_phase == "pilot":
+            pilot_exit_lines = gate_state_lines(repo_root)
         for item in sorted(raw_issues, key=lambda x: int(x["number"])):
             num = str(item["number"])
             labels = {str(lbl["name"]) for lbl in item.get("labels", [])}
@@ -414,6 +419,7 @@ def collect_project_snapshot(
         runtime_backend=runtime_backend,
         flight_level=flight_level,
         project_phase=project_phase,
+        pilot_exit_lines=pilot_exit_lines,
         flight_max_parallel=flight_parallel,
     )
 
@@ -444,6 +450,9 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel}) | "
         f"Project phase: {snap.project_phase}",
     ]
+
+    if snap.pilot_exit_lines:
+        lines.append("Pilot exit gate: " + "; ".join(snap.pilot_exit_lines))
 
     if snap.hlrs:
         lines.append("")

@@ -19,7 +19,7 @@ description: >-
    - invalid inputs and exact error exit codes,
    - deterministic output (repeat run gives byte-identical results).
    *Done when:* 100% of component-level requirements have at least one tagged test covering all 4 cases.
-   Scope by project phase (the prompt names it). In `build`, cover acceptance criteria and spec examples, with no edge-case matrix. In `maintain`, add the boundary and invalid input cases.
+   Scope by project phase (the prompt names it). In `pilot`, cover acceptance criteria, spec examples and the error paths a normal user hits, so that features work flawlessly for real use. Write no edge-case matrix and no exotic input probes. In `maintain`, add the boundary and invalid input cases.
 4. Run `verification-before-completion` (test collection, lint, hyphenated filenames).
 
 ## Red Flags

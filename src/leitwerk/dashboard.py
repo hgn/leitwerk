@@ -805,6 +805,11 @@ tbody th { font-weight:600; }
 .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
 tr.group th { background:#E4E9EF; font-size:11px; letter-spacing:0.05em; text-transform:uppercase;
   color:var(--accent); }
+.phase { display:inline-block; margin-left:12px; padding:2px 12px; border-radius:12px;
+  font-size:14px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase;
+  vertical-align:middle; border:1px solid; }
+.phase-pilot { background:#FFF3D6; color:#7A4B00; border-color:#D9A441; }
+.phase-maintain { background:#DDEFE3; color:#14532D; border-color:#4C9A6A; }
 .badge { display:inline-block; padding:1px 8px; border:1px solid; border-radius:10px;
   font-size:11px; font-weight:600; white-space:nowrap; }
 .board { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; align-items:start; }
@@ -903,6 +908,23 @@ JS = """
 """
 
 
+def _phase_badge(snap: ProjectSnapshot) -> str:
+    phase = _esc(snap.project_phase)
+    return f'<span class="phase phase-{phase}" title="Project phase">Phase: {phase}</span>'
+
+
+def _pilot_gate_callout(snap: ProjectSnapshot) -> str:
+    if snap.project_phase != "pilot":
+        return ""
+    lines = snap.pilot_exit_lines or ["Not available without GitHub."]
+    items = "".join(f"<li>{_esc(line)}</li>" for line in lines)
+    return (
+        '<div class="callout"><strong>Pilot exit gate</strong> '
+        "(required before phase maintain, run <code>leitwerk gate pilot-exit</code>)"
+        f"<ul>{items}</ul></div>"
+    )
+
+
 def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None) -> str:
     """Render the single-file, offline project status report."""
     ref_now = now or datetime.now().astimezone()
@@ -912,7 +934,6 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
             f"Generated {generated.strftime('%Y-%m-%d %H:%M %Z').strip()}",
             f"Baseline: {snap.baseline_name or 'not frozen yet'}",
             f"Language: {snap.language}",
-            f"Project phase: {snap.project_phase}",
             f"Leitwerk {__version__}",
         ]
     )
@@ -941,8 +962,9 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
 <body>
 <div class="wrap">
 <header>
-<h1>{_esc(snap.repo_name)}: Project Status</h1>
+<h1>{_esc(snap.repo_name)}: Project Status{_phase_badge(snap)}</h1>
 <div class="subtitle">{_esc(subtitle)}</div>
+{_pilot_gate_callout(snap)}
 <p class="about">{_esc(about)}</p>
 </header>
 {sections}

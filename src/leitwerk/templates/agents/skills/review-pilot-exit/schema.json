@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "stage1_spec_ok", "stage2_quality_ok", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "reviewer" },
+    "status": { "enum": ["ok", "changes_requested", "halt"] },
+    "kind": { "const": "review" },
+    "stage1_spec_ok": { "type": "boolean" },
+    "stage2_quality_ok": { "type": "boolean" },
+    "summary": { "type": "string", "minLength": 5 },
+    "req_ids": { "type": "array", "items": { "type": "string" } },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "stage", "severity", "location", "rule_or_req", "expected", "actual"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "stage": { "enum": ["spec-compliance", "code-quality"] },
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "location": { "type": "string" },
+          "rule_or_req": { "type": "string" },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" }
+        }
+      }
+    }
+  }
+}

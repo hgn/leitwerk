@@ -22,7 +22,7 @@ from leitwerk.models import (
     ForgeBackend,
     RuntimeBackend,
 )
-from leitwerk.phase import ensure_phase_table
+from leitwerk.phase import ensure_phase_table, migrate_legacy_phase_names
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -477,8 +477,11 @@ def upgrade_project(
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
 
-    if (factory_state_dir(root) / "config/budgets.toml").is_file() and ensure_phase_table(root):
-        report.notes.append("Added [phase] table to budgets.toml (default: build).")
+    if (factory_state_dir(root) / "config/budgets.toml").is_file():
+        if migrate_legacy_phase_names(root):
+            report.notes.append("Renamed phase `build` to `pilot` in budgets.toml.")
+        if ensure_phase_table(root):
+            report.notes.append("Added [phase] table to budgets.toml (default: pilot).")
 
     _write_version_toml(
         root,

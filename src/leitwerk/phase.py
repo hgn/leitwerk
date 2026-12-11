@@ -7,22 +7,24 @@ from leitwerk.config import factory_state_dir, load_budgets_config
 from leitwerk.models import PhaseConfig, ProjectPhase
 
 PHASE_RULES: dict[str, str] = {
-    "build": (
-        "Fast feature work. A blocker is only a missing acceptance criterion or REQ behavior "
-        "for realistic input, a crash or hang on realistic input, a security problem, or a "
-        "failing build or test. Exotic input findings are major or minor. Re-reviews check "
-        "only the delta since the last review."
+    "pilot": (
+        "Fast features that work flawlessly for real use. Light review: check acceptance criteria "
+        "and REQ behavior, happy and normal error paths, no crash or hang on realistic input. "
+        "No corner case hunt: those findings are major or minor. A blocker is a missing "
+        "criterion, a crash or hang on realistic input, a security problem, or a failing build "
+        "or test. Re-reviews check only the delta. API stability plays no role."
     ),
     "maintain": (
-        "Full review depth. Safety guarantees for any input are blockers. Re-reviews are full."
+        "Full review depth. Safety guarantees for any input are blockers. Re-reviews are full. "
+        "Breaking a public interface is a blocker unless an ADR or spec change allows it."
     ),
 }
 
 PHASE_TABLE = (
     "[phase]\n"
-    "# build: fast feature work, narrow reviews. maintain: full review depth.\n"
-    'current = "build"\n'
-    "build_review_rounds = 2\n"
+    "# pilot: fast feature work, narrow reviews. maintain: full review depth.\n"
+    'current = "pilot"\n'
+    "pilot_review_rounds = 2\n"
     "maintain_review_rounds = 4\n"
 )
 
@@ -34,8 +36,25 @@ def _budgets_path(repo_root: Path) -> Path:
     return factory_state_dir(repo_root) / "config/budgets.toml"
 
 
+def migrate_legacy_phase_names(repo_root: Path) -> bool:
+    """Rewrite the v0.9.0 phase name `build` to `pilot` in place, keeping all other bytes."""
+    path = _budgets_path(repo_root)
+    text = path.read_text(encoding="utf-8")
+    section = _PHASE_SECTION.search(text)
+    if section is None:
+        return False
+    body = section.group(0)
+    body = re.sub(r'^(current[ \t]*=[ \t]*)"build"', r'\1"pilot"', body, flags=re.M)
+    body = re.sub(r"^build_review_rounds\b", "pilot_review_rounds", body, flags=re.M)
+    body = re.sub(r"^# build: fast feature", "# pilot: fast feature", body, flags=re.M)
+    if body == section.group(0):
+        return False
+    path.write_text(text[: section.start()] + body + text[section.end() :], encoding="utf-8")
+    return True
+
+
 def ensure_phase_table(repo_root: Path) -> bool:
-    """Append the [phase] table (default build) when budgets.toml lacks it."""
+    """Append the [phase] table (default pilot) when budgets.toml lacks it."""
     path = _budgets_path(repo_root)
     text = path.read_text(encoding="utf-8")
     if _PHASE_SECTION.search(text):

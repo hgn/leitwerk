@@ -147,18 +147,18 @@ class FlightConfig(StrictModel):
     poll_interval_seconds: int = Field(default=30, ge=5, le=600)
 
 
-ProjectPhase = Literal["build", "maintain"]
+ProjectPhase = Literal["pilot", "maintain"]
 
 
 class PhaseConfig(StrictModel):
-    current: ProjectPhase = "build"
-    build_review_rounds: int = Field(default=2, ge=1, le=10)
+    current: ProjectPhase = "pilot"
+    pilot_review_rounds: int = Field(default=2, ge=1, le=10)
     maintain_review_rounds: int = Field(default=4, ge=1, le=10)
 
     @property
     def review_rounds(self) -> int:
-        if self.current == "build":
-            return self.build_review_rounds
+        if self.current == "pilot":
+            return self.pilot_review_rounds
         return self.maintain_review_rounds
 
 

@@ -17,6 +17,9 @@ description: >-
 6. **Step 5 (Verify):** Run `verification-before-completion` after the final edit.
    *Done when:* unit tests, `tests/component/`, and lint all exit 0 after the last edit.
 
+## Project phase
+The prompt names the phase (rule `.agents/rules/05-project-phase.md`). In `pilot`, API stability plays no role: refactor freely when it simplifies the design, and add no deprecation shims, compatibility layers, aliases or migration code. In `maintain`, do not break a public interface (library API, CLI, file and config formats, exit codes, documented output formats) unless an accepted ADR or a spec change authorizes it. Then add a migration note.
+
 ## Guardrails
 - Write only inside `allowed_paths` in `implementation/`. Never edit `specs/`, `tests/component/`, or `.leitwerk/`.
 - On any spec contradiction, emit `status: "halt"` with `kind: "clarification"`.
