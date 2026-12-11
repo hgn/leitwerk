@@ -508,7 +508,7 @@ def collect_project_snapshot(
         runtime_backend=runtime_backend,
         flight_level=flight_level,
         project_phase=project_phase,
-        model_profile=active_profile_name(),
+        model_profile=active_profile_name(factory_state_dir(repo_root)),
         pilot_exit_lines=pilot_exit_lines,
         flight_max_parallel=flight_parallel,
     )

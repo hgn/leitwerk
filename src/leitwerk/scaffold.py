@@ -16,6 +16,7 @@ from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
 from leitwerk.mergegate import apply_protection, default_branch
+from leitwerk.modelprofile import GITIGNORE_LINE
 from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
@@ -106,6 +107,17 @@ def _render_template(src: Path, tokens: dict[str, str]) -> bytes:
     return text.encode("utf-8")
 
 
+def _ensure_local_ignored(root: Path, report: ScaffoldReport) -> None:
+    """The model profile selection of a workstation must never be committed."""
+    path = root / ".gitignore"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if GITIGNORE_LINE in text.splitlines():
+        return
+    sep = "" if not text or text.endswith("\n") else "\n"
+    path.write_text(f"{text}{sep}{GITIGNORE_LINE}\n", encoding="utf-8")
+    report.notes.append(f"Added {GITIGNORE_LINE} to .gitignore.")
+
+
 def _collect_managed_templates() -> list[tuple[Path, str]]:
     pairs: list[tuple[Path, str]] = [
         (TEMPLATES_DIR / "root/AGENTS.md", "AGENTS.md"),
@@ -149,6 +161,7 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
         "budgets.toml",
         "implementation.toml",
         "fitness.toml",
+        "model-profiles.toml",
         "ratchet.json",
     ):
         pairs.append((TEMPLATES_DIR / "config" / cfg, f".leitwerk/config/{cfg}"))
@@ -337,6 +350,7 @@ def init_project(
         report.created.append(rel_dst)
 
     _ensure_claude_symlink(root, report, managed_hashes)
+    _ensure_local_ignored(root, report)
 
     # Ensure budgets.toml reflects the requested runtime even when re-running init.
     if ".leitwerk/config/budgets.toml" in report.skipped_existing:
@@ -346,6 +360,7 @@ def init_project(
     for src_rel, dst_rel in (
         ("containers/Containerfile.toolchain", ".leitwerk/containers/Containerfile.toolchain"),
         ("config/fitness.toml", ".leitwerk/config/fitness.toml"),
+        ("config/model-profiles.toml", ".leitwerk/config/model-profiles.toml"),
     ):
         seed_dst = root / dst_rel
         seed_src = TEMPLATES_DIR / src_rel
@@ -464,11 +479,13 @@ def upgrade_project(
         report.updated.append(rel_dst)
 
     _ensure_claude_symlink(root, report, new_hashes)
+    _ensure_local_ignored(root, report)
 
     # Seed newly introduced project-owned templates for repos upgraded from earlier versions.
     for src_rel, dst_rel in (
         ("containers/Containerfile.toolchain", ".leitwerk/containers/Containerfile.toolchain"),
         ("config/fitness.toml", ".leitwerk/config/fitness.toml"),
+        ("config/model-profiles.toml", ".leitwerk/config/model-profiles.toml"),
     ):
         seed_dst = root / dst_rel
         seed_src = TEMPLATES_DIR / src_rel

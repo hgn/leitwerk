@@ -15,10 +15,12 @@ from leitwerk.config import (
     load_budgets_config,
     load_fitness_config,
     load_implementation_profile,
+    load_project_roles_config,
     load_role_cards,
     load_roles_config,
     parse_yaml_frontmatter,
 )
+from leitwerk.modelprofile import load_profiles, profile_file_errors
 from leitwerk.models import (
     DEFAULT_STAGING_EXCLUDES,
     AdrFrontmatter,
@@ -195,6 +197,23 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
             report.errors.append(f"roles.toml defines unknown role '{cfg_role}'")
 
     report.errors.extend(roles_cfg.independence_errors())
+    _validate_model_profiles(repo_root, report)
+
+
+def _validate_model_profiles(repo_root: Path, report: ValidationReport) -> None:
+    """Every profile must be valid on its own, so a broken one is caught in CI."""
+    state_dir = factory_state_dir(repo_root)
+    if not (state_dir / "config/model-profiles.toml").is_file():
+        report.errors.append("Missing model-profiles.toml. Run `leitwerk upgrade` to create it.")
+        return
+    report.checked_files += 1
+    try:
+        data = load_profiles(state_dir)
+        project = load_project_roles_config(repo_root)
+    except ValueError as exc:
+        report.errors.append(str(exc))
+        return
+    report.errors.extend(profile_file_errors(project, data))
 
 
 def validate_specs(

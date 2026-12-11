@@ -304,18 +304,24 @@ The override sets `success` with the description "Human override: <reason>" on t
 
 ### Model profiles
 
-Which model runs a role is a choice of the user, not of the repository. Your Claude quota runs
-out, a colleague prefers another provider, CI should run cheap: with a model profile you switch
-models for all roles with one command and you never edit `roles.toml` in each project.
+Which model runs a role changes often. Your Claude quota runs out, cost matters today, a team
+member prefers another provider. A model profile is a named set of `adapter` and `model` per role
+(and optionally `effort`) that you select with one command, so nobody edits `roles.toml` for it.
 
-A model profile is a named set of `adapter` and `model` per role (and optionally `effort`). The
-profiles live in one file per user, `$XDG_CONFIG_HOME/leitwerk/model-profiles.toml` (default
-`~/.config/leitwerk/model-profiles.toml`). Timeouts, skills, mounts and the independence pairs
-stay in the project `roles.toml`. A profile may name only some roles, and `inherits` takes the
-roles of another profile (a cycle is an error). Roles that a profile does not name keep the
-project values.
+Two files in the project, nothing outside of it:
 
-Leitwerk ships six built-in profiles:
+| File | Committed | Holds |
+| :--- | :---: | :--- |
+| `.leitwerk/config/model-profiles.toml` | yes | The profiles. Every team member can add his own. |
+| `.leitwerk/local.toml` | no (in `.gitignore`) | Your selection (`model_profile`) and `auto_fallback`. |
+
+`leitwerk init` and `leitwerk upgrade` create the profiles file with the built-in profiles when it
+is missing and never touch it again, so your edits stay. They also add `.leitwerk/local.toml` to
+`.gitignore`. Timeouts, skills, mounts and the independence pairs stay in `roles.toml`. A profile
+may name only some roles. `inherits` takes the roles of another profile (a cycle is an error).
+Roles that a profile does not name keep the `roles.toml` values.
+
+The six built-in profiles:
 
 | Profile | Purpose |
 | :--- | :--- |
@@ -326,26 +332,21 @@ Leitwerk ships six built-in profiles:
 | `openai-only` | A single provider for users with one budget: Codex, with `gpt-6.2-sol` and `gpt-6.2-astra` |
 | `cheap` | The smallest sensible models per provider |
 
-The first `leitwerk model-profile <name>` installs them into your user file (or run
-`leitwerk model-profile --init`). Edit the file and add your own. The complete file, with a
-custom profile at the end that uses `inherits`:
+The file as `leitwerk init` writes it, with a personal profile of one team member added at the end:
 
 ```toml
-# ~/.config/leitwerk/model-profiles.toml
-# Leitwerk model profiles. This file belongs to you, not to a project.
-# Select a profile with `leitwerk model-profile <name>`, clear it with `--none`.
+# .leitwerk/config/model-profiles.toml
+# Leitwerk model profiles of this project. Commit this file and add your own profiles.
+# Select one on your workstation with `leitwerk model-profile <name>`, clear it with `--none`.
+# The selection lives in .leitwerk/local.toml (not committed). LEITWERK_MODEL_PROFILE overrides it.
 # A profile sets adapter (agy, claude, codex) and model per role, and optionally effort
-# (default: the project value). Timeouts, skills and independence pairs stay in the project
-# roles.toml. Roles a profile does not name keep the project roles.toml values.
+# (default: the value in roles.toml). Timeouts, skills and independence pairs stay in roles.toml.
+# Roles a profile does not name keep the roles.toml values.
 # Author and verifier of a pair must run different models. One provider is enough.
 # `inherits` takes the roles of another profile. `fallback` names the profile to switch to
-# when the provider quota runs out. Set `auto_fallback = true` here to switch and retry once
-# without asking.
+# when the provider quota runs out.
 # balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
 # xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
-
-active = "claude-only"      # optional; absent means: use the project roles.toml as is
-auto_fallback = false       # true: switch to `fallback` on a quota pause and retry once
 
 [profiles.balanced]
 specifier = { adapter = "claude", model = "opus" }
@@ -420,26 +421,26 @@ defect-analyst = { adapter = "claude", model = "haiku" }
 role-auditor = { adapter = "claude", model = "haiku" }
 exploratory-qa = { adapter = "claude", model = "haiku" }
 
-# Custom: balanced, but Opus reviews and the slicer runs on Haiku.
-[profiles.my-review]
-inherits = "balanced"
+# Paul: OpenAI-heavy, but Opus reviews.
+[profiles.paul-openai-heavy]
+inherits = "openai-heavy"
 reviewer = { adapter = "claude", model = "opus" }
-ticket-slicer = { adapter = "claude", model = "haiku" }
 ```
 
 Commands:
 
 ```console
 $ leitwerk model-profile --list
-  balanced       8 roles (claude 2, codex 6)
-  cheap          11 roles (claude 7, codex 4)
-  claude-heavy   11 roles (claude 7, codex 4); fallback openai-heavy
-* claude-only    11 roles (claude 11); fallback openai-only
-  openai-heavy   8 roles (claude 4, codex 4); inherits balanced; fallback claude-heavy
-  openai-only    11 roles (codex 11); fallback claude-only
+  balanced            8 roles (claude 2, codex 6)
+  cheap               11 roles (claude 7, codex 4)
+  claude-heavy        11 roles (claude 7, codex 4); fallback openai-heavy
+* claude-only         11 roles (claude 11); fallback openai-only
+  openai-heavy        8 roles (claude 4, codex 4); inherits balanced; fallback claude-heavy
+  openai-only         11 roles (codex 11); fallback claude-only
+  paul-openai-heavy   8 roles (claude 4, codex 4); inherits openai-heavy
 
 $ leitwerk model-profile
-Model profile: claude-only (source: file /home/you/.config/leitwerk/model-profiles.toml)
+Model profile: claude-only (source: file .leitwerk/local.toml)
 
 role                     adapter  model              effort
 specifier                claude   opus               high
@@ -457,38 +458,36 @@ $ LEITWERK_MODEL_PROFILE=openai-only leitwerk ticket --issue 7
 ==> Issue #7: Add export [runtime: podman] [phase: pilot] [model-profile: openai-only]
 ```
 
-`leitwerk model-profile <name>` and `--none` change only the `active` line and keep the rest of
-the file, including your comments. The new profile applies from the next run; a running ticket is
-not interrupted. The header line of `ticket`, `task`, `run`, `fly`, `gate` and `decide` shows
-`[model-profile: <name>]` when a profile is active. `leitwerk status` and the dashboard show it
-too, and the run metrics store it (the usage table of the dashboard has a column for it).
-`leitwerk doctor` checks that the adapters of the effective roles are installed and logged in.
+`leitwerk model-profile <name>` writes `model_profile` to `.leitwerk/local.toml`. `--none` removes
+the key, and the file when nothing else is left. The new profile applies from the next run; a
+running ticket is not interrupted. The header line of `ticket`, `task`, `run`, `fly`, `gate` and
+`decide` shows `[model-profile: <name>]` when a profile is active. `leitwerk status` and the
+dashboard show it too, and the run metrics store it (the usage table of the dashboard has a column
+for it). `leitwerk doctor` checks that the adapters of the effective roles are installed and
+logged in.
 
-**Resolution order.** The effective role configuration is built in this order, and the first
-match for `active` wins:
+**Resolution order.** The effective role configuration is the project `roles.toml`, overlaid by
+the first of these that names a profile:
 
 1. `LEITWERK_MODEL_PROFILE` in the environment (one shell, handy for CI or a single run)
-2. `active` in the user file
+2. `model_profile` in `.leitwerk/local.toml`
 3. none: the project `.leitwerk/config/roles.toml` as is
-
-The chosen profile is then laid over the project `roles.toml`.
 
 **Independence.** The implementer must run a different model than the reviewer and the test
 authors, and the specifier a different model than the spec-auditor (the `[independence]` pairs of
-the project). The providers may be the same: implementer `claude` sonnet with reviewer `claude`
-opus is valid. Two roles of a pair on the same `adapter` and `model` are refused. `leitwerk
-validate`, every run and `leitwerk model-profile <name>` check this against the effective
-configuration:
+`roles.toml`). The providers may be the same: implementer `claude` sonnet with reviewer `claude`
+opus is valid. Two roles of a pair on the same `adapter` and `model` are refused.
+`leitwerk validate` checks every profile of the file, not only the selected one, so a broken
+profile is caught in CI. It also reports unknown roles, adapters and fallbacks, and `inherits`
+cycles. Every run and `leitwerk model-profile <name>` check the effective configuration too:
 
 ```console
 $ leitwerk model-profile same-model
 ERROR: model profile 'same-model' breaks independence: Model independence violated: implementer and reviewer both use claude/sonnet
 ```
 
-An unknown profile, role or adapter is an error with a message that names it.
-
-**Quota fallback.** When a run pauses on a provider quota (exit code 3) and the active profile has
-a `fallback`, Leitwerk prints the next step:
+**Quota fallback.** When a run pauses on a provider quota (exit code 3) and the selected profile
+has a `fallback`, Leitwerk prints the next step:
 
 ```console
 $ leitwerk ticket --issue 7
@@ -498,15 +497,15 @@ $ leitwerk model-profile openai-only
 $ leitwerk ticket --issue 7
 ```
 
-With `auto_fallback = true` in the user file, Leitwerk makes the switch itself and repeats the
-failed step once, and it says so:
+With `auto_fallback = true` in `.leitwerk/local.toml`, Leitwerk makes the switch itself and
+repeats the failed step once, and it says so:
 
 ```console
 AUTO-FALLBACK: quota reached for claude. Switched model profile claude-only -> openai-only. Retrying role 'reviewer' once.
 ```
 
-The automatic switch changes the `active` line of the file. It does not touch a profile that you
-set with `LEITWERK_MODEL_PROFILE`. The `fallback` of a profile is not inherited.
+The automatic switch rewrites `model_profile` in `.leitwerk/local.toml`. It never touches a
+profile that you set with `LEITWERK_MODEL_PROFILE`. The `fallback` of a profile is not inherited.
 
 ---
 

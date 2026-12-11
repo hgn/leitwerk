@@ -74,7 +74,7 @@ def load_project_roles_config(repo_root: Path) -> RolesConfig:
 
 def load_roles_config(repo_root: Path) -> RolesConfig:
     """Effective role config: the project roles.toml overlaid by the active model profile."""
-    return apply_active_profile(load_project_roles_config(repo_root))
+    return apply_active_profile(factory_state_dir(repo_root), load_project_roles_config(repo_root))
 
 
 def load_budgets_config(repo_root: Path) -> BudgetsConfig:

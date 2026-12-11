@@ -97,12 +97,10 @@ from leitwerk.modelprofile import (
     active_profile_name,
     auto_fallback_target,
     header_tag,
-    init_user_file,
     list_profiles,
-    load_user_data,
+    load_profiles,
     quota_next_step,
     select_profile,
-    user_file_path,
 )
 from leitwerk.models import (
     FEATURE_SLICE_PREFIX,
@@ -447,11 +445,11 @@ def _phase_name(root: Path) -> str:
 
 def _gate_header(root: Path, name: str) -> None:
     phase = _phase_name(root) or "unknown"
-    typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag()}", err=True)
+    typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
 
 
-def _echo_quota_next_step(exc: QuotaExceededError) -> None:
-    hint = quota_next_step(exc.adapter)
+def _echo_quota_next_step(root: Path, exc: QuotaExceededError) -> None:
+    hint = quota_next_step(factory_state_dir(root), exc.adapter)
     if hint:
         typer.echo(hint, err=True)
 
@@ -589,82 +587,64 @@ def doctor(
 
 @app.command("model-profile")
 def model_profile(
-    name: Annotated[str | None, typer.Argument(help="Profile to make active.")] = None,
+    name: Annotated[str | None, typer.Argument(help="Profile to select.")] = None,
     list_all: Annotated[bool, typer.Option("--list", help="List the profiles.")] = False,
     clear: Annotated[bool, typer.Option("--none", help="Use the project roles.toml.")] = False,
-    init: Annotated[
-        bool, typer.Option("--init", help="Install the built-in profiles into your user file.")
-    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Show, list or switch your model profile (user level, see README "Model profiles").
+    """Show, list or select the model profile of this workstation.
 
-    Exit codes: 0 done, 1 unknown or refused profile or no project found.
+    Profiles live in .leitwerk/config/model-profiles.toml, the selection in .leitwerk/local.toml.
+    Exit codes: 0 done, 1 unknown or refused profile or no project found, 2 bad arguments.
     """
-    if sum([name is not None, list_all, clear, init]) > 1:
-        typer.echo("ERROR: use only one of NAME, --list, --none, --init.", err=True)
+    if sum([name is not None, list_all, clear]) > 1:
+        typer.echo("ERROR: use only one of NAME, --list, --none.", err=True)
         raise typer.Exit(code=2)
     try:
-        if init:
-            created = init_user_file()
-            if created is None:
-                typer.echo(f"ERROR: {user_file_path()} exists already.", err=True)
-                raise typer.Exit(code=1)
-            typer.echo(f"Installed the built-in model profiles into {created}.")
-            return
+        root = _root(repo_root)
+        state = factory_state_dir(root)
         if list_all:
-            _echo_profile_list()
-            return
-        if name is not None or clear:
-            _switch_model_profile(name, repo_root)
-            return
-        _echo_model_profile(repo_root)
-    except ModelProfileError as exc:
+            _echo_profile_list(state)
+        elif name is not None or clear:
+            _switch_model_profile(root, name)
+        else:
+            _echo_model_profile(root)
+    except (FileNotFoundError, ModelProfileError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
 
 
-def _echo_profile_list() -> None:
-    active = active_profile()
-    for profile_name, summary in list_profiles(load_user_data()):
+def _echo_profile_list(state: Path) -> None:
+    active = active_profile(state)
+    for profile_name, summary in list_profiles(load_profiles(state)):
         mark = "*" if active is not None and active.name == profile_name else " "
-        typer.echo(f"{mark} {profile_name:<14} {summary}")
-    if not user_file_path().is_file():
-        typer.echo(f"(built-in profiles; {user_file_path()} does not exist yet)")
+        typer.echo(f"{mark} {profile_name:<18} {summary}")
 
 
-def _switch_model_profile(name: str | None, repo_root: Path | None) -> None:
-    try:
-        project_roles = load_project_roles_config(_root(repo_root))
-    except FileNotFoundError as exc:
-        typer.echo(f"ERROR: {exc} Run this inside a Leitwerk project.", err=True)
-        raise typer.Exit(code=1) from None
-    fresh = not user_file_path().is_file()
-    path = select_profile(project_roles, name)
-    if fresh:
-        typer.echo(f"Installed the built-in model profiles into {path}.")
+def _switch_model_profile(root: Path, name: str | None) -> None:
+    state = factory_state_dir(root)
+    select_profile(state, load_project_roles_config(root), name)
     if name is None:
         typer.echo("Model profile cleared: the project roles.toml applies from the next run.")
     else:
         typer.echo(f"Model profile {name} is active from the next run. Running tickets go on.")
     if os.environ.get(MODEL_PROFILE_ENV):
-        typer.echo(f"NOTE: {MODEL_PROFILE_ENV} is set in this shell and overrides the file.")
+        typer.echo(f"NOTE: {MODEL_PROFILE_ENV} is set in this shell and overrides the selection.")
 
 
-def _echo_model_profile(repo_root: Path | None) -> None:
-    active = active_profile()
+def _echo_model_profile(root: Path) -> None:
+    state = factory_state_dir(root)
+    active = active_profile(state)
     if active is None:
         typer.echo("Model profile: none (project roles.toml as is)")
     else:
-        where = f"env {MODEL_PROFILE_ENV}" if active.source == "env" else f"file {user_file_path()}"
+        where = (
+            f"env {MODEL_PROFILE_ENV}" if active.source == "env" else "file .leitwerk/local.toml"
+        )
         typer.echo(f"Model profile: {active.name} (source: {where})")
-    try:
-        roles = load_roles_config(_root(repo_root)).roles
-    except FileNotFoundError:
-        return
     typer.echo("")
     typer.echo(f"{'role':<24} {'adapter':<8} {'model':<18} effort")
-    for role, cfg in roles.items():
+    for role, cfg in load_roles_config(root).roles.items():
         typer.echo(f"{role:<24} {cfg.adapter:<8} {cfg.model:<18} {cfg.effort}")
 
 
@@ -875,7 +855,7 @@ def gate_pilot_exit(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        _echo_quota_next_step(exc)
+        _echo_quota_next_step(root, exc)
         raise typer.Exit(code=3) from None
     except (ValueError, RuntimeError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
@@ -1294,12 +1274,12 @@ def _run_role(
     try:
         return attempt()
     except QuotaExceededError as exc:
-        target = auto_fallback_target()
+        target = auto_fallback_target(factory_state_dir(root))
         if target is None:
             raise
         current, fallback = target
         try:
-            select_profile(load_project_roles_config(root), fallback)
+            select_profile(factory_state_dir(root), load_project_roles_config(root), fallback)
         except ModelProfileError as refusal:
             typer.echo(f"AUTO-FALLBACK refused: {refusal}", err=True)
             raise exc from None
@@ -1514,7 +1494,7 @@ def run(
     skill_part = f" ({skill})" if skill else ""
     goal_text = f"Execute role '{role}'{skill_part} inside isolated {runtime_name} workspace."
     started = time.monotonic()
-    phase_tag = f" [phase: {budgets.phase.current}]{header_tag()}"
+    phase_tag = f" [phase: {budgets.phase.current}]{header_tag(factory_state_dir(root))}"
     with progress.step(f"{role}{skill_part} [{model_tag}]{phase_tag}", goal=goal_text) as step_ui:
         try:
             payload, changed, usage = _execute_role(
@@ -1540,7 +1520,7 @@ def run(
                 next_step="Wait for provider quota reset or switch role model in roles.toml.",
             )
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-            _echo_quota_next_step(exc)
+            _echo_quota_next_step(root, exc)
             raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
             step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
@@ -1584,6 +1564,7 @@ def run(
             pr_url="",
             steps=[step],
             kind="run",
+            model_profile=active_profile_name(factory_state_dir(root)),
         ),
     )
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
@@ -1686,6 +1667,7 @@ def _run_ticket(
             elapsed_seconds=time.monotonic() - ticket_start,
             pr_url=pr_url,
             steps=step_metrics,
+            model_profile=active_profile_name(factory_state_dir(root)),
         )
         record_ticket_metric(root, metric)
         if not no_github:
@@ -1744,7 +1726,7 @@ def _run_ticket(
         ),
         runtime=budgets_cfg.container.runtime,
         phase=phase_cfg.current,
-        model_profile=active_profile_name(),
+        model_profile=active_profile_name(factory_state_dir(root)),
     )
 
     plan_cfg = roles_cfg.roles["planner"]
@@ -1786,7 +1768,7 @@ def _run_ticket(
                     f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_next_step(exc)
+                _echo_quota_next_step(root, exc)
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 plan_ui.fail(
@@ -1932,7 +1914,7 @@ def _run_ticket(
                     f"PAUSED (quota/rate-limit) in implementer for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_next_step(exc)
+                _echo_quota_next_step(root, exc)
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 impl_ui.fail(
@@ -2085,7 +2067,7 @@ def _run_ticket(
                     f"PAUSED (quota/rate-limit) in reviewer for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_next_step(exc)
+                _echo_quota_next_step(root, exc)
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
                 rev_ui.fail(
@@ -2292,7 +2274,7 @@ def decide(
         f"Decide #{issue}: {action}",
         goal="Resolve the review round limit with the blockers named by the last gate:decision.",
         phase=phase_cfg.current,
-        model_profile=active_profile_name(),
+        model_profile=active_profile_name(factory_state_dir(root)),
     )
     if action == "defer" and phase_cfg.current == "maintain":
         typer.echo(
@@ -2369,7 +2351,7 @@ def decide(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
-        _echo_quota_next_step(exc)
+        _echo_quota_next_step(root, exc)
         raise typer.Exit(code=3) from None
     except (RuntimeError, ValueError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
@@ -2522,7 +2504,7 @@ def task(
             goal="Implement bounded fix, run fitness & regression checks, and pass review.",
             runtime=runtime_name,
             phase=phase_cfg.current,
-            model_profile=active_profile_name(),
+            model_profile=active_profile_name(factory_state_dir(root)),
         )
 
     def _exec(
@@ -2572,7 +2554,7 @@ def task(
         return
     typer.echo(f"STOPPED (exit {res.exit_code}): {res.summary}", err=True)
     if res.exit_code == 3:
-        hint = quota_next_step("")
+        hint = quota_next_step(factory_state_dir(root), "")
         if hint:
             typer.echo(hint, err=True)
     raise typer.Exit(code=res.exit_code)
@@ -2706,7 +2688,7 @@ def fly(
     """Run ready DAG slices automatically in 'queue' (sequential) or 'fleet' (parallel) mode."""
     root = _root(repo_root)
     phase = _phase_name(root) or "unknown"
-    typer.echo(f"==> Flight [phase: {phase}]{header_tag()}", err=True)
+    typer.echo(f"==> Flight [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
     try:
         report = run_autopilot(
             root,

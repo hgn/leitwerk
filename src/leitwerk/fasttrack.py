@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
-from leitwerk.config import load_budgets_config, load_roles_config
+from leitwerk.config import factory_state_dir, load_budgets_config, load_roles_config
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import (
@@ -21,6 +21,7 @@ from leitwerk.github import (
     update_pr_body,
 )
 from leitwerk.metrics import StepMetric, build_ticket_metric, record_ticket_metric
+from leitwerk.modelprofile import active_profile_name
 from leitwerk.regression import run_fail_to_pass_probe
 
 RoleExecutorFn = Callable[
@@ -272,6 +273,7 @@ def run_fast_track_task(
                     pr_url=result.pr_url,
                     steps=step_metrics,
                     kind="task",
+                    model_profile=active_profile_name(factory_state_dir(repo_root)),
                 ),
             )
         return result

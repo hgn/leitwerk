@@ -101,13 +101,15 @@ The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`,
 
 ## Model profiles
 
-Which model runs a role is a choice of the user. It lives in
-`~/.config/leitwerk/model-profiles.toml`, not in the repo. `leitwerk model-profile` shows the
-active profile and the effective roles. `leitwerk model-profile <name>` switches it from the next
-run, `--none` returns to the project `roles.toml`, `--list` lists the profiles. The human decides
-the profile. Do not edit `roles.toml` to change a model. A profile must keep the implementer on a
-different model than the reviewer and the test authors. When a run stops with exit code 3 and
-prints `Switch with: leitwerk model-profile <name>`, tell the human, then switch and run again.
+Which model runs a role is chosen per workstation. The profiles are in the committed file
+`.leitwerk/config/model-profiles.toml`. The selection is in `.leitwerk/local.toml`, which Git
+ignores. `leitwerk model-profile` shows the active profile and the effective roles.
+`leitwerk model-profile <name>` selects a profile from the next run, `--none` returns to the
+project `roles.toml`, `--list` lists the profiles. The human decides the profile. Do not edit
+`roles.toml` to change a model. A profile must keep the implementer on a different model than the
+reviewer and the test authors, and `leitwerk validate` checks every profile. When a run stops with
+exit code 3 and prints `Switch with: leitwerk model-profile <name>`, tell the human, then switch
+and run again.
 
 ## Handle gate:decision
 

@@ -7,8 +7,6 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from leitwerk.modelprofile import active_profile_name
-
 FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk"
 
 
@@ -247,6 +245,7 @@ def build_ticket_metric(
     pr_url: str,
     steps: list[StepMetric],
     kind: str = "ticket",
+    model_profile: str = "",
 ) -> TicketRunMetric:
     return TicketRunMetric(
         timestamp=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -264,7 +263,7 @@ def build_ticket_metric(
         kind=kind,
         cached_input_tokens=sum(s.cached_input_tokens for s in steps),
         cache_creation_tokens=sum(s.cache_creation_tokens for s in steps),
-        model_profile=active_profile_name(),
+        model_profile=model_profile,
     )
 
 

@@ -40,7 +40,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
 - Pilot exit gate (full review of main, required before `maintain`): `leitwerk gate pilot-exit`
 - Show or switch the project phase (`pilot` / `maintain`): `leitwerk phase`
-- Show or switch your model profile (per user, not in the repo): `leitwerk model-profile`
+- Show or switch your model profile (per workstation, not committed): `leitwerk model-profile`
 - Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`
 - Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
 - Build layered project containers: `leitwerk build-containers`
