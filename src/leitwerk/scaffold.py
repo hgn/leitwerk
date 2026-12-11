@@ -446,31 +446,34 @@ def _upgrade_markdown(
             or cur_canon == canonical(new_text)
         )
 
+    if rel_dst.startswith(".agents/roles/") and (force or not is_clean(cur_text)):
+        # Under --force the body is replaced anyway, so extra list entries must move first.
+        migrated = migrate_role_card(cur_text, new_text, strict=not force)
+        if migrated is not None:
+            cur_text = migrated[0]
+            moved = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(migrated[1].items()))
+            report.notes.append(f"{rel_dst}: moved extra entries into project keys ({moved}).")
+        elif migrate_role_card(cur_text, new_text, strict=False) is not None:
+            report.notes.append(
+                f"{rel_dst}: has extra list entries and other changes. `--force` replaces the "
+                "card and keeps the extra entries in the project keys."
+            )
+    if rel_dst == "AGENTS.md" and not is_clean(cur_text):
+        extras = extra_layout_lines(cur_text, new_text)
+        adopted = adopt_layout_lines(cur_text, new_text) if adopt_extra_lines else None
+        if adopted is not None and is_clean(adopted[0]):
+            cur_text, seed = adopted
+            report.notes.append(f"AGENTS.md: moved {len(extras)} layout line(s) into the block.")
+        elif extras:
+            listed = " | ".join(extras)
+            report.notes.append(
+                f"AGENTS.md has layout lines the template does not: {listed}. Move them "
+                f"between the {BEGIN} and {END} markers, or run "
+                "`leitwerk upgrade --adopt-extra-lines`."
+            )
     if not is_clean(cur_text):
-        if rel_dst.startswith(".agents/roles/"):
-            migrated = migrate_role_card(cur_text, new_text)
-            if migrated is not None:
-                cur_text = migrated[0]
-                moved = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(migrated[1].items()))
-                report.notes.append(f"{rel_dst}: moved extra entries into project keys ({moved}).")
-        elif rel_dst == "AGENTS.md":
-            extras = extra_layout_lines(cur_text, new_text)
-            adopted = adopt_layout_lines(cur_text, new_text) if adopt_extra_lines else None
-            if adopted is not None and is_clean(adopted[0]):
-                cur_text, seed = adopted
-                report.notes.append(
-                    f"AGENTS.md: moved {len(extras)} layout line(s) into the block."
-                )
-            elif extras:
-                listed = " | ".join(extras)
-                report.notes.append(
-                    f"AGENTS.md has layout lines the template does not: {listed}. Move them "
-                    f"between the {BEGIN} and {END} markers, or run "
-                    "`leitwerk upgrade --adopt-extra-lines`."
-                )
-        if not is_clean(cur_text):
-            report.skipped_modified.append(rel_dst)
-            return None
+        report.skipped_modified.append(rel_dst)
+        return None
 
     merged = merge_project_parts(new_text, cur_text, seed)
     if merged is None:

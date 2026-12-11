@@ -58,7 +58,12 @@ def canonical(text: str) -> str:
     if end is not None:
         head = [ln for ln in lines[1:end] if not _is_project_key_line(ln)]
         lines = [lines[0], *head, *lines[end:]]
-    return _BLOCK_WITH_EOL.sub("", "\n".join(lines))
+    text = "\n".join(lines)
+    stripped = _BLOCK_WITH_EOL.sub("", text)
+    if stripped == text:
+        return text
+    # Templates end with a blank line before a trailing block: drop it with the block.
+    return stripped.rstrip("\n") + "\n"
 
 
 def block_contents(text: str) -> list[str]:
@@ -114,12 +119,15 @@ def _frontmatter_lists(text: str) -> dict[str, tuple[int, list[str]]]:
     return found
 
 
-def migrate_role_card(current_text: str, new_text: str) -> tuple[str, dict[str, list[str]]] | None:
+def migrate_role_card(
+    current_text: str, new_text: str, *, strict: bool = True
+) -> tuple[str, dict[str, list[str]]] | None:
     """Move extra list entries of a role card into the project_* keys.
 
-    Works only when the card equals the new template except for the four list lines and
-    its project parts. Returns the migrated card text and the moved entries per key, or
-    None when the card differs in any other way or has no extra entries.
+    A strict migration works only when the card equals the new template except for the four
+    list lines and its project parts. A non-strict one ignores other differences, for a caller
+    that replaces the body anyway. Returns the migrated card text and the moved entries per
+    key, or None when the card does not qualify or has no extra entries.
     """
     current = _frontmatter_lists(current_text)
     template = _frontmatter_lists(new_text)
@@ -138,7 +146,7 @@ def migrate_role_card(current_text: str, new_text: str) -> tuple[str, dict[str, 
         if key in current and key in template:
             lines[current[key][0]] = template_lines[template[key][0]]
     reset = "\n".join(lines)
-    if canonical(reset) != canonical(new_text):
+    if strict and canonical(reset) != canonical(new_text):
         return None
     out = lines
     end = _frontmatter_span(out)

@@ -5327,3 +5327,25 @@ def test_dashboard_task_table_is_collapsed() -> None:
     assert (
         doc.index("Usage by task") < doc.index("<svg", doc.index("Usage by task")) < match.start()
     )
+
+
+def test_force_upgrade_keeps_extra_list_entries_of_a_drifted_role_card(demo_project: Path) -> None:
+    card = _block_card(demo_project, "implementer")
+    drifted = card.read_text("utf-8").replace("Implement one", "Build one")
+    drifted = drifted.replace("token-efficiency]", "token-efficiency, rust-idioms]")
+    card.write_text(drifted, encoding="utf-8")
+    manifest_path = demo_project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"][".agents/roles/implementer.md"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    plain = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert ".agents/roles/implementer.md" in plain.skipped_modified
+    assert any("--force" in n and "implementer.md" in n for n in plain.notes)
+    assert card.read_text("utf-8") == drifted
+
+    forced = upgrade_project(demo_project, leitwerk_ref="v0.1.0", force=True)
+    assert ".agents/roles/implementer.md" in forced.updated
+    text = card.read_text("utf-8")
+    assert "Build one" not in text
+    assert "project_skills: [rust-idioms]" in text
