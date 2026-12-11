@@ -498,6 +498,7 @@ def _task_table(
         rows += (
             f'<tr><td class="nw">{esc(when_text)}</td>'
             f"<td>{esc(_task_label(run))}{pr}</td><td>{_outcome_badge(run)}</td>"
+            f"<td>{esc(run.model_profile) or '-'}</td>"
             f'<td class="num">{run.attempts}</td>'
             f'<td class="num">{_duration(run.elapsed_seconds)}</td>'
             f'<td class="num">{_n(run.input_tokens)}</td>'
@@ -512,7 +513,7 @@ def _task_table(
         rows += (
             f'<tr class="role-row"><td></td><td><strong>Older '
             f"({_plural(len(older), 'task', 'tasks')})</strong> "
-            f'<span class="muted">summed</span></td><td></td><td></td>'
+            f'<span class="muted">summed</span></td><td></td><td></td><td></td>'
             + _num_cells(
                 _duration(total.seconds),
                 _n(total.input_tokens),
@@ -524,7 +525,7 @@ def _task_table(
             + "<td></td></tr>"
         )
     headers = (
-        [("Started", False), ("Task", False), ("Outcome", False)]
+        [("Started", False), ("Task", False), ("Outcome", False), ("Model profile", False)]
         + [
             (h, True)
             for h in (
@@ -541,7 +542,7 @@ def _task_table(
     )
     return _table(
         headers,
-        rows or '<tr><td colspan="11" class="muted">No runs recorded.</td></tr>',
+        rows or '<tr><td colspan="12" class="muted">No runs recorded.</td></tr>',
         "compact",
     )
 
@@ -728,6 +729,7 @@ tr.group th { background:#E4E9EF; font-size:11px; letter-spacing:0.05em; text-tr
   font-size:14px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase;
   vertical-align:middle; border:1px solid; }
 .phase-pilot { background:#FFF3D6; color:#7A4B00; border-color:#D9A441; }
+.phase-profile { background:#E4E9EF; color:#2B3A4A; border-color:#9AA8B6; }
 .phase-maintain { background:#DDEFE3; color:#14532D; border-color:#4C9A6A; }
 .badge { display:inline-block; padding:1px 8px; border:1px solid; border-radius:10px;
   font-size:11px; font-weight:600; white-space:nowrap; }
@@ -846,7 +848,14 @@ JS = """
 
 def _phase_badge(snap: ProjectSnapshot) -> str:
     phase = esc(snap.project_phase)
-    return f'<span class="phase phase-{phase}" title="Project phase">Phase: {phase}</span>'
+    badge = f'<span class="phase phase-{phase}" title="Project phase">Phase: {phase}</span>'
+    if snap.model_profile:
+        name = esc(snap.model_profile)
+        badge += (
+            f'<span class="phase phase-profile" title="Active model profile">'
+            f"Model profile: {name}</span>"
+        )
+    return badge
 
 
 def _pilot_gate_callout(snap: ProjectSnapshot) -> str:

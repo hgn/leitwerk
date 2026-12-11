@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
-from leitwerk.config import ensure_usage_table, factory_state_dir
+from leitwerk.config import ensure_usage_table, factory_state_dir, remove_family_keys
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
@@ -476,6 +476,9 @@ def upgrade_project(
             seed_dst.parent.mkdir(parents=True, exist_ok=True)
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
+
+    if (factory_state_dir(root) / "config/roles.toml").is_file() and remove_family_keys(root):
+        report.notes.append("Removed `family` keys from roles.toml (independence is per model).")
 
     if (factory_state_dir(root) / "config/budgets.toml").is_file():
         if migrate_legacy_phase_names(root):

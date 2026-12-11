@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from leitwerk.modelprofile import apply_active_profile
 from leitwerk.models import (
     BudgetsConfig,
     FitnessConfig,
@@ -60,7 +61,8 @@ def parse_yaml_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     raise ValueError(msg)
 
 
-def load_roles_config(repo_root: Path) -> RolesConfig:
+def load_project_roles_config(repo_root: Path) -> RolesConfig:
+    """roles.toml of the project, without the model profile of the user."""
     path = factory_state_dir(repo_root) / "config/roles.toml"
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     pairs_raw = raw.get("independence", {}).get("distinct_pairs", [])
@@ -68,6 +70,11 @@ def load_roles_config(repo_root: Path) -> RolesConfig:
     roles_raw = raw.get("roles", {})
     roles = {name: RoleModelConfig.model_validate(cfg) for name, cfg in roles_raw.items()}
     return RolesConfig(distinct_pairs=pairs, roles=roles)
+
+
+def load_roles_config(repo_root: Path) -> RolesConfig:
+    """Effective role config: the project roles.toml overlaid by the active model profile."""
+    return apply_active_profile(load_project_roles_config(repo_root))
 
 
 def load_budgets_config(repo_root: Path) -> BudgetsConfig:
@@ -145,4 +152,18 @@ def ensure_usage_table(repo_root: Path) -> bool:
         text += "\n"
     sep = "\n" if text else ""
     path.write_text(f"{text}{sep}{USAGE_TABLE}", encoding="utf-8")
+    return True
+
+
+_FAMILY_LINE = re.compile(r"^family[ \t]*=.*\n", flags=re.M)
+
+
+def remove_family_keys(repo_root: Path) -> bool:
+    """Drop the `family` keys that roles.toml carried until v0.11. Independence is per model."""
+    path = factory_state_dir(repo_root) / "config/roles.toml"
+    text = path.read_text(encoding="utf-8")
+    cleaned = _FAMILY_LINE.sub("", text)
+    if cleaned == text:
+        return False
+    path.write_text(cleaned, encoding="utf-8")
     return True

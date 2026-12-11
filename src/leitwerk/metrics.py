@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from leitwerk.modelprofile import active_profile_name
+
 FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk"
 
 
@@ -52,6 +54,7 @@ class TicketRunMetric:
     cached_input_tokens: int = 0
     cache_creation_tokens: int = 0
     cache_tracked: bool = True
+    model_profile: str = ""
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -73,6 +76,7 @@ class TicketRunMetric:
             "cache_creation_tokens": self.cache_creation_tokens,
             "cost_usd": round(self.cost_usd, 6),
             "pr_url": self.pr_url,
+            "model_profile": self.model_profile,
             "steps": [
                 {
                     "role": s.role,
@@ -127,6 +131,7 @@ class TicketRunMetric:
             cached_input_tokens=int(raw.get("cached_input_tokens", 0)),
             cache_creation_tokens=int(raw.get("cache_creation_tokens", 0)),
             cache_tracked="cached_input_tokens" in raw,
+            model_profile=str(raw.get("model_profile", "")),
         )
 
 
@@ -259,6 +264,7 @@ def build_ticket_metric(
         kind=kind,
         cached_input_tokens=sum(s.cached_input_tokens for s in steps),
         cache_creation_tokens=sum(s.cache_creation_tokens for s in steps),
+        model_profile=active_profile_name(),
     )
 
 

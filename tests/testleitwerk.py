@@ -141,6 +141,17 @@ def _git_init_repo(target: Path) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def isolated_user_config(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Keep every test away from the real user file and the real shell override."""
+    config_home = tmp_path_factory.mktemp("xdg-config")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
+    return config_home / "leitwerk/model-profiles.toml"
+
+
 @pytest.fixture()
 def demo_project(tmp_path: Path) -> Path:
     proj = tmp_path / "demo-project"
@@ -332,7 +343,6 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
 def test_model_independence_enforced(demo_project: Path) -> None:
     roles_cfg = load_roles_config(demo_project)
     for author, verifier in roles_cfg.distinct_pairs:
-        assert roles_cfg.roles[author].family != roles_cfg.roles[verifier].family
         assert roles_cfg.roles[author].model != roles_cfg.roles[verifier].model
 
 
@@ -340,7 +350,6 @@ def test_adapters_build_and_parse(demo_project: Path) -> None:
     cfg = RoleModelConfig(
         adapter="agy",
         model="gemini-4-neon-high",
-        family="gemini",
         effort="high",
         timeout_seconds=300,
     )
@@ -366,7 +375,6 @@ def test_adapters_build_and_parse(demo_project: Path) -> None:
     claude_cfg = RoleModelConfig(
         adapter="claude",
         model="sonnet",
-        family="claude",
         effort="medium",
         timeout_seconds=300,
     )
@@ -2081,7 +2089,6 @@ def test_codex_adapter_jsonl_parsing_and_auth_staging(
     cfg = RoleModelConfig(
         adapter="codex",
         model="gpt-6.2-sol",
-        family="openai",
         effort="high",
         timeout_seconds=600,
     )
@@ -4722,3 +4729,416 @@ def test_upgrade_adds_usage_table_once(demo_project: Path) -> None:
     assert any("[usage]" in n for n in upgrade_project(demo_project).notes)
     assert load_budgets_config(demo_project).usage.days == 30
     assert not any("[usage]" in n for n in upgrade_project(demo_project).notes)
+
+
+def _builtin_profiles_text() -> str:
+    from leitwerk.modelprofile import builtin_text
+
+    return builtin_text()
+
+
+def _write_profiles(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_no_profile_keeps_project_roles(demo_project: Path) -> None:
+    from leitwerk.config import load_project_roles_config
+
+    assert load_roles_config(demo_project) == load_project_roles_config(demo_project)
+
+
+def test_active_profile_overlays_only_named_roles(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    from leitwerk.config import load_project_roles_config
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "p"\n[profiles.p]\n'
+        'implementer = { adapter = "codex", model = "gpt-6.2-sol", effort = "low" }\n',
+    )
+    base = load_project_roles_config(demo_project).roles
+    eff = load_roles_config(demo_project).roles
+    assert (eff["implementer"].adapter, eff["implementer"].model) == ("codex", "gpt-6.2-sol")
+    assert eff["implementer"].effort == "low"
+    assert eff["implementer"].timeout_seconds == base["implementer"].timeout_seconds
+    assert eff["reviewer"] == base["reviewer"]
+
+
+def test_effort_defaults_to_project_value(demo_project: Path, isolated_user_config: Path) -> None:
+    from leitwerk.config import load_project_roles_config
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "p"\n[profiles.p]\nreviewer = { adapter = "claude", model = "opus" }\n',
+    )
+    base = load_project_roles_config(demo_project).roles["reviewer"]
+    assert load_roles_config(demo_project).roles["reviewer"].effort == base.effort
+
+
+def test_inherits_chain_and_child_wins(demo_project: Path, isolated_user_config: Path) -> None:
+    _write_profiles(
+        isolated_user_config,
+        'active = "c"\n'
+        '[profiles.a]\nimplementer = { adapter = "claude", model = "opus" }\n'
+        'planner = { adapter = "claude", model = "opus" }\n'
+        '[profiles.b]\ninherits = "a"\nplanner = { adapter = "claude", model = "sonnet" }\n'
+        '[profiles.c]\ninherits = "b"\n'
+        'reviewer = { adapter = "codex", model = "gpt-6.2-sol" }\n',
+    )
+    roles = load_roles_config(demo_project).roles
+    assert roles["implementer"].model == "opus"
+    assert roles["planner"].model == "sonnet"
+    assert roles["reviewer"].model == "gpt-6.2-sol"
+
+
+def test_inherits_cycle_is_an_error(demo_project: Path, isolated_user_config: Path) -> None:
+    from leitwerk.modelprofile import ModelProfileError
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "a"\n[profiles.a]\ninherits = "b"\n[profiles.b]\ninherits = "a"\n',
+    )
+    with pytest.raises(ModelProfileError, match="cycle: a -> b -> a"):
+        load_roles_config(demo_project)
+
+
+def test_env_overrides_active_in_file(
+    demo_project: Path, isolated_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.modelprofile import active_profile
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "a"\n[profiles.a]\nplanner = { adapter = "claude", model = "sonnet" }\n'
+        '[profiles.b]\nplanner = { adapter = "claude", model = "opus" }\n',
+    )
+    assert load_roles_config(demo_project).roles["planner"].model == "sonnet"
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "b")
+    assert load_roles_config(demo_project).roles["planner"].model == "opus"
+    active = active_profile()
+    assert active is not None
+    assert (active.name, active.source) == ("b", "env")
+
+
+def test_builtin_profiles_work_without_user_file(
+    demo_project: Path, isolated_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "claude-only")
+    roles = load_roles_config(demo_project).roles
+    assert roles["implementer"].model == "sonnet"
+    assert roles["reviewer"].model == "opus"
+    assert not isolated_user_config.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["balanced", "openai-heavy", "claude-heavy", "claude-only", "openai-only", "cheap"]
+)
+def test_every_builtin_profile_keeps_independence(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", name)
+    assert load_roles_config(demo_project).independence_errors() == []
+
+
+def test_same_provider_different_model_is_independent(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    _write_profiles(
+        isolated_user_config,
+        'active = "p"\n[profiles.p]\n'
+        'implementer = { adapter = "claude", model = "sonnet" }\n'
+        'reviewer = { adapter = "claude", model = "opus" }\n'
+        'component-test-author = { adapter = "claude", model = "opus" }\n'
+        'holdout-test-author = { adapter = "claude", model = "opus" }\n',
+    )
+    assert load_roles_config(demo_project).roles["reviewer"].model == "opus"
+
+
+def test_same_model_breaks_independence_at_run_time_and_in_validate(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    from leitwerk.modelprofile import ModelProfileError
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "p"\n[profiles.p]\n'
+        'implementer = { adapter = "claude", model = "sonnet" }\n'
+        'reviewer = { adapter = "claude", model = "Sonnet" }\n',
+    )
+    with pytest.raises(ModelProfileError, match="implementer and reviewer both use claude/sonnet"):
+        load_roles_config(demo_project)
+    res = CliRunner().invoke(cli_app, ["validate", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+    assert "implementer and reviewer" in res.output
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('planner = { adapter = "gpt", model = "x1" }', "unknown adapter 'gpt'"),
+        ('nobody = { adapter = "claude", model = "sonnet" }', "unknown role 'nobody'"),
+        ('planner = { adapter = "claude" }', "`model` is missing"),
+        ('planner = { adapter = "claude", model = "sonnet", family = "x" }', "unknown key family"),
+    ],
+)
+def test_profile_errors_are_clear(
+    demo_project: Path, isolated_user_config: Path, body: str, message: str
+) -> None:
+    _write_profiles(isolated_user_config, f'active = "p"\n[profiles.p]\n{body}\n')
+    with pytest.raises(ValueError, match=message):
+        load_roles_config(demo_project)
+
+
+def test_cli_set_list_none_preserve_file_formatting(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    original = (
+        "# my own header\n\nauto_fallback = false  # keep me\n\n"
+        "# the cheap one\n[profiles.mine]\n"
+        'planner   =   { adapter = "claude", model = "sonnet" }  # spaced\n'
+    )
+    _write_profiles(isolated_user_config, original)
+    args = ["--repo-root", str(demo_project)]
+    runner = CliRunner()
+
+    res = runner.invoke(cli_app, ["model-profile", "mine", *args])
+    assert res.exit_code == 0, res.output
+    text = isolated_user_config.read_text(encoding="utf-8")
+    assert text.replace('active = "mine"\n\n', "", 1) == original or (
+        text.replace('\nactive = "mine"\n', "", 1) == original
+    )
+    assert text.index("active") > text.index("# my own header")
+    assert text.index("active") < text.index("[profiles.mine]")
+
+    res = runner.invoke(cli_app, ["model-profile", *args])
+    assert "Model profile: mine (source: file" in res.output
+    assert "planner" in res.output
+
+    res = runner.invoke(cli_app, ["model-profile", "--list"])
+    assert "* mine" in res.output
+
+    res = runner.invoke(cli_app, ["model-profile", "--none", *args])
+    assert res.exit_code == 0, res.output
+    assert isolated_user_config.read_text(encoding="utf-8") == original
+    res = runner.invoke(cli_app, ["model-profile", *args])
+    assert "Model profile: none" in res.output
+
+
+def test_cli_set_replaces_existing_active_in_place(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    _write_profiles(
+        isolated_user_config,
+        'active = "a"   # current\n[profiles.a]\n[profiles.b]\n',
+    )
+    res = CliRunner().invoke(cli_app, ["model-profile", "b", "--repo-root", str(demo_project)])
+    assert res.exit_code == 0, res.output
+    assert isolated_user_config.read_text(encoding="utf-8").startswith('active = "b"   # current\n')
+
+
+def test_cli_set_installs_builtin_profiles_on_first_use(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    res = CliRunner().invoke(
+        cli_app, ["model-profile", "openai-only", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 0, res.output
+    text = isolated_user_config.read_text(encoding="utf-8")
+    assert 'active = "openai-only"' in text
+    assert "[profiles.claude-only]" in text
+    assert "# Leitwerk model profiles" in text
+
+
+def test_cli_refuses_unknown_and_breaking_profiles_and_keeps_file(
+    demo_project: Path, isolated_user_config: Path
+) -> None:
+    original = (
+        "[profiles.bad]\n"
+        'implementer = { adapter = "claude", model = "sonnet" }\n'
+        'reviewer = { adapter = "claude", model = "sonnet" }\n'
+    )
+    _write_profiles(isolated_user_config, original)
+    args = ["--repo-root", str(demo_project)]
+    res = CliRunner().invoke(cli_app, ["model-profile", "bad", *args])
+    assert res.exit_code == 1
+    assert "implementer and reviewer both use claude/sonnet" in res.output
+    res = CliRunner().invoke(cli_app, ["model-profile", "nope", *args])
+    assert res.exit_code == 1
+    assert "unknown model profile 'nope'" in res.output
+    assert isolated_user_config.read_text(encoding="utf-8") == original
+
+
+def test_cli_init_never_overwrites(isolated_user_config: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli_app, ["model-profile", "--init"]).exit_code == 0
+    assert isolated_user_config.is_file()
+    res = runner.invoke(cli_app, ["model-profile", "--init"])
+    assert res.exit_code == 1
+    assert "exists already" in res.output
+
+
+def test_list_shows_builtin_profiles_without_creating_the_file(
+    isolated_user_config: Path,
+) -> None:
+    res = CliRunner().invoke(cli_app, ["model-profile", "--list"])
+    assert res.exit_code == 0, res.output
+    for name in ("balanced", "openai-heavy", "claude-heavy", "claude-only", "openai-only", "cheap"):
+        assert name in res.output
+    assert not isolated_user_config.exists()
+
+
+def test_header_token_only_when_a_profile_is_active(
+    capsys: pytest.CaptureFixture[str],
+    demo_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from leitwerk.modelprofile import active_profile_name
+    from leitwerk.progress import ProgressReporter
+
+    ProgressReporter().banner("T", goal="g", phase="pilot", model_profile=active_profile_name())
+    assert "==> T [phase: pilot]\n" in capsys.readouterr().err
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "cheap")
+    ProgressReporter().banner("T", goal="g", phase="pilot", model_profile=active_profile_name())
+    assert "==> T [phase: pilot] [model-profile: cheap]" in capsys.readouterr().err
+    res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
+    assert "==> Gate ticket [phase: pilot] [model-profile: cheap]" in res.output
+
+
+def test_status_and_metrics_carry_the_profile(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.metrics import TicketRunMetric, build_ticket_metric
+    from leitwerk.status import collect_project_snapshot, format_status_text
+
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "cheap")
+    snap = collect_project_snapshot(demo_project, include_github=False)
+    assert "Model profile: cheap" in format_status_text(snap)
+    metric = build_ticket_metric(
+        issue_number="1", issue_title="t", outcome="approved", attempts=1,
+        elapsed_seconds=1.0, pr_url="", steps=[],
+    )  # fmt: skip
+    assert metric.model_profile == "cheap"
+    assert TicketRunMetric.from_dict(metric.to_dict()).model_profile == "cheap"
+    assert "cheap" in render_dashboard_html(dataclasses.replace(snap, metrics=(metric,)))
+
+
+def test_quota_pause_prints_fallback_switch_command(
+    demo_project: Path, isolated_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "claude-only")
+
+    def quota(*_a: object, **_k: object) -> None:
+        raise QuotaExceededError("usage limit reached", "claude")
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", quota)
+    res = CliRunner().invoke(
+        cli_app, ["run", "reviewer", "--prompt", "x", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 3
+    assert "Quota reached for claude. Switch with: leitwerk model-profile openai-only" in res.output
+
+
+def test_quota_pause_without_fallback_prints_no_hint(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "cheap")
+
+    def quota(*_a: object, **_k: object) -> None:
+        raise QuotaExceededError("usage limit reached", "claude")
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", quota)
+    res = CliRunner().invoke(
+        cli_app, ["run", "reviewer", "--prompt", "x", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 3
+    assert "Switch with" not in res.output
+
+
+def _fake_run_once(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    def once(
+        root: Path, role: str, *_a: object, **_k: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        seen.append(load_roles_config(root).roles[role].adapter)
+        if len(seen) == 1:
+            raise QuotaExceededError("usage limit reached", seen[0])
+        return {"status": "ok"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._run_role_once", once)
+
+
+def test_auto_fallback_switches_and_retries_once(
+    demo_project: Path, isolated_user_config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from leitwerk.cli import _run_role
+
+    _write_profiles(
+        isolated_user_config,
+        'active = "claude-only"\nauto_fallback = true\n' + _builtin_profiles_text(),
+    )
+    seen: list[str] = []
+    with pytest.MonkeyPatch.context() as mp:
+        _fake_run_once(mp, seen)
+        payload, _, _ = _run_role(demo_project, "reviewer", "x")
+    assert payload == {"status": "ok"}
+    assert seen == ["claude", "codex"]
+    assert 'active = "openai-only"' in isolated_user_config.read_text(encoding="utf-8")
+    err = capsys.readouterr().err
+    assert "AUTO-FALLBACK: quota reached for claude. Switched model profile" in err
+    assert "claude-only -> openai-only" in err
+
+
+def test_auto_fallback_off_or_env_does_not_switch(
+    demo_project: Path, isolated_user_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+    from leitwerk.cli import _run_role
+
+    body = (
+        Path(__file__).parents[1] / "src/leitwerk/templates/user/model-profiles.toml"
+    ).read_text(encoding="utf-8")
+    _write_profiles(isolated_user_config, f'active = "claude-only"\n{body}')
+    seen: list[str] = []
+    _fake_run_once(monkeypatch, seen)
+    with pytest.raises(QuotaExceededError):
+        _run_role(demo_project, "reviewer", "x")
+    assert seen == ["claude"]
+
+    _write_profiles(isolated_user_config, f"auto_fallback = true\n{body}")
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "claude-only")
+    seen.clear()
+    with pytest.raises(QuotaExceededError):
+        _run_role(demo_project, "reviewer", "x")
+    assert seen == ["claude"]
+
+
+def test_doctor_checks_adapters_of_the_effective_config(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "openai-only")
+    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda name: None if name == "codex" else "/x")
+    monkeypatch.setattr("leitwerk.cli.adapter_logged_in", lambda name: name != "codex")
+    res = CliRunner().invoke(cli_app, ["doctor", "--repo-root", str(demo_project)])
+    assert "[MISS] codex " in res.output
+    assert "[MISS] codex login" in res.output
+    assert "claude" not in res.output.replace("CLAUDE.md", "")
+
+
+def test_upgrade_removes_legacy_family_keys(demo_project: Path) -> None:
+    roles = demo_project / ".leitwerk/config/roles.toml"
+    text = roles.read_text(encoding="utf-8")
+    roles.write_text(
+        text.replace('adapter = "claude"\n', 'adapter = "claude"\nfamily = "claude"\n')
+    )
+    assert "family" in roles.read_text(encoding="utf-8")
+    report = upgrade_project(demo_project)
+    assert any("family" in n for n in report.notes)
+    assert "family" not in roles.read_text(encoding="utf-8")
+    assert load_roles_config(demo_project).roles["reviewer"].model == "sonnet"

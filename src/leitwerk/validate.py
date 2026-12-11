@@ -194,18 +194,7 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
         if cfg_role not in role_cards:
             report.errors.append(f"roles.toml defines unknown role '{cfg_role}'")
 
-    # Author and verifier pairs must never share a model or model family.
-    for author, verifier in roles_cfg.distinct_pairs:
-        if author not in roles_cfg.roles or verifier not in roles_cfg.roles:
-            report.errors.append(f"Unknown independence pair: {author} vs {verifier}")
-            continue
-        a_cfg = roles_cfg.roles[author]
-        v_cfg = roles_cfg.roles[verifier]
-        if a_cfg.model == v_cfg.model or a_cfg.family == v_cfg.family:
-            report.errors.append(
-                f"Model independence violated: {author} ({a_cfg.family}/{a_cfg.model}) "
-                f"and {verifier} ({v_cfg.family}/{v_cfg.model}) share model or family"
-            )
+    report.errors.extend(roles_cfg.independence_errors())
 
 
 def validate_specs(

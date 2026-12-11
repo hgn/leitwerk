@@ -11,7 +11,7 @@ Standard AI coding assistants (chat windows, autocomplete, interactive IDE promp
 At the same time, simply letting coding agents run unattended fails in predictable ways: agents grade their own homework, edit tests to make checks pass, burn tokens in endless retry loops, leak secrets, or let architecture rot over time. Leitwerk combines **automated delivery** with **deterministic engineering guardrails**:
 
 - **Locked requirements:** You write and approve the specifications. Coding agents can read them, never rewrite them.
-- **Independent second-model review:** One AI model family writes the code; a different AI model family audits requirements, writes blind tests, and reviews every change.
+- **Independent second-model review:** One AI model writes the code; a different AI model audits requirements, writes blind tests, and reviews every change. One provider is enough.
 - **Hidden acceptance tests:** Final end-to-end tests stay completely out of the coding agent's sight until release checks run.
 - **Automated architecture and secret checks:** Fast, deterministic rules check file sizes, module boundaries, anti-patterns, and leaked secrets before any code is pushed or reviewed.
 - **Right-sized workflows:** Use the full spec-driven pipeline for new features, or a single one-shot command (`leitwerk task`) for small bugfixes and maintenance tasks.
@@ -123,7 +123,7 @@ Fast-track is **never** an unguarded backdoor:
 - `specs/` and `specs/adr/` remain strictly read-only. If a task requires changing requirements or architecture, the agent or reviewer halts and points you to the full spec workflow.
 - Hard deterministic limits in `.leitwerk/config/budgets.toml` (`[fast_track]`: `max_changed_files = 8`, `max_diff_lines = 300`, `max_iterations = 2`) halt oversized changes **before** spending review tokens.
 - **Independent bugfix regression probe (`--bugfix` / `type:defect`):** For bugfixes (not pure refactorings), Leitwerk runs the new regression test twice: once against the unfixed base commit in a temporary worktree and once against the fix. Both outputs go to the second-model reviewer; a build or setup error does not count as reproduction, and a test that passes on both versions triggers a revision request.
-- Deterministic fitness checks and secret scanning run before any push or review, and a different AI model family explicitly reports `Spec/ADR impact` in the review summary. Every `[FAST-TRACK]` PR includes a human merge checklist to catch subtle spec or ADR follow-ups before merging.
+- Deterministic fitness checks and secret scanning run before any push or review, and a different AI model explicitly reports `Spec/ADR impact` in the review summary. Every `[FAST-TRACK]` PR includes a human merge checklist to catch subtle spec or ADR follow-ups before merging.
 
 ### Which Path Should I Use? (Typical Everyday Patterns)
 
@@ -262,7 +262,7 @@ leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints war
 
 ![Factory roles, model independence, gates, and feedback loops](assets/roles-and-loops.png)
 
-Hard rule: **Author != Verifier != Merger**, and **builder model family != verifier and test-author model family** (enforced deterministically by `leitwerk validate` from `.leitwerk/config/roles.toml`). Each role picks an adapter (`agy`, `claude`, or `codex`), a model, and a family. The default template uses Model Family A (`agy` / Gemini) for specs, planning, and implementation and Model Family B (`claude` / Sonnet) for independent audits, blind tests, and PR reviews. Any other pairing works as long as the two families differ, for example `claude` as builder and `codex` as verifier.
+Hard rule: **Author != Verifier != Merger**, and **implementer model != reviewer and test-author model** (enforced deterministically by `leitwerk validate` and on every run, from `.leitwerk/config/roles.toml` plus your model profile). Each role picks an adapter (`agy`, `claude`, or `codex`) and a model. The default template uses `agy` / Gemini for specs, planning, and implementation and `claude` / Sonnet for independent audits, blind tests, and PR reviews. Any pairing works as long as the two models differ. They may come from the same provider, for example `claude` sonnet as implementer and `claude` opus as reviewer.
 
 ![Inner ticket loop handoff across trigger, host orchestrator, ephemeral Podman containers, and GitHub outcomes](assets/inner-loop-handoff.png)
 
@@ -299,6 +299,214 @@ leitwerk review-status --pr 42 --show
 ```
 
 The override sets `success` with the description "Human override: <reason>" on the current head and records the reason in the PR body.
+
+---
+
+### Model profiles
+
+Which model runs a role is a choice of the user, not of the repository. Your Claude quota runs
+out, a colleague prefers another provider, CI should run cheap: with a model profile you switch
+models for all roles with one command and you never edit `roles.toml` in each project.
+
+A model profile is a named set of `adapter` and `model` per role (and optionally `effort`). The
+profiles live in one file per user, `$XDG_CONFIG_HOME/leitwerk/model-profiles.toml` (default
+`~/.config/leitwerk/model-profiles.toml`). Timeouts, skills, mounts and the independence pairs
+stay in the project `roles.toml`. A profile may name only some roles, and `inherits` takes the
+roles of another profile (a cycle is an error). Roles that a profile does not name keep the
+project values.
+
+Leitwerk ships six built-in profiles:
+
+| Profile | Purpose |
+| :--- | :--- |
+| `balanced` | Both providers: Claude implements, Codex reviews, writes tests and plans |
+| `openai-heavy` | Mostly Codex (implementer, planner, slicer); Claude reviews and writes tests where it helps |
+| `claude-heavy` | Mostly Claude; Codex reviews, audits specs and writes tests |
+| `claude-only` | A single provider for users with one budget: Claude, with Sonnet and Opus as the two models |
+| `openai-only` | A single provider for users with one budget: Codex, with `gpt-6.2-sol` and `gpt-6.2-astra` |
+| `cheap` | The smallest sensible models per provider |
+
+The first `leitwerk model-profile <name>` installs them into your user file (or run
+`leitwerk model-profile --init`). Edit the file and add your own. The complete file, with a
+custom profile at the end that uses `inherits`:
+
+```toml
+# ~/.config/leitwerk/model-profiles.toml
+# Leitwerk model profiles. This file belongs to you, not to a project.
+# Select a profile with `leitwerk model-profile <name>`, clear it with `--none`.
+# A profile sets adapter (agy, claude, codex) and model per role, and optionally effort
+# (default: the project value). Timeouts, skills and independence pairs stay in the project
+# roles.toml. Roles a profile does not name keep the project roles.toml values.
+# Author and verifier of a pair must run different models. One provider is enough.
+# `inherits` takes the roles of another profile. `fallback` names the profile to switch to
+# when the provider quota runs out. Set `auto_fallback = true` here to switch and retry once
+# without asking.
+# balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
+# xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
+
+active = "claude-only"      # optional; absent means: use the project roles.toml as is
+auto_fallback = false       # true: switch to `fallback` on a quota pause and retry once
+
+[profiles.balanced]
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol" }
+planner = { adapter = "codex", model = "gpt-6.2-sol" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+
+[profiles.openai-heavy]
+inherits = "balanced"
+fallback = "claude-heavy"
+implementer = { adapter = "codex", model = "gpt-6.2-sol" }
+reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
+component-test-author = { adapter = "claude", model = "sonnet" }
+holdout-test-author = { adapter = "claude", model = "sonnet" }
+
+[profiles.claude-heavy]
+fallback = "openai-heavy"
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "claude", model = "sonnet" }
+planner = { adapter = "claude", model = "opus" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+defect-analyst = { adapter = "claude", model = "sonnet" }
+role-auditor = { adapter = "claude", model = "sonnet" }
+exploratory-qa = { adapter = "claude", model = "sonnet" }
+
+[profiles.claude-only]
+fallback = "openai-only"
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "claude", model = "sonnet" }
+ticket-slicer = { adapter = "claude", model = "sonnet" }
+planner = { adapter = "claude", model = "opus" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "claude", model = "opus", effort = "medium" }
+component-test-author = { adapter = "claude", model = "opus" }
+holdout-test-author = { adapter = "claude", model = "opus" }
+defect-analyst = { adapter = "claude", model = "sonnet" }
+role-auditor = { adapter = "claude", model = "sonnet" }
+exploratory-qa = { adapter = "claude", model = "sonnet" }
+
+[profiles.openai-only]
+fallback = "claude-only"
+specifier = { adapter = "codex", model = "gpt-6.2-sol" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "codex", model = "gpt-6.2-astra" }
+planner = { adapter = "codex", model = "gpt-6.2-sol" }
+implementer = { adapter = "codex", model = "gpt-6.2-sol" }
+reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+defect-analyst = { adapter = "codex", model = "gpt-6.2-astra" }
+role-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra" }
+
+[profiles.cheap]
+specifier = { adapter = "claude", model = "sonnet", effort = "medium" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+ticket-slicer = { adapter = "claude", model = "haiku" }
+planner = { adapter = "claude", model = "sonnet", effort = "medium" }
+implementer = { adapter = "claude", model = "sonnet", effort = "medium" }
+reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+defect-analyst = { adapter = "claude", model = "haiku" }
+role-auditor = { adapter = "claude", model = "haiku" }
+exploratory-qa = { adapter = "claude", model = "haiku" }
+
+# Custom: balanced, but Opus reviews and the slicer runs on Haiku.
+[profiles.my-review]
+inherits = "balanced"
+reviewer = { adapter = "claude", model = "opus" }
+ticket-slicer = { adapter = "claude", model = "haiku" }
+```
+
+Commands:
+
+```console
+$ leitwerk model-profile --list
+  balanced       8 roles (claude 2, codex 6)
+  cheap          11 roles (claude 7, codex 4)
+  claude-heavy   11 roles (claude 7, codex 4); fallback openai-heavy
+* claude-only    11 roles (claude 11); fallback openai-only
+  openai-heavy   8 roles (claude 4, codex 4); inherits balanced; fallback claude-heavy
+  openai-only    11 roles (codex 11); fallback claude-only
+
+$ leitwerk model-profile
+Model profile: claude-only (source: file /home/you/.config/leitwerk/model-profiles.toml)
+
+role                     adapter  model              effort
+specifier                claude   opus               high
+spec-auditor             claude   sonnet             high
+...
+reviewer                 claude   opus               medium
+
+$ leitwerk model-profile openai-only
+Model profile openai-only is active from the next run. Running tickets go on.
+
+$ leitwerk model-profile --none
+Model profile cleared: the project roles.toml applies from the next run.
+
+$ LEITWERK_MODEL_PROFILE=openai-only leitwerk ticket --issue 7
+==> Issue #7: Add export [runtime: podman] [phase: pilot] [model-profile: openai-only]
+```
+
+`leitwerk model-profile <name>` and `--none` change only the `active` line and keep the rest of
+the file, including your comments. The new profile applies from the next run; a running ticket is
+not interrupted. The header line of `ticket`, `task`, `run`, `fly`, `gate` and `decide` shows
+`[model-profile: <name>]` when a profile is active. `leitwerk status` and the dashboard show it
+too, and the run metrics store it (the usage table of the dashboard has a column for it).
+`leitwerk doctor` checks that the adapters of the effective roles are installed and logged in.
+
+**Resolution order.** The effective role configuration is built in this order, and the first
+match for `active` wins:
+
+1. `LEITWERK_MODEL_PROFILE` in the environment (one shell, handy for CI or a single run)
+2. `active` in the user file
+3. none: the project `.leitwerk/config/roles.toml` as is
+
+The chosen profile is then laid over the project `roles.toml`.
+
+**Independence.** The implementer must run a different model than the reviewer and the test
+authors, and the specifier a different model than the spec-auditor (the `[independence]` pairs of
+the project). The providers may be the same: implementer `claude` sonnet with reviewer `claude`
+opus is valid. Two roles of a pair on the same `adapter` and `model` are refused. `leitwerk
+validate`, every run and `leitwerk model-profile <name>` check this against the effective
+configuration:
+
+```console
+$ leitwerk model-profile same-model
+ERROR: model profile 'same-model' breaks independence: Model independence violated: implementer and reviewer both use claude/sonnet
+```
+
+An unknown profile, role or adapter is an error with a message that names it.
+
+**Quota fallback.** When a run pauses on a provider quota (exit code 3) and the active profile has
+a `fallback`, Leitwerk prints the next step:
+
+```console
+$ leitwerk ticket --issue 7
+PAUSED (quota/rate-limit): usage limit reached
+Quota reached for claude. Switch with: leitwerk model-profile openai-only
+$ leitwerk model-profile openai-only
+$ leitwerk ticket --issue 7
+```
+
+With `auto_fallback = true` in the user file, Leitwerk makes the switch itself and repeats the
+failed step once, and it says so:
+
+```console
+AUTO-FALLBACK: quota reached for claude. Switched model profile claude-only -> openai-only. Retrying role 'reviewer' once.
+```
+
+The automatic switch changes the `active` line of the file. It does not touch a profile that you
+set with `LEITWERK_MODEL_PROFILE`. The `fallback` of a profile is not inherited.
 
 ---
 
@@ -629,7 +837,7 @@ Tools in the AI coding ecosystem solve different layers of the problem. Leitwerk
 
 Leitwerk combines five deterministic engineering mechanisms in one small, upgradeable CLI (`uv tool`):
 
-1. **Enforced cross-vendor independence:** One model family builds; a different model family audits specs, writes blind tests, and reviews every PR (checked deterministically by `leitwerk validate`).
+1. **Enforced cross-vendor independence:** One model builds; a different model audits specs, writes blind tests, and reviews every PR (checked deterministically by `leitwerk validate`).
 2. **Hidden holdouts bound to real release approval:** Acceptance tests live on an isolated orphan branch (`holdout/main`) invisible to coding agents, and `leitwerk gate exit` executes them against the built release candidate before emitting `evidence.json`.
 3. **Pluggable isolation with host-held secrets:** Host always owns `.git` and tokens. Pick `podman` (rootless OCI container + polyglot `Containerfile.toolchain` with CI parity), `bwrap` (15 ms Linux kernel sandbox without image builds), or `unboxed` (zero-setup host execution).
 4. **Dual-speed delivery plus anti-rot enforcement:** Full spec-driven baseline flow (`manual`, `queue`, or path-disjoint parallel `fleet` worktrees) alongside bounded one-shot maintenance (`leitwerk task`, with independent base-vs-fix fail-to-pass verification for bugfixes) and deterministic architectural checks (`leitwerk fitness` + secret scanner).

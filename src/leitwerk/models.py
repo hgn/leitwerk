@@ -93,7 +93,6 @@ class RoleCard(StrictModel):
 class RoleModelConfig(StrictModel):
     adapter: Literal["agy", "claude", "codex"] = "agy"
     model: str = Field(min_length=2)
-    family: str = Field(min_length=2)
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     timeout_seconds: int = Field(ge=30, le=7200)
 
@@ -101,6 +100,25 @@ class RoleModelConfig(StrictModel):
 class RolesConfig(StrictModel):
     distinct_pairs: list[tuple[str, str]] = Field(default_factory=list)
     roles: dict[str, RoleModelConfig] = Field(default_factory=dict)
+
+    def independence_errors(self) -> list[str]:
+        """Author and verifier pairs must never run the same model (same family is fine)."""
+        errors: list[str] = []
+        for author, verifier in self.distinct_pairs:
+            if author not in self.roles or verifier not in self.roles:
+                errors.append(f"Unknown independence pair: {author} vs {verifier}")
+                continue
+            a_cfg = self.roles[author]
+            v_cfg = self.roles[verifier]
+            if (a_cfg.adapter, a_cfg.model.strip().lower()) == (
+                v_cfg.adapter,
+                v_cfg.model.strip().lower(),
+            ):
+                errors.append(
+                    f"Model independence violated: {author} and {verifier} "
+                    f"both use {a_cfg.adapter}/{a_cfg.model}"
+                )
+        return errors
 
 
 class LoopBudget(StrictModel):

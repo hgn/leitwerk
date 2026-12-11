@@ -26,6 +26,7 @@ from leitwerk.metrics import (
     format_tokens,
     load_ticket_metrics,
 )
+from leitwerk.modelprofile import active_profile_name
 from leitwerk.models import (
     BaselineLock,
     HlrFile,
@@ -105,6 +106,7 @@ class ProjectSnapshot:
     runtime_backend: str = "podman"
     flight_level: str = "manual"
     project_phase: str = "pilot"
+    model_profile: str = ""
     pilot_exit_lines: list[str] = field(default_factory=list)
     flight_max_parallel: int = 1
     project_summary: str = ""
@@ -506,6 +508,7 @@ def collect_project_snapshot(
         runtime_backend=runtime_backend,
         flight_level=flight_level,
         project_phase=project_phase,
+        model_profile=active_profile_name(),
         pilot_exit_lines=pilot_exit_lines,
         flight_max_parallel=flight_parallel,
     )
@@ -535,7 +538,8 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"{snap.holdout_test_count} holdout test(s) | "
         f"Runtime: {snap.runtime_backend} | "
         f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel}) | "
-        f"Project phase: {snap.project_phase}",
+        f"Project phase: {snap.project_phase}"
+        + (f" | Model profile: {snap.model_profile}" if snap.model_profile else ""),
     ]
 
     if snap.pilot_exit_lines:

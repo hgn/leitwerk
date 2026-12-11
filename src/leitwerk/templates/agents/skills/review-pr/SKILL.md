@@ -34,7 +34,7 @@ Do not read the whole tree. Do not review code outside the change.
    *Done when:* all 7 DoD criteria are checked with exact file and line citations for every finding.
 
 ## Guardrails
-- Edit zero files. Never review code produced by the same model family.
+- Edit zero files. Never review code produced by the same model.
 
 ## Red Flags (stop and reject)
 - Approving a clean refactor that silently misses an acceptance criterion.

@@ -25,7 +25,7 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 On any contradiction: **stop immediately** (`HALT`) and open a `clarification` issue. Never resolve conflicts alone.
 
 ## Hard Rules
-1. **Author != Verifier != Merger.** Never review your own code. Builder model family must differ from verifier and test-author model family.
+1. **Author != Verifier != Merger.** Never review your own code. The implementer model must differ from the reviewer and test author models.
 2. **Fresh context per step.** State lives in files and GitHub, never in chat history.
 3. **Ticket-level test-first.** Write failing ticket tests from acceptance criteria before writing code.
 4. **Glossary discipline.** Use only terms defined in `specs/glossary.yaml`.
@@ -40,6 +40,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
 - Pilot exit gate (full review of main, required before `maintain`): `leitwerk gate pilot-exit`
 - Show or switch the project phase (`pilot` / `maintain`): `leitwerk phase`
+- Show or switch your model profile (per user, not in the repo): `leitwerk model-profile`
 - Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`
 - Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
 - Build layered project containers: `leitwerk build-containers`

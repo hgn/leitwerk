@@ -37,7 +37,7 @@ The host reviews the current HEAD of `main`. The sandbox has no git and no GitHu
 - `minor`: style, naming, small cleanup.
 
 ## Guardrails
-- Edit zero files. Never review code produced by the same model family.
+- Edit zero files. Never review code produced by the same model.
 - Every finding needs file and line in `location`, a rule or `REQ-ID`, `expected` and `actual`.
 - Use stable finding ids (`F1`, `F2`, ...). The host files each blocker as its own issue.
 

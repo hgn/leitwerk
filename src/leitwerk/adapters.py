@@ -33,6 +33,10 @@ _AUTH_EXPIRED_PATTERNS: tuple[re.Pattern[str], ...] = (
 class QuotaExceededError(RuntimeError):
     """Raised when an LLM CLI hits a provider quota or rate limit (not a ticket strike)."""
 
+    def __init__(self, message: str, adapter: str = "") -> None:
+        super().__init__(message)
+        self.adapter = adapter
+
 
 class AuthExpiredError(RuntimeError):
     """Raised when an LLM CLI OAuth session expired (re-run factory auth-<adapter>)."""

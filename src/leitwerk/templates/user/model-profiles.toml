@@ -1,0 +1,84 @@
+# Leitwerk model profiles. This file belongs to you, not to a project.
+# Select a profile with `leitwerk model-profile <name>`, clear it with `--none`.
+# A profile sets adapter (agy, claude, codex) and model per role, and optionally effort
+# (default: the project value). Timeouts, skills and independence pairs stay in the project
+# roles.toml. Roles a profile does not name keep the project roles.toml values.
+# Author and verifier of a pair must run different models. One provider is enough.
+# `inherits` takes the roles of another profile. `fallback` names the profile to switch to
+# when the provider quota runs out. Set `auto_fallback = true` here to switch and retry once
+# without asking.
+# balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
+# xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
+
+[profiles.balanced]
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol" }
+planner = { adapter = "codex", model = "gpt-6.2-sol" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+
+[profiles.openai-heavy]
+inherits = "balanced"
+fallback = "claude-heavy"
+implementer = { adapter = "codex", model = "gpt-6.2-sol" }
+reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
+component-test-author = { adapter = "claude", model = "sonnet" }
+holdout-test-author = { adapter = "claude", model = "sonnet" }
+
+[profiles.claude-heavy]
+fallback = "openai-heavy"
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "claude", model = "sonnet" }
+planner = { adapter = "claude", model = "opus" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+defect-analyst = { adapter = "claude", model = "sonnet" }
+role-auditor = { adapter = "claude", model = "sonnet" }
+exploratory-qa = { adapter = "claude", model = "sonnet" }
+
+[profiles.claude-only]
+fallback = "openai-only"
+specifier = { adapter = "claude", model = "opus" }
+spec-auditor = { adapter = "claude", model = "sonnet" }
+ticket-slicer = { adapter = "claude", model = "sonnet" }
+planner = { adapter = "claude", model = "opus" }
+implementer = { adapter = "claude", model = "sonnet" }
+reviewer = { adapter = "claude", model = "opus", effort = "medium" }
+component-test-author = { adapter = "claude", model = "opus" }
+holdout-test-author = { adapter = "claude", model = "opus" }
+defect-analyst = { adapter = "claude", model = "sonnet" }
+role-auditor = { adapter = "claude", model = "sonnet" }
+exploratory-qa = { adapter = "claude", model = "sonnet" }
+
+[profiles.openai-only]
+fallback = "claude-only"
+specifier = { adapter = "codex", model = "gpt-6.2-sol" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+ticket-slicer = { adapter = "codex", model = "gpt-6.2-astra" }
+planner = { adapter = "codex", model = "gpt-6.2-sol" }
+implementer = { adapter = "codex", model = "gpt-6.2-sol" }
+reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
+defect-analyst = { adapter = "codex", model = "gpt-6.2-astra" }
+role-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
+exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra" }
+
+[profiles.cheap]
+specifier = { adapter = "claude", model = "sonnet", effort = "medium" }
+spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+ticket-slicer = { adapter = "claude", model = "haiku" }
+planner = { adapter = "claude", model = "sonnet", effort = "medium" }
+implementer = { adapter = "claude", model = "sonnet", effort = "medium" }
+reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+component-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+defect-analyst = { adapter = "claude", model = "haiku" }
+role-auditor = { adapter = "claude", model = "haiku" }
+exploratory-qa = { adapter = "claude", model = "haiku" }

@@ -31,6 +31,19 @@ FACTORY_CODEX_HOME = Path.home() / ".local/share/leitwerk/codex-home"
 FACTORY_LOCKS_DIR = Path.home() / ".local/share/leitwerk/locks"
 
 
+def adapter_logged_in(adapter: str) -> bool:
+    """True when stored credentials exist where `stage_workspace` looks for them."""
+    host_home = Path.home()
+    if adapter == "claude":
+        homes = (FACTORY_CLAUDE_HOME, LEGACY_CLAUDE_HOME, host_home)
+        return any((home / ".claude/.credentials.json").is_file() for home in homes)
+    if adapter == "codex":
+        return any(
+            (home / ".codex/auth.json").is_file() for home in (FACTORY_CODEX_HOME, host_home)
+        )
+    return FACTORY_AGY_HOME.is_dir() or LEGACY_AGY_HOME.is_dir()
+
+
 @contextmanager
 def file_lock(lock_path: Path) -> Iterator[None]:
     """Acquire an exclusive cross-process file lock for safe parallel fleet execution."""
