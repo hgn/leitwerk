@@ -90,12 +90,15 @@ from leitwerk.models import (
     RoleModelConfig,
     strip_ticket_prefix,
 )
+from leitwerk.phase import implementer_phase_prompt
 from leitwerk.podman import (
     FORBIDDEN_ENV_KEYS,
     StagedWorkspace,
     _copy_without_git,
     apply_verified_changes,
     build_podman_command,
+    checkout_ticket_worktree,
+    cleanup_ticket_worktree,
     persist_adapter_auth,
     stage_workspace,
 )
@@ -5349,3 +5352,140 @@ def test_force_upgrade_keeps_extra_list_entries_of_a_drifted_role_card(demo_proj
     text = card.read_text("utf-8")
     assert "Build one" not in text
     assert "project_skills: [rust-idioms]" in text
+
+
+@pytest.fixture()
+def remote_project(demo_project: Path, tmp_path: Path) -> Path:
+    """demo_project with a seed commit on main and a bare origin that has main."""
+    _git(demo_project, "add", "-A")
+    _git(demo_project, "commit", "-s", "-m", "chore: seed repo")
+    bare = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True
+    )
+    _git(demo_project, "remote", "add", "origin", str(bare))
+    _git(demo_project, "push", "-u", "origin", "main")
+    return demo_project
+
+
+def _git_out(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
+    )
+    return proc.stdout.strip()
+
+
+def test_ticket_halt_after_implementer_commits_and_pushes_work(
+    monkeypatch: pytest.MonkeyPatch,
+    remote_project: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    gh_calls: list[list[str]] = []
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        gh_calls.append(args)
+        if args[:2] == ["pr", "create"]:
+            return GhResult(ok=True, stdout="https://github.com/hgn/demo/pull/7\n", stderr="")
+        return GhResult(ok=False, stdout="", stderr="none")
+
+    monkeypatch.setattr("leitwerk.github._run_gh", fake_gh)
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    halts: list[str] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_issue_halt", lambda _r, _i, _role, reason, **_kw: halts.append(reason)
+    )
+
+    def fake_execute(
+        root: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if role == "planner":
+            return {"status": "ok", "summary": "planned"}, [], UsageMetrics()
+        (root / "implementation").mkdir(exist_ok=True)
+        (root / "implementation/app.py").write_text("print('done')\n", encoding="utf-8")
+        (root / "implementation/unreported.py").write_text("x = 1\n", encoding="utf-8")
+        return (
+            {"status": "halt", "summary": "one component test contradicts the spec\nmore"},
+            ["implementation/app.py"],
+            UsageMetrics(),
+        )
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+
+    wt = checkout_ticket_worktree(remote_project, "7", base_ref="HEAD")
+    res = CliRunner().invoke(cli_app, ["ticket", "--issue", "7", "--repo-root", str(wt)])
+    assert res.exit_code == 2
+    assert halts == ["one component test contradicts the spec\nmore"]
+
+    assert cleanup_ticket_worktree(remote_project, wt) is True
+    assert not wt.exists()
+    remote = str(tmp_path / "origin.git")
+    shown = _git_out(Path(remote), "show", "ticket/gh-7:implementation/unreported.py")
+    assert shown == "x = 1"
+    message = _git_out(Path(remote), "log", "-1", "--format=%B", "ticket/gh-7")
+    assert "Work in progress: stopped at implementer, reason: one component test" in message
+    assert "more" not in message.split("Work in progress")[1]
+    assert "Signed-off-by:" in message
+    assert gh_calls[-1][:2] == ["pr", "create"]
+    assert "--draft" in gh_calls[-1]
+    assert "Not ready for review" in gh_calls[-1][gh_calls[-1].index("--body") + 1]
+
+
+def test_cleanup_refuses_worktree_with_unsaved_work(
+    remote_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wt = checkout_ticket_worktree(remote_project, "8", base_ref="HEAD")
+    (wt / "new.txt").write_text("work\n", encoding="utf-8")
+    assert cleanup_ticket_worktree(remote_project, wt) is False
+    assert wt.is_dir()
+    assert str(wt) in capsys.readouterr().err
+
+    _git(wt, "checkout", "-b", "ticket/gh-8")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-s", "-m", "wip")
+    assert cleanup_ticket_worktree(remote_project, wt) is False
+    assert "unpushed" in capsys.readouterr().err
+
+    _git(wt, "push", "-u", "origin", "ticket/gh-8")
+    assert cleanup_ticket_worktree(remote_project, wt) is True
+    assert not wt.exists()
+
+
+def test_ticket_worktree_resumes_from_existing_branch_and_merges_main(
+    remote_project: Path,
+) -> None:
+    first = checkout_ticket_worktree(remote_project, "9", base_ref="HEAD")
+    _git(first, "checkout", "-b", "ticket/gh-9")
+    (first / "feature.txt").write_text("earlier work\n", encoding="utf-8")
+    _git(first, "add", "-A")
+    _git(first, "commit", "-s", "-m", "wip")
+    _git(first, "push", "-u", "origin", "ticket/gh-9")
+    assert cleanup_ticket_worktree(remote_project, first) is True
+
+    (remote_project / "main-news.txt").write_text("news\n", encoding="utf-8")
+    _git(remote_project, "add", "-A")
+    _git(remote_project, "commit", "-s", "-m", "chore: advance main")
+
+    second = checkout_ticket_worktree(remote_project, "9", base_ref="HEAD")
+    assert (second / "feature.txt").read_text(encoding="utf-8") == "earlier work\n"
+    assert (second / "main-news.txt").is_file()
+    assert _git_out(second, "branch", "--show-current") == "ticket/gh-9"
+    # The merge commit is new local work, so the worktree must not vanish silently.
+    assert cleanup_ticket_worktree(remote_project, second) is False
+    cleanup_ticket_worktree(remote_project, second, force=True)
+
+
+def test_implementer_prompt_carries_pilot_failing_test_rule() -> None:
+    from leitwerk.models import PhaseConfig
+
+    pilot = implementer_phase_prompt(PhaseConfig(current="pilot"))
+    maintain = implementer_phase_prompt(PhaseConfig(current="maintain"))
+    assert "no reason to halt" in pilot
+    assert "no reason to halt" not in maintain

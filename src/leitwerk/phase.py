@@ -20,6 +20,14 @@ PHASE_RULES: dict[str, str] = {
     ),
 }
 
+PILOT_FAILING_TEST_RULE = (
+    "A single failing independent test (tests/component or a holdout result) that you believe "
+    "contradicts the spec is no reason to halt. Finish the work, keep the code conformant to "
+    "the spec, and name the test, the spec line and your reason in the handoff summary. The "
+    "reviewer decides. Halt only for a real contradiction between specs and the issue that "
+    "blocks the implementation itself."
+)
+
 PHASE_TABLE = (
     "[phase]\n"
     "# pilot: fast feature work, narrow reviews. maintain: full review depth.\n"
@@ -111,3 +119,9 @@ def reviewer_phase_prompt(
         lines.append("Previous blockers (verify these first, then review only the delta):")
         lines.extend(f"- {format_blocker(f)}" for f in previous_blockers)
     return "\n".join(lines)
+
+
+def implementer_phase_prompt(phase: PhaseConfig) -> str:
+    """Phase block for the implementer: the phase line plus the pilot rule for failing tests."""
+    block = reviewer_phase_prompt(phase)
+    return f"{block}\n{PILOT_FAILING_TEST_RULE}" if phase.current == "pilot" else block

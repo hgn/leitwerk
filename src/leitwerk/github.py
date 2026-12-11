@@ -630,15 +630,19 @@ def checkout_ticket_branch(repo_root: Path, issue_number: str) -> str:
     return branch
 
 
-def commit_and_open_ticket_pr(
+def commit_ticket_branch(
     repo_root: Path,
     *,
     issue_number: str,
     issue_title: str,
     changed_files: list[str],
-    journal_md: str,
+    wip_note: str = "",
 ) -> str:
-    """Create or update ticket/gh-<nr> branch, commit with -s, push, and open/update PR."""
+    """Switch to ticket/gh-<nr> and commit with -s; returns the branch name.
+
+    With `wip_note` (a stopped run) everything in the tree is committed and the note goes into
+    the commit message.
+    """
     branch = f"ticket/gh-{issue_number}"
     subprocess.run(
         ["git", "-C", str(repo_root), "checkout", "-B", branch],
@@ -646,9 +650,10 @@ def commit_and_open_ticket_pr(
         capture_output=True,
         text=True,
     )
-    for rel in changed_files:
+    # A stopped run may leave files the adapter did not report, and losing any is the worse error.
+    for paths in [["-A"]] if wip_note else [["--", rel] for rel in changed_files]:
         subprocess.run(
-            ["git", "-C", str(repo_root), "add", "--", rel],
+            ["git", "-C", str(repo_root), "add", *paths],
             check=True,
             capture_output=True,
             text=True,
@@ -664,9 +669,33 @@ def commit_and_open_ticket_pr(
         subject = f"implementation: {clean_title.lower()}"[:72].rstrip(".")
         git_commit(
             repo_root,
-            ["-s", "-m", subject, "-m", f"Closes #{issue_number}"],
+            ["-s", "-m", subject, "-m", f"Closes #{issue_number}"]
+            + (["-m", f"Work in progress: {wip_note}"] if wip_note else []),
             off_hours=off_hours_enabled(repo_root),
         )
+    return branch
+
+
+def commit_and_open_ticket_pr(
+    repo_root: Path,
+    *,
+    issue_number: str,
+    issue_title: str,
+    changed_files: list[str],
+    journal_md: str,
+    wip_note: str = "",
+) -> str:
+    """Commit on ticket/gh-<nr>, push, and open or update its PR.
+
+    With `wip_note` the PR is a draft that says it is not ready for review.
+    """
+    branch = commit_ticket_branch(
+        repo_root,
+        issue_number=issue_number,
+        issue_title=issue_title,
+        changed_files=changed_files,
+        wip_note=wip_note,
+    )
     subprocess.run(
         ["git", "-C", str(repo_root), "push", "-u", "origin", branch],
         check=True,
@@ -675,6 +704,8 @@ def commit_and_open_ticket_pr(
     )
 
     pr_body = f"Closes #{issue_number}\n\n{journal_md}"
+    if wip_note:
+        pr_body = f"**Not ready for review. Work in progress: {wip_note}**\n\n{pr_body}"
     existing = _run_gh(
         ["pr", "list", "--head", branch, "--state", "open", "--json", "url"],
         cwd=repo_root,
@@ -684,12 +715,15 @@ def commit_and_open_ticket_pr(
         if prs:
             pr_url = str(prs[0]["url"])
             update_pr_body(repo_root, pr_url, pr_body)
+            # A later normal run takes the PR out of draft; a draft that is already ready errors.
+            _run_gh(["pr", "ready", pr_url, *(["--undo"] if wip_note else [])], cwd=repo_root)
             return pr_url
 
     created = _run_gh(
         [
             "pr",
             "create",
+            *(["--draft"] if wip_note else []),
             "--head",
             branch,
             "--base",

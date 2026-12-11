@@ -22,7 +22,8 @@ The prompt names the phase (rule `.agents/rules/05-project-phase.md`). In `pilot
 
 ## Guardrails
 - Write only inside `allowed_paths` in `implementation/`. Never edit `specs/`, `tests/component/`, or `.leitwerk/`.
-- On any spec contradiction, emit `status: "halt"` with `kind: "clarification"`.
+- On a real contradiction between specs and the issue that blocks the implementation itself, emit `status: "halt"` with `kind: "clarification"`.
+- In `pilot`, one failing independent test (`tests/component/` or a holdout result) that you believe contradicts the spec is not a reason to halt. Finish the work, keep the code conformant to the spec, and name the test, the spec line and your reason in the handoff summary. The reviewer decides.
 
 ## Red Flags (stop immediately)
 - Writing production code before observing the ticket tests fail (`red`).

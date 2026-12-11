@@ -8,6 +8,7 @@ import sys
 import time
 import webbrowser
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -39,10 +40,12 @@ from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
+from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
     JournalStep,
     checkout_ticket_branch,
     commit_and_open_ticket_pr,
+    commit_ticket_branch,
     create_slice_issues,
     enable_pr_auto_merge,
     export_feature_snapshot,
@@ -114,6 +117,7 @@ from leitwerk.phase import (
     PHASE_RULES,
     blocker_findings,
     format_blocker,
+    implementer_phase_prompt,
     review_round_limit,
     reviewer_phase_prompt,
     set_phase,
@@ -1609,6 +1613,17 @@ def ticket(
     )
 
 
+@dataclass
+class _TicketProgress:
+    """What the ticket loop has done so far, read by the stop handler to save the work."""
+
+    step: str = "planner"
+    reason: str = ""
+    title: str = ""
+    steps: list[JournalStep] = field(default_factory=list)
+    files: set[str] = field(default_factory=set)
+
+
 def _run_ticket(
     issue: str,
     *,
@@ -1619,7 +1634,91 @@ def _run_ticket(
     repo_root: Path | None,
     fix_blockers: list[dict[str, object]] | None = None,
 ) -> None:
-    """Ticket loop. With `fix_blockers` (from `leitwerk decide fix`): no planner, one review."""
+    """Ticket loop. With `fix_blockers` (from `leitwerk decide fix`): no planner, one review.
+
+    Whenever the loop stops after the implementer changed files, those changes are committed
+    and pushed on the ticket branch first, so a halt never costs the implementer's work.
+    """
+    prog = _TicketProgress()
+    try:
+        _ticket_steps(
+            issue,
+            prog,
+            dry_run=dry_run,
+            no_github=no_github,
+            no_auto_merge=no_auto_merge,
+            quiet=quiet,
+            repo_root=repo_root,
+            fix_blockers=fix_blockers,
+        )
+    except Exception as exc:
+        # typer.Exit is a RuntimeError too; exit code 0 is a normal end.
+        if not dry_run and getattr(exc, "exit_code", 1) != 0:
+            _preserve_ticket_work(
+                _root(repo_root), issue, prog, no_github=no_github, fallback_reason=str(exc)
+            )
+        raise
+
+
+def _preserve_ticket_work(
+    root: Path, issue: str, prog: _TicketProgress, *, no_github: bool, fallback_reason: str
+) -> None:
+    """Commit (and with GitHub: push, draft PR) what a stopped ticket run left in the tree."""
+    if prog.step == "planner" or not unsaved_work(root):
+        return
+    reason = prog.reason or (prog.steps[-1].detail if prog.steps else "") or fallback_reason
+    reason_line = next((ln.strip() for ln in reason.splitlines() if ln.strip()), "unknown")[:160]
+    note = f"stopped at {prog.step}, reason: {reason_line}"
+    branch = f"ticket/gh-{issue}"
+    try:
+        if no_github:
+            commit_ticket_branch(
+                root,
+                issue_number=issue,
+                issue_title=prog.title or f"{FEATURE_SLICE_PREFIX} Issue #{issue}",
+                changed_files=sorted(prog.files),
+                wip_note=note,
+            )
+        else:
+            journal_md = format_execution_journal(
+                issue,
+                branch,
+                0,
+                sorted(prog.files),
+                prog.steps,
+                reviewer_verdict="changes_requested",
+                auto_merge_status="halted",
+            )
+            commit_and_open_ticket_pr(
+                root,
+                issue_number=issue,
+                issue_title=prog.title or f"{FEATURE_SLICE_PREFIX} Issue #{issue}",
+                changed_files=sorted(prog.files),
+                journal_md=journal_md,
+                wip_note=note,
+            )
+    except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+        detail = getattr(exc, "stderr", None) or str(exc)
+        typer.echo(
+            f"ERROR: could not save the work of issue #{issue} ({str(detail).strip()[:200]}). "
+            f"It is still in {root}. Do not delete that directory.",
+            err=True,
+        )
+        return
+    typer.echo(f"Work saved on branch {branch} ({note}).", err=True)
+
+
+def _ticket_steps(
+    issue: str,
+    prog: _TicketProgress,
+    *,
+    dry_run: bool,
+    no_github: bool,
+    no_auto_merge: bool,
+    quiet: bool,
+    repo_root: Path | None,
+    fix_blockers: list[dict[str, object]] | None = None,
+) -> None:
     root = _root(repo_root)
     gate = run_ticket_gate(root)
     if not gate.ok and not dry_run:
@@ -1640,7 +1739,7 @@ def _run_ticket(
     previous_blockers: list[dict[str, object]] = list(fix_blockers or [])
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     tracker = StrikeTracker(max_strikes=loop_budget.max_strikes_same_finding)
-    journal_steps: list[JournalStep] = []
+    journal_steps = prog.steps
     ticket_start = time.monotonic()
 
     issue_title = f"{FEATURE_SLICE_PREFIX} Issue #{issue}"
@@ -1648,7 +1747,7 @@ def _run_ticket(
     branch = f"ticket/gh-{issue}"
     pr_url = ""
     changed: list[str] = []
-    all_changed: set[str] = set()
+    all_changed = prog.files
 
     def record_kpi(outcome: str, attempts_used: int) -> None:
         if dry_run:
@@ -1723,6 +1822,7 @@ def _run_ticket(
         gh_issue = fetch_issue(root, issue)
         issue_title = gh_issue.title
         issue_context = f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}"
+        prog.title = issue_title
         set_issue_status(root, issue, "status:in-progress")
 
     progress.banner(
@@ -1868,6 +1968,7 @@ def _run_ticket(
                 f"exceeded max runtime budget "
                 f"({elapsed_total:.0f}s > {loop_budget.max_runtime_seconds_per_run}s)"
             )
+            prog.step, prog.reason = "coordinator", reason
             if not no_github:
                 journal_md = format_execution_journal(
                     issue, branch, attempt, changed, journal_steps
@@ -1877,6 +1978,7 @@ def _run_ticket(
             raise typer.Exit(code=2)
 
         t_impl = time.monotonic()
+        prog.step = "implementer"
         impl_prompt = (
             f"Implement {issue_context}"
             + (
@@ -1885,7 +1987,7 @@ def _run_ticket(
                 else f"\n\nApproved plan:\n{json.dumps(plan_payload)}"
             )
             + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
-            + f"\n\n{reviewer_phase_prompt(phase_cfg)}"
+            + f"\n\n{implementer_phase_prompt(phase_cfg)}"
         )
         max_it = loop_budget.max_iterations_per_ticket
         impl_goal = (
@@ -1913,6 +2015,7 @@ def _run_ticket(
                     f"PAUSED (auth expired) in implementer for issue #{issue}: {exc}",
                     err=True,
                 )
+                prog.reason = f"auth expired: {exc}"
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 impl_ui.fail(
@@ -1923,6 +2026,7 @@ def _run_ticket(
                     f"PAUSED (quota/rate-limit) in implementer for issue #{issue}: {exc}",
                     err=True,
                 )
+                prog.reason = f"quota/rate-limit: {exc}"
                 _echo_quota_next_step(root, exc)
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -1962,6 +2066,7 @@ def _run_ticket(
         )
         if impl_payload.get("status") == "halt":
             reason = str(impl_payload.get("summary", "implementer halted"))
+            prog.reason = reason
             if not no_github:
                 journal_md = format_execution_journal(
                     issue,
@@ -1976,6 +2081,7 @@ def _run_ticket(
             typer.echo(f"HALT in implementer: {reason}", err=True)
             raise typer.Exit(code=2)
 
+        prog.step = "fitness"
         # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
         progress.info("Running deterministic `leitwerk fitness` and secret scan...")
         fit_report = run_fitness_checks(root)
@@ -1984,6 +2090,7 @@ def _run_ticket(
             strikes, should_halt = tracker.record(issue, f"fitness:{fit_feedback}")
             if should_halt or attempt >= loop_budget.max_iterations_per_ticket:
                 reason = f"fitness/security gate failed ({strikes} strikes):\n{fit_feedback}"
+                prog.reason = reason
                 if not no_github:
                     journal_md = format_execution_journal(
                         issue,
@@ -2029,6 +2136,7 @@ def _run_ticket(
             )
 
         t_rev = time.monotonic()
+        prog.step = "reviewer"
         files_hint = ", ".join(tracked_files) or "existing implementation files"
         review_round += 1
         at_round_limit = (
@@ -2066,6 +2174,7 @@ def _run_ticket(
                     f"PAUSED (auth expired) in reviewer for issue #{issue}: {exc}",
                     err=True,
                 )
+                prog.reason = f"auth expired: {exc}"
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 rev_ui.fail(
@@ -2076,6 +2185,7 @@ def _run_ticket(
                     f"PAUSED (quota/rate-limit) in reviewer for issue #{issue}: {exc}",
                     err=True,
                 )
+                prog.reason = f"quota/rate-limit: {exc}"
                 _echo_quota_next_step(root, exc)
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2216,6 +2326,7 @@ def _run_ticket(
         strikes, should_halt = tracker.record_findings(f"GH-{issue}", findings_list, summary)
         if should_halt:
             reason = f"{strikes} identical reviewer findings: {summary}"
+            prog.reason = reason
             if not no_github:
                 halt_journal = format_execution_journal(
                     issue,
@@ -2235,6 +2346,7 @@ def _run_ticket(
         feedback = json.dumps(findings_list)
 
     reason = f"exceeded max iterations ({loop_budget.max_iterations_per_ticket})"
+    prog.step, prog.reason = "coordinator", reason
     if not no_github:
         halt_journal = format_execution_journal(
             issue,
