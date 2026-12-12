@@ -38,6 +38,7 @@ from leitwerk.config import (
 from leitwerk.dashboard import write_dashboard_html
 from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
+from leitwerk.decisions import decisions_block, record_decisions
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
@@ -1560,6 +1561,12 @@ def _run_role_once(
             cleanup_holdout_worktree(root, auto_wt, commit_message=commit_msg)
 
 
+def _with_decisions(root: Path, issue: str, prompt: str) -> str:
+    """Append the settled decisions of the ticket to a reviewer prompt."""
+    block = decisions_block(root, issue)
+    return f"{prompt}\n\n{block}" if block else prompt
+
+
 def _file_followups(root: Path, issue: str, payload: dict[str, object], pr_ref: str = "") -> None:
     """Collect non-blocking findings of an approved review into one follow-up issue."""
     findings = nonblocking_findings(payload)
@@ -1571,6 +1578,7 @@ def _file_followups(root: Path, issue: str, payload: dict[str, object], pr_ref: 
         typer.echo(f"WARNING: review follow-ups not filed: {exc}", err=True)
         return
     typer.echo(f"Filed {len(findings)} non-blocking finding(s) in {ref}", err=True)
+    record_decisions(root, issue, pr_ref, findings, "deferred", f"non-blocking, filed in {ref}")
 
 
 def _record_role_run(
@@ -1639,6 +1647,8 @@ def run(
     runtime_name = budgets.container.runtime
     if role in PHASE_AWARE_ROLES:
         prompt = f"{prompt}\n\n{reviewer_phase_prompt(budgets.phase)}"
+    if role == "reviewer" and issue and not no_github and not dry_run:
+        prompt = _with_decisions(root, issue, prompt)
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     model_tag = f"{role_cfg.adapter}/{role_cfg.model}" if role_cfg else "unknown"
     skill_part = f" ({skill})" if skill else ""
@@ -2320,6 +2330,8 @@ def _ticket_steps(
             "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
             f"\n\n{phase_prompt}"
         )
+        if not no_github:
+            rev_prompt = _with_decisions(root, issue, rev_prompt)
         with progress.step(
             f"[3/3] reviewer [{rev_cfg.adapter}/{rev_cfg.model}] (attempt {attempt})",
             goal=f"Independently audit PR against specs and code quality for issue #{issue}.",
@@ -2640,12 +2652,16 @@ def _decide_in(
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
+    record_decisions(
+        root, issue, pr_url, as_findings(blockers), "deferred", f"operator deferred, filed in {ref}"
+    )
     prompt = (
         f"Confirmation review for issue #{issue}. At the review round limit the operator "
         f"deferred these findings to {ref}: {', '.join(ids)}. Do not report them again. Check "
         "only the acceptance criteria of the ticket and crash or hang on realistic input.\n\n"
         f"{reviewer_phase_prompt(phase_cfg)}"
     )
+    prompt = _with_decisions(root, issue, prompt)
     retry = (
         "Retry the confirmation review with "
         f"`leitwerk run reviewer --skill review-pr --issue {issue}`."

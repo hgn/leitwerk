@@ -151,6 +151,16 @@ def _git_init_repo(target: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_network_gh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Modules that call gh through their own name must never reach the network in tests."""
+
+    def refuse(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        return GhResult(ok=False, stdout="", stderr="gh disabled in tests")
+
+    monkeypatch.setattr("leitwerk.decisions._run_gh", refuse)
+
+
+@pytest.fixture(autouse=True)
 def no_shell_model_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
 
@@ -5953,3 +5963,143 @@ def test_format_finding_renders_case_and_if_skipped_only_when_given() -> None:
     )
     assert "Case: An empty list returns 1." in rich
     assert "If skipped: Users see wrong totals." in rich
+
+
+ISSUE_BODY = """## Goal
+Do it.
+
+## Operator decisions
+- Keep the CSV header as is.
+* No retry on timeout.
+
+## Acceptance
+- works
+"""
+
+
+def test_operator_decisions_section_ends_at_the_next_heading() -> None:
+    from leitwerk.decisions import operator_decisions
+
+    assert operator_decisions(ISSUE_BODY) == ["Keep the CSV header as is.", "No retry on timeout."]
+    assert operator_decisions("## Goal\nnothing here\n") == []
+    assert operator_decisions("## Operator decisions\n- last one") == ["last one"]
+
+
+def test_recorded_decisions_ignore_untrusted_other_issue_and_repeats() -> None:
+    from leitwerk.decisions import decisions_marker, format_block, parse_recorded
+
+    item = {"id": "F1", "location": "a.py:3", "status": "deferred", "reason": "filed in #9"}
+    other = {"id": "X", "location": "", "status": "rejected", "reason": "no"}
+    comments = [
+        {"authorAssociation": "OWNER", "body": decisions_marker("5", [item])},
+        {"authorAssociation": "OWNER", "body": decisions_marker("5", [item])},
+        {"authorAssociation": "NONE", "body": decisions_marker("5", [other])},
+        {"authorAssociation": "OWNER", "body": decisions_marker("6", [other])},
+        {"authorAssociation": "OWNER", "body": "<!-- leitwerk:decisions issue=5 items=[oops -->"},
+    ]
+    assert parse_recorded(comments, "5") == [item]
+    block = format_block(["Keep it"], [item])
+    assert (
+        "These decisions are made. Do not report them again unless you have a new concrete case."
+        in block
+    )
+    assert "- operator: Keep it" in block
+    assert "- deferred F1 at a.py:3 (filed in #9)" in block
+    assert format_block([], []) == ""
+
+
+def test_marker_survives_hostile_text() -> None:
+    from leitwerk.decisions import DECISIONS_MARKER_RE, decisions_marker
+
+    marker = decisions_marker("5", [{"id": "F1", "reason": "a --> b <script>"}])
+    assert marker.count("-->") == 1
+    assert DECISIONS_MARKER_RE.search(marker)
+
+
+class DecisionsGh:
+    """gh stand-in for one ticket: issue body, an open PR and the PR comments."""
+
+    def __init__(self, comments: list[dict] | None = None) -> None:
+        self.comments = comments or []
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        self.calls.append(args)
+        out = ""
+        if args[:2] == ["issue", "view"]:
+            out = json.dumps({"body": ISSUE_BODY, "comments": []})
+        elif args[:2] == ["pr", "list"]:
+            out = json.dumps([{"url": "https://x/pull/9"}])
+        elif args[:2] == ["pr", "view"]:
+            out = json.dumps({"comments": self.comments})
+        return GhResult(ok=True, stdout=out, stderr="")
+
+
+def _reviewer_prompts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    prompts: list[str] = []
+
+    def fake_execute(_r, role, prompt, **_kw):
+        if role == "reviewer":
+            prompts.append(prompt)
+            return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    return prompts
+
+
+def test_ticket_review_prompt_carries_the_decisions(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    from leitwerk.decisions import decisions_marker
+
+    item = {"id": "F7", "location": "b.py:2", "status": "rejected", "reason": "by design"}
+    gh = DecisionsGh([{"authorAssociation": "OWNER", "body": decisions_marker("42", [item])}])
+    monkeypatch.setattr("leitwerk.decisions._run_gh", gh)
+    _patch_ticket_github(monkeypatch, tmp_path)
+    prompts = _reviewer_prompts(monkeypatch, tmp_path)
+    res = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 0, res.output
+    assert "Do not report them again unless you have a new concrete case." in prompts[0]
+    assert "- operator: Keep the CSV header as is." in prompts[0]
+    assert "- rejected F7 at b.py:2 (by design)" in prompts[0]
+
+
+def test_run_reviewer_prompt_carries_decisions_unless_no_github(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.decisions._run_gh", DecisionsGh())
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
+    monkeypatch.setattr("leitwerk.cli.file_review_followups", lambda *_a, **_k: "#1")
+    prompts = _reviewer_prompts(monkeypatch, tmp_path)
+    base = ["run", "reviewer", "--prompt", "Review.", "--issue", "42", "-q"]
+    CliRunner().invoke(cli_app, [*base, "--repo-root", str(demo_project)])
+    CliRunner().invoke(cli_app, [*base, "--no-github", "--repo-root", str(demo_project)])
+    assert "No retry on timeout." in prompts[0]
+    assert "No retry on timeout." not in prompts[1]
+
+
+def test_decide_defer_records_the_deferred_blockers_and_hands_them_to_the_reviewer(
+    monkeypatch: pytest.MonkeyPatch, decide_env
+) -> None:
+    _gh, _b, project = decide_env
+    posted: list[list[str]] = []
+    reader = DecisionsGh()
+
+    def both(args: list[str], cwd: Path, **kw: object) -> GhResult:
+        if args[:2] == ["pr", "comment"]:
+            posted.append(args)
+            return GhResult(ok=True, stdout="", stderr="")
+        return reader(args, cwd, **kw)
+
+    monkeypatch.setattr("leitwerk.decisions._run_gh", both)
+    prompts = _reviewer_prompts(monkeypatch, project.parent / "t")
+    res = _decide(project, "defer")
+    assert res.exit_code == 0, res.output
+    marker_comments = [a for a in posted if "leitwerk:decisions issue=5" in a[-1]]
+    assert len(marker_comments) == 1
+    assert '"id": "F3"' in marker_comments[0][-1]
+    assert "No retry on timeout." in prompts[0]
