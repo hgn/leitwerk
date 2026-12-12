@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -4380,9 +4381,13 @@ def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Pa
     monkeypatch.setattr("leitwerk.decide._run_gh", gh)
     monkeypatch.setattr("leitwerk.github._run_gh", gh)
     branches: list[str] = []
-    monkeypatch.setattr(
-        "leitwerk.cli.checkout_ticket_branch", lambda _r, n: branches.append(n) or f"ticket/gh-{n}"
-    )
+
+    @contextlib.contextmanager
+    def fake_worktree(root: Path, issue: str, **_kw: object):
+        branches.append(issue)
+        yield root
+
+    monkeypatch.setattr("leitwerk.cli.ticket_worktree", fake_worktree)
     monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
     return gh, branches, demo_project
 
@@ -5767,3 +5772,101 @@ def test_stopped_implementer_keeps_its_work_and_the_rerun_resumes(
     assert (again / "implementation/partial.py").read_text(encoding="utf-8") == "x = 1\n"
     assert _git_out(again, "branch", "--show-current") == "ticket/gh-7"
     cleanup_ticket_worktree(remote_project, again, force=True)
+
+
+def test_ticket_runs_in_a_worktree_and_leaves_the_main_checkout_alone(
+    remote_project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    root = remote_project
+    (root / ".leitwerk/local.toml").write_text('model_profile = "cheap"\n', encoding="utf-8")
+    seen: list[tuple[Path, str, bool]] = []
+
+    def record(repo: Path, role: str, _prompt: str, **_kw: object):
+        local = repo / ".leitwerk/local.toml"
+        seen.append((repo, _git_out(repo, "rev-parse", "HEAD"), local.is_file()))
+        raise QuotaExceededError("test pause")
+
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli._execute_role", record)
+    main_head = _git_out(root, "rev-parse", "origin/main")
+    res = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "31", "--no-github", "--repo-root", str(root)]
+    )
+    assert res.exit_code == 3, res.output
+    ((work, head, had_local),) = seen
+    assert work != root
+    assert head == main_head
+    assert had_local
+    assert not work.exists()
+    assert _git_out(root, "branch", "--show-current") == "main"
+
+
+def test_ticket_worktree_runs_in_place_inside_a_fly_worktree(remote_project: Path) -> None:
+    from leitwerk.worktree import ticket_worktree
+
+    wt = checkout_ticket_worktree(remote_project, "32", base_ref="HEAD")
+    with ticket_worktree(wt, "32") as work:
+        assert work == wt
+    assert wt.is_dir()
+    cleanup_ticket_worktree(remote_project, wt, force=True)
+
+
+def test_ticket_worktree_keeps_committed_work_and_removes_clean_tree(remote_project: Path) -> None:
+    from leitwerk.worktree import ticket_worktree
+
+    with ticket_worktree(remote_project, "33") as work:
+        (work / "x.txt").write_text("x\n", encoding="utf-8")
+        commit_ticket_branch(work, issue_number="33", issue_title="X", changed_files=["x.txt"])
+    assert not work.exists()
+    assert _git_out(remote_project, "show", "ticket/gh-33:x.txt") == "x"
+    assert _git_out(remote_project, "branch", "--show-current") == "main"
+
+
+def test_ticket_worktree_keeps_dirty_tree_and_requires_branch(
+    remote_project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from leitwerk.worktree import WorktreeError, ticket_worktree
+
+    with ticket_worktree(remote_project, "34") as work:
+        (work / "dirty.txt").write_text("unsaved\n", encoding="utf-8")
+    assert (work / "dirty.txt").is_file()
+    assert "keeping worktree" in capsys.readouterr().err
+    cleanup_ticket_worktree(remote_project, work, force=True)
+
+    with (
+        pytest.raises(WorktreeError, match="does not exist"),
+        ticket_worktree(remote_project, "35", require_branch=True),
+    ):
+        pass
+
+
+def test_ticket_worktree_resumes_from_remote_branch_ahead_of_stale_local(
+    remote_project: Path,
+) -> None:
+    from leitwerk.worktree import ticket_worktree
+
+    root = remote_project
+    _git(root, "branch", "ticket/gh-36")
+    _git(root, "checkout", "--detach")
+    _git(root, "commit", "--allow-empty", "-m", "remote work")
+    tip = _git_out(root, "rev-parse", "HEAD")
+    _git(root, "push", "origin", "HEAD:refs/heads/ticket/gh-36")
+    _git(root, "checkout", "main")
+    with ticket_worktree(root, "36", require_branch=True) as work:
+        assert _git_out(work, "rev-parse", "HEAD") == tip
+        assert _git_out(work, "branch", "--show-current") == "ticket/gh-36"
+        assert _git_out(root, "branch", "--show-current") == "main"
+
+
+def test_ticket_worktree_names_the_checkout_that_holds_the_branch(remote_project: Path) -> None:
+    from leitwerk.worktree import WorktreeError, ticket_worktree
+
+    _git(remote_project, "checkout", "-b", "ticket/gh-37")
+    with (
+        pytest.raises(WorktreeError, match="git switch main"),
+        ticket_worktree(remote_project, "37"),
+    ):
+        pass

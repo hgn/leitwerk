@@ -552,8 +552,29 @@ def checkout_ticket_worktree(
     proc = subprocess.run([*git, *add], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         shutil.rmtree(wt_dir, ignore_errors=True)
-        msg = f"Failed to create ticket worktree for issue #{issue_number}: {proc.stderr.strip()}"
+        hint = (
+            " Switch the main checkout away from that branch (git switch main) and retry."
+            if "already checked out" in proc.stderr or "already used by worktree" in proc.stderr
+            else ""
+        )
+        msg = (
+            f"Failed to create ticket worktree for issue #{issue_number}: "
+            f"{proc.stderr.strip()}{hint}"
+        )
         raise RuntimeError(msg)
+    remote = f"origin/{branch}"
+    if "--detach" not in add and _ref_exists(repo_root, f"refs/remotes/{remote}"):
+        # A local branch that is behind its remote must continue from the remote tip.
+        ff = subprocess.run(
+            ["git", "-C", str(wt_dir), "merge", "--ff-only", remote],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ff.returncode != 0:
+            cleanup_ticket_worktree(repo_root, wt_dir, force=True)  # the branch keeps the work
+            msg = f"Cannot fast-forward {branch} to {remote}: {ff.stderr.strip()}"
+            raise RuntimeError(msg)
     if "--detach" not in add:
         # base_ref may be HEAD, which means something else inside the new worktree.
         base_sha = subprocess.run(

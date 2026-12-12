@@ -43,7 +43,6 @@ from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
     JournalStep,
-    checkout_ticket_branch,
     commit_and_open_ticket_pr,
     commit_ticket_branch,
     create_slice_issues,
@@ -111,6 +110,7 @@ from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
     ForgeBackend,
+    PhaseConfig,
     ProjectPhase,
     RuntimeBackend,
 )
@@ -171,6 +171,7 @@ from leitwerk.status import (
     format_status_text,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
+from leitwerk.worktree import WorktreeError, ticket_worktree
 
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
 GATE_DECISION_EXIT_CODE = 5
@@ -1728,6 +1729,43 @@ def _run_ticket(
     Whenever the loop stops after the implementer changed files, those changes are committed
     and pushed on the ticket branch first, so a halt never costs the implementer's work.
     """
+    if dry_run:
+        _run_ticket_in(
+            issue,
+            dry_run=dry_run,
+            no_github=no_github,
+            no_auto_merge=no_auto_merge,
+            quiet=quiet,
+            repo_root=repo_root,
+            fix_blockers=fix_blockers,
+        )
+        return
+    try:
+        with ticket_worktree(_root(repo_root), issue) as work_root:
+            _run_ticket_in(
+                issue,
+                dry_run=dry_run,
+                no_github=no_github,
+                no_auto_merge=no_auto_merge,
+                quiet=quiet,
+                repo_root=work_root,
+                fix_blockers=fix_blockers,
+            )
+    except WorktreeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
+def _run_ticket_in(
+    issue: str,
+    *,
+    dry_run: bool,
+    no_github: bool,
+    no_auto_merge: bool,
+    quiet: bool,
+    repo_root: Path | None,
+    fix_blockers: list[dict[str, object]] | None = None,
+) -> None:
     prog = _TicketProgress()
     try:
         _ticket_steps(
@@ -1816,12 +1854,6 @@ def _ticket_steps(
         raise typer.Exit(code=1)
 
     budgets_cfg = load_budgets_config(root)
-    if (
-        not dry_run
-        and budgets_cfg.container.runtime in {"bwrap", "unboxed"}
-        and checkout_ticket_branch(root, issue, only_if_remote_exists=True)
-    ):
-        budgets_cfg = load_budgets_config(root)
     roles_cfg = load_roles_config(root)
     loop_budget = budgets_cfg.loop
     phase_cfg = budgets_cfg.phase
@@ -2514,10 +2546,27 @@ def decide(
         raise typer.Exit(code=1)
     try:
         pr_url, blockers = load_decision(root, issue)
-        checkout_ticket_branch(root, issue)
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
+    try:
+        with ticket_worktree(root, issue, require_branch=True) as work_root:
+            _decide_in(work_root, action, issue, pr_url, blockers, phase_cfg, no_auto_merge, quiet)
+    except WorktreeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
+def _decide_in(
+    root: Path,
+    action: str,
+    issue: str,
+    pr_url: str,
+    blockers: list[dict[str, object]],
+    phase_cfg: PhaseConfig,
+    no_auto_merge: bool,
+    quiet: bool,
+) -> None:
     listed = "\n".join(f"- {format_blocker(b)}" for b in blockers)
 
     if action == "fix":
@@ -2538,7 +2587,7 @@ def decide(
             no_github=False,
             no_auto_merge=no_auto_merge,
             quiet=quiet,
-            repo_root=repo_root,
+            repo_root=root,
             fix_blockers=blockers,
         )
         return
