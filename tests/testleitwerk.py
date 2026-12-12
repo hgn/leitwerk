@@ -158,6 +158,7 @@ def no_network_gh(monkeypatch: pytest.MonkeyPatch) -> None:
         return GhResult(ok=False, stdout="", stderr="gh disabled in tests")
 
     monkeypatch.setattr("leitwerk.decisions._run_gh", refuse)
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -6103,3 +6104,296 @@ def test_decide_defer_records_the_deferred_blockers_and_hands_them_to_the_review
     assert len(marker_comments) == 1
     assert '"id": "F3"' in marker_comments[0][-1]
     assert "No retry on timeout." in prompts[0]
+
+
+PR_DIFF = """diff --git a/implementation/a.py b/implementation/a.py
+index 111..222 100644
+--- a/implementation/a.py
++++ b/implementation/a.py
+@@ -1,3 +1,4 @@
+ keep
+-old
++new
++more
+ tail
+@@ -20,2 +21,3 @@ def f():
+ ctx
++added
+ end
+diff --git a/implementation/new.py b/implementation/new.py
+new file mode 100644
+--- /dev/null
++++ b/implementation/new.py
+@@ -0,0 +1,2 @@
++one
+++++ not a header
+diff --git a/implementation/gone.py b/implementation/gone.py
+deleted file mode 100644
+--- a/implementation/gone.py
++++ /dev/null
+@@ -1,1 +0,0 @@
+-bye
+"""
+
+
+def _finding(fid: str, location: str, severity: str = "blocker", rule: str = "REQ-1") -> dict:
+    return {
+        "id": fid,
+        "stage": "code-quality",
+        "severity": severity,
+        "location": location,
+        "rule_or_req": rule,
+        "expected": "fix it",
+        "actual": f"{fid} is wrong",
+    }
+
+
+def test_diff_lines_collect_added_and_context_lines_only() -> None:
+    from leitwerk.inlinereview import diff_lines
+
+    lines = diff_lines(PR_DIFF)
+    assert lines["implementation/a.py"] == {1, 2, 3, 4, 21, 22, 23}
+    assert lines["implementation/new.py"] == {1, 2}
+    assert "implementation/gone.py" not in lines
+
+
+def test_downgrade_makes_outside_blockers_minor_and_can_turn_the_verdict_ok() -> None:
+    from leitwerk.inlinereview import diff_lines, downgrade, split_findings
+
+    lines = diff_lines(PR_DIFF)
+    inside = _finding("F1", "implementation/a.py:3")
+    outside = _finding("F2", "implementation/a.py:10")
+    nowhere = _finding("F3", "REQ-7 is not implemented")
+    payload = {"status": "changes_requested", "findings": [inside, outside, nowhere]}
+    inline, out = split_findings(payload["findings"], lines)
+    assert [(f["id"], p, n) for f, p, n in inline] == [("F1", "implementation/a.py", 3)]
+    assert [f["id"] for f in out] == ["F2", "F3"]
+    kept = downgrade(payload, out)
+    assert kept["status"] == "changes_requested"
+    assert [f["severity"] for f in kept["findings"]] == ["blocker", "minor", "minor"]
+    assert payload["findings"][1]["severity"] == "blocker"  # the input stays untouched
+    only_outside = {"status": "changes_requested", "findings": [outside]}
+    assert downgrade(only_outside, [outside])["status"] == "ok"
+
+
+class ReviewGh:
+    """gh stand-in for the PR review calls; records every call."""
+
+    def __init__(self, *, diff: str | None = PR_DIFF, threads: list[dict] | None = None) -> None:
+        self.diff = diff
+        self.threads = threads or []
+        self.calls: list[tuple[list[str], str | None]] = []
+        self.reject_inline = False
+
+    def __call__(self, args: list[str], cwd: Path, **kw: object) -> GhResult:
+        self.calls.append((args, kw.get("input_text")))  # type: ignore[arg-type]
+        if args[:2] == ["pr", "diff"]:
+            if self.diff is None:
+                return GhResult(ok=False, stdout="", stderr="too large")
+            return GhResult(ok=True, stdout=self.diff, stderr="")
+        if args[:2] == ["api", "graphql"] and any("reviewThreads" in a for a in args):
+            nodes = {
+                "data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": self.threads}}}}
+            }
+            return GhResult(ok=True, stdout=json.dumps(nodes), stderr="")
+        if args[:3] == ["api", "--method", "POST"] and self.reject_inline:
+            body = json.loads(kw["input_text"])  # type: ignore[arg-type]
+            if body["comments"]:
+                return GhResult(ok=False, stdout="", stderr="422 line must be part of the diff")
+        return GhResult(ok=True, stdout="{}", stderr="")
+
+    def reviews(self) -> list[dict]:
+        return [json.loads(i) for a, i in self.calls if a[:3] == ["api", "--method", "POST"] and i]
+
+    def graphql(self, word: str) -> list[list[str]]:
+        return [
+            a for a, _ in self.calls if a[:2] == ["api", "graphql"] and any(word in x for x in a)
+        ]
+
+
+def _thread(finding: dict, tid: str, resolved: bool = False) -> dict:
+    from leitwerk.inlinereview import comment_body
+
+    return {
+        "id": tid,
+        "isResolved": resolved,
+        "comments": {"nodes": [{"body": comment_body(finding)}]},
+    }
+
+
+def test_publish_review_posts_one_review_with_inline_comments_and_body_findings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk.inlinereview import publish_review
+
+    gh = ReviewGh()
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
+    inside = _finding("F1", "implementation/a.py:3")
+    outside = _finding("F2", "implementation/a.py:10", rule="REQ-2")
+    payload = {
+        "status": "changes_requested",
+        "summary": "two issues",
+        "findings": [inside, outside],
+    }
+    result = publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "a" * 40)
+    (review,) = gh.reviews()
+    assert review["event"] == "COMMENT"
+    assert review["commit_id"] == "a" * 40
+    (comment,) = review["comments"]
+    assert (comment["path"], comment["line"], comment["side"]) == (
+        "implementation/a.py",
+        3,
+        "RIGHT",
+    )
+    assert "F1" in comment["body"]
+    assert "F2" in review["body"]
+    assert "never block" in review["body"]
+    post_args = next(a for a, _ in gh.calls if a[:3] == ["api", "--method", "POST"])
+    assert "repos/{owner}/{repo}/pulls/42/reviews" in post_args
+    assert result["status"] == "changes_requested"
+    assert [f["severity"] for f in result["findings"]] == ["blocker", "minor"]
+
+
+def test_publish_review_falls_back_to_a_body_review_when_github_refuses_comments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk.inlinereview import publish_review
+
+    gh = ReviewGh()
+    gh.reject_inline = True
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
+    payload = {"status": "ok", "findings": [_finding("F1", "implementation/a.py:3", "minor")]}
+    publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc")
+    first, second = gh.reviews()
+    assert first["comments"]
+    assert second["comments"] == []
+    assert "F1" in second["body"]
+
+
+def test_publish_review_without_diff_warns_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from leitwerk.inlinereview import publish_review
+
+    gh = ReviewGh(diff=None)
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
+    payload = {"status": "changes_requested", "findings": [_finding("F1", "x.py:1")]}
+    assert publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc") is payload
+    assert gh.reviews() == []
+    assert "PR diff unavailable" in capsys.readouterr().err
+
+
+def test_publish_review_resolves_threads_of_fixed_findings_and_skips_open_ones(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk.inlinereview import publish_review
+
+    still = _finding("F1", "implementation/a.py:3")
+    fixed = _finding("F9", "implementation/new.py:1", rule="REQ-9")
+    done = _finding("F8", "implementation/new.py:2", rule="REQ-8")
+    gh = ReviewGh(
+        threads=[_thread(still, "T1"), _thread(fixed, "T2"), _thread(done, "T3", resolved=True)]
+    )
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
+    payload = {"status": "changes_requested", "findings": [{**still, "id": "F5"}]}
+    publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "b" * 40)
+    assert gh.reviews() == []  # F1 already has an open thread, nothing new to say
+    (reply,) = gh.graphql("addPullRequestReviewThreadReply")
+    assert "id=T2" in reply
+    assert f"body=Fixed in {'b' * 12}." in reply
+    (resolve,) = gh.graphql("resolveReviewThread")
+    assert "id=T2" in resolve
+
+
+def test_publish_review_survives_gh_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from leitwerk.inlinereview import publish_review
+
+    def broken(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        if args[:2] == ["pr", "diff"]:
+            return GhResult(ok=True, stdout=PR_DIFF, stderr="")
+        return GhResult(ok=False, stdout="", stderr="boom")
+
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", broken)
+    payload = {"status": "ok", "findings": [_finding("F1", "implementation/a.py:3", "minor")]}
+    result = publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc")
+    assert result["status"] == "ok"
+    assert "boom" in capsys.readouterr().err
+
+
+def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    gh = ReviewGh()
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
+    _patch_ticket_github(monkeypatch, tmp_path)
+    filed: list[list[dict]] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.file_review_followups",
+        lambda _r, _i, findings, **_k: filed.append(findings) or "#99",
+    )
+    roles: list[str] = []
+
+    def fake_execute(_r, role, _prompt, **_kw):
+        roles.append(role)
+        if role == "reviewer":
+            findings = [_finding("F1", "implementation/elsewhere.py:5")]
+            return (
+                {"status": "changes_requested", "summary": "x", "findings": findings},
+                [],
+                UsageMetrics(),
+            )
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 0, res.output
+    assert roles.count("reviewer") == 1
+    assert [f["severity"] for f in filed[0]] == ["minor"]
+    assert len(gh.reviews()) == 1
+
+
+def test_followups_comment_on_an_open_issue_with_the_same_location_or_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk import github
+
+    calls: list[list[str]] = []
+    rows = [
+        {
+            "number": 4,
+            "body": "<!-- leitwerk:followups issue=70 -->\n- Location: implementation/a.py:3\n",
+        },
+        {"number": 5, "body": "text\n- Rule or requirement: REQ-0002\n"},
+    ]
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        calls.append(args)
+        if args[:2] == ["issue", "list"]:
+            return GhResult(ok=True, stdout=json.dumps(rows), stderr="")
+        if args[:2] == ["issue", "view"]:
+            return GhResult(ok=True, stdout="[SLICE] Demo\n", stderr="")
+        return GhResult(ok=True, stdout="https://x/issues/50\n", stderr="")
+
+    monkeypatch.setattr(github, "_run_gh", fake_gh)
+    new = {
+        **FOLLOWUP_FINDINGS[0],
+        "id": "F7",
+        "location": "implementation/z.py:1",
+        "rule_or_req": "R",
+    }
+    ref = github.file_review_followups(tmp_path, "7", [*FOLLOWUP_FINDINGS[:2], new])
+    assert ref == "#4, #5, https://x/issues/50"
+    comments = [c for c in calls if c[:2] == ["issue", "comment"]]
+    assert [c[2] for c in comments] == ["4", "5"]
+    (create,) = [c for c in calls if c[:2] == ["issue", "create"]]
+    assert "F7" in create[create.index("--body") + 1]
+    assert "F1" not in create[create.index("--body") + 1]
+
+    calls.clear()
+    ref = github.file_review_followups(tmp_path, "7", FOLLOWUP_FINDINGS[:2])
+    assert ref == "#4, #5"
+    assert not any(c[:2] == ["issue", "create"] for c in calls)

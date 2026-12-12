@@ -70,6 +70,7 @@ from leitwerk.implementation import (
     run_format_stage,
     run_implementation_checks,
 )
+from leitwerk.inlinereview import publish_review
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
     ReviewGate,
@@ -2398,6 +2399,8 @@ def _ticket_steps(
                         else f"Looping findings back to implementer (attempt {attempt + 1})."
                     ),
                 )
+        if not no_github and pr_url and rev_payload.get("status") in {"ok", "changes_requested"}:
+            rev_payload = publish_review(root, pr_url, rev_payload, head_sha(root) or "")
         journal_steps.append(
             JournalStep(
                 role="reviewer",

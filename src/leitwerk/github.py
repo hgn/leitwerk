@@ -841,6 +841,20 @@ def _slice_title(repo_root: Path, issue_number: str) -> str:
     return strip_ticket_prefix(res.stdout.strip()) if res.ok else ""
 
 
+def _open_issue_for(rows: list[Any], finding: dict[str, object]) -> str | None:
+    """Number of an open deferred issue that lists the same location or the same rule."""
+    wanted = [
+        f"- {label}: {finding[key]}"
+        for label, key in (("Location", "location"), ("Rule or requirement", "rule_or_req"))
+        if str(finding.get(key, "")).strip()
+    ]
+    for row in rows:
+        lines = str(row.get("body", "")).splitlines() if isinstance(row, dict) else []
+        if any(want in lines for want in wanted):
+            return str(row["number"])
+    return None
+
+
 def file_review_followups(
     repo_root: Path,
     issue_number: str,
@@ -881,19 +895,45 @@ def file_review_followups(
         ],
         cwd=repo_root,
     )
+    rows: list[Any] = []
     if found.ok:
         try:
             rows = json.loads(found.stdout or "[]")
         except json.JSONDecodeError:
             rows = []
-        for row in rows:
-            if isinstance(row, dict) and marker in str(row.get("body", "")):
-                number = str(row["number"])
-                note = f"Review of head {head[:12]}\n\n{body}" if head else body
-                res = _run_gh(["issue", "comment", number, "--body", note], cwd=repo_root)
-                if not res.ok:
-                    raise RuntimeError(f"Failed to comment on #{number}: {res.stderr.strip()}")
-                return f"#{number}"
+
+    def comment_on(number: str, text: str) -> None:
+        note = f"Review of head {head[:12]}\n\n{text}" if head else text
+        res = _run_gh(["issue", "comment", number, "--body", note], cwd=repo_root)
+        if not res.ok:
+            raise RuntimeError(f"Failed to comment on #{number}: {res.stderr.strip()}")
+
+    for row in rows:
+        if isinstance(row, dict) and marker in str(row.get("body", "")):
+            comment_on(str(row["number"]), body)
+            return f"#{row['number']}"
+    # Another ticket may already track the same place or rule: comment there, no duplicate.
+    refs: list[str] = []
+    fresh: list[dict[str, object]] = []
+    for finding in findings:
+        number = _open_issue_for(rows, finding)
+        if number is None:
+            fresh.append(finding)
+            continue
+        comment_on(number, format_followup_body(issue_number, [finding], pr_ref))
+        if f"#{number}" not in refs:
+            refs.append(f"#{number}")
+    if not fresh:
+        return ", ".join(refs)
+    if refs:
+        title = followups_title(issue_number, fresh)
+        body = f"{marker}\n" + format_followup_body(
+            issue_number,
+            fresh,
+            pr_ref,
+            slice_title=_slice_title(repo_root, issue_number),
+            deferred_by_operator=deferred_by_operator,
+        )
     ensure_label(repo_root, "deferred")
     res = _run_gh(
         [
@@ -912,7 +952,7 @@ def file_review_followups(
     )
     if not res.ok:
         raise RuntimeError(f"Failed to open follow-up issue: {res.stderr.strip()}")
-    return res.stdout.strip()
+    return ", ".join([*refs, res.stdout.strip()])
 
 
 def _extract_number_from_ref(ref: str) -> str:
