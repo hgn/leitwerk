@@ -654,6 +654,8 @@ leitwerk fly --milestone baseline-1 --stop-on-halt
 leitwerk flight-level manual                    # return to safe single-ticket manual mode
 ```
 
+`leitwerk ticket`, `leitwerk decide` and `leitwerk fly` run every ticket in its own git worktree (any runtime), based on `ticket/gh-N` when it exists and otherwise on `origin/main`. The main checkout is never switched. Commit changes to `.leitwerk/config` first: the worktree sees only committed files, plus a copy of `.leitwerk/local.toml`.
+
 ---
 
 ## 9. Visibility, Project Status, and KPIs

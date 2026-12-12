@@ -28,6 +28,7 @@ At the start of each session run `leitwerk status`. Then follow the loop below.
 - `leitwerk fitness`: architecture, size and secret checks.
 - `leitwerk validate`: check files, line caps, prose rules, specs and registries.
 - `leitwerk implementation-check --in-container`: run the project build, lint and tests.
+- `leitwerk debt`: list every `shortcut: <limit>, <upgrade trigger>` code comment. The pilot exit review checks them.
 - `leitwerk dashboard --open`: HTML report with progress, board and traceability.
 - `leitwerk status`: where the project stands now.
 - `leitwerk protect`: set branch protection that requires the review gate. Use `--dry-run` first.

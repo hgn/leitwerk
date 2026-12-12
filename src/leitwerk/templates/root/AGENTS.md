@@ -50,6 +50,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Run polyglot implementation checks: `leitwerk implementation-check --in-container`
 - Run fast-track bugfix/maintenance task: `leitwerk task "Short task description"`
 - Run architectural fitness and secret checks: `leitwerk fitness`
+- List deliberate shortcuts (`shortcut:` code comments): `leitwerk debt`
 - Validate repo: `leitwerk validate`
 - Run factory selftest: `leitwerk selftest`
 - Check host setup: `leitwerk doctor`
