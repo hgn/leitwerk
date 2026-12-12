@@ -1815,8 +1815,14 @@ def _ticket_steps(
             typer.echo(f"ERROR: {msg}", err=True)
         raise typer.Exit(code=1)
 
-    roles_cfg = load_roles_config(root)
     budgets_cfg = load_budgets_config(root)
+    if (
+        not dry_run
+        and budgets_cfg.container.runtime in {"bwrap", "unboxed"}
+        and checkout_ticket_branch(root, issue, only_if_remote_exists=True)
+    ):
+        budgets_cfg = load_budgets_config(root)
+    roles_cfg = load_roles_config(root)
     loop_budget = budgets_cfg.loop
     phase_cfg = budgets_cfg.phase
     round_limit = (

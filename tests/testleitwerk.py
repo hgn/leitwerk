@@ -49,6 +49,7 @@ from leitwerk.github import (
     GhResult,
     JournalStep,
     TicketIssue,
+    commit_ticket_branch,
     create_slice_issues,
     enable_pr_auto_merge,
     format_execution_journal,
@@ -5376,6 +5377,62 @@ def _git_out(repo: Path, *args: str) -> str:
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True
     )
     return proc.stdout.strip()
+
+
+@pytest.mark.parametrize("runtime, stale_local", [("bwrap", True), ("unboxed", False)])
+def test_ticket_rerun_resumes_before_planner(
+    remote_project, monkeypatch, tmp_path, runtime, stale_local
+):
+    from leitwerk.adapters import QuotaExceededError
+
+    root = remote_project
+    branch = "ticket/gh-17"
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["runtime", runtime, "--unsafe", "--repo-root", str(root)])
+    assert result.exit_code == 0, result.output
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "configure runtime")
+    if stale_local:
+        _git(root, "branch", branch)
+    _git(root, "checkout", "--detach")
+    _git(root, "commit", "--allow-empty", "-m", "previous ticket work")
+    tip = _git_out(root, "rev-parse", "HEAD")
+    _git(root, "push", str(tmp_path / "origin.git"), f"HEAD:refs/heads/{branch}")
+    _git(root, "checkout", "main")
+    seen = []
+
+    def record_planner(repo, role, _prompt, **kwargs):
+        seen.append(
+            (role, _git_out(repo, "branch", "--show-current"), _git_out(repo, "rev-parse", "HEAD"))
+        )
+        raise QuotaExceededError("test pause")
+
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli._execute_role", record_planner)
+    result = runner.invoke(
+        cli_app, ["ticket", "--issue", "17", "--no-github", "--repo-root", str(root)]
+    )
+    assert seen == [("planner", branch, tip)]
+    assert result.exit_code == 3, result.output
+
+
+@pytest.mark.parametrize("start_branch", ["main", "ticket/gh-17"])
+def test_commit_ticket_branch_preserves_existing_tip(remote_project, start_branch):
+    root = remote_project
+    branch = "ticket/gh-17"
+    _git(root, "checkout", "-b", branch)
+    _git(root, "commit", "--allow-empty", "-m", "previous ticket work")
+    tip = _git_out(root, "rev-parse", "HEAD")
+    _git(root, "push", "origin", branch)
+    _git(root, "checkout", start_branch)
+    (root / "resume.txt").write_text("continued work\n", encoding="utf-8")
+    commit_ticket_branch(
+        root, issue_number="17", issue_title="Resume", changed_files=["resume.txt"]
+    )
+    assert _git_out(root, "branch", "--show-current") == branch
+    assert _git_out(root, "rev-parse", "HEAD^") == tip
+    _git(root, "push", "origin", branch)
 
 
 def test_ticket_halt_after_implementer_commits_and_pushes_work(

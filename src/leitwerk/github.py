@@ -614,24 +614,40 @@ def format_execution_journal(
     )
 
 
-def checkout_ticket_branch(repo_root: Path, issue_number: str) -> str:
-    """Switch to the ticket branch (from origin when not local) so follow-up work builds on it."""
+def _branch_ref_exists(repo_root: Path, ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def checkout_ticket_branch(
+    repo_root: Path, issue_number: str, *, only_if_remote_exists: bool = False
+) -> str | None:
+    """Switch to the ticket branch and fast-forward it to origin when behind."""
     branch = f"ticket/gh-{issue_number}"
+    remote = f"refs/remotes/origin/{branch}"
     git = ["git", "-C", str(repo_root)]
-    subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
-    local = subprocess.run(
-        [*git, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+    subprocess.run(
+        [*git, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{remote}"],
         capture_output=True,
         check=False,
     )
-    args = (
-        ["checkout", branch]
-        if local.returncode == 0
-        else ["checkout", "-b", branch, f"origin/{branch}"]
-    )
+    has_remote = _branch_ref_exists(repo_root, remote)
+    if only_if_remote_exists and not has_remote:
+        return None
+    local = _branch_ref_exists(repo_root, f"refs/heads/{branch}")
+    args = ["checkout", branch] if local else ["checkout", "-b", branch, f"origin/{branch}"]
     proc = subprocess.run([*git, *args], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"cannot check out {branch}: {proc.stderr.strip()}")
+    if local and has_remote:
+        proc = subprocess.run(
+            [*git, "merge", "--ff-only", remote], capture_output=True, text=True, check=False
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"cannot fast-forward {branch}: {proc.stderr.strip()}")
     return branch
 
 
@@ -649,12 +665,15 @@ def commit_ticket_branch(
     the commit message.
     """
     branch = f"ticket/gh-{issue_number}"
-    subprocess.run(
-        ["git", "-C", str(repo_root), "checkout", "-B", branch],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    git = ["git", "-C", str(repo_root)]
+    current = subprocess.run(
+        [*git, "branch", "--show-current"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    if current != branch:
+        checkout = (
+            [branch] if _branch_ref_exists(repo_root, f"refs/heads/{branch}") else ["-B", branch]
+        )
+        subprocess.run([*git, "checkout", *checkout], check=True, capture_output=True, text=True)
     # A stopped run may leave files the adapter did not report, and losing any is the worse error.
     for paths in [["-A"]] if wip_note else [["--", rel] for rel in changed_files]:
         subprocess.run(
