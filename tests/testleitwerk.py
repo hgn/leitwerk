@@ -5870,3 +5870,59 @@ def test_ticket_worktree_names_the_checkout_that_holds_the_branch(remote_project
         ticket_worktree(remote_project, "37"),
     ):
         pass
+
+
+@pytest.fixture()
+def shortcut_repo(demo_project: Path) -> Path:
+    repo = demo_project
+    (repo / "implementation").mkdir(exist_ok=True)
+    (repo / "implementation/a.py").write_text(
+        "x = 1\n# shortcut: reads all rows at once, stream above 1M rows\n", encoding="utf-8"
+    )
+    (repo / "implementation/b.c").write_text(
+        "/* shortcut: fixed 64 byte buffer, grow the buffer when names get longer */\n"
+        "// shortcut: linear scan\n",
+        encoding="utf-8",
+    )
+    (repo / "implementation/c.sql").write_text(
+        "-- shortcut: no index, add one if the table passes 10k rows\n", encoding="utf-8"
+    )
+    (repo / "implementation/notes.md").write_text("# shortcut: not code\n", encoding="utf-8")
+    (repo / "implementation/d.py").write_text("shortcut: no comment prefix\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    return repo
+
+
+def test_debt_lists_markers_and_flags_missing_triggers(shortcut_repo: Path) -> None:
+    res = CliRunner().invoke(cli_app, ["debt", "--repo-root", str(shortcut_repo)])
+    assert res.exit_code == 0, res.output
+    assert res.stdout.splitlines() == [
+        "implementation/a.py:2, ceiling: reads all rows at once, upgrade: stream above 1M rows",
+        "implementation/b.c:1, ceiling: fixed 64 byte buffer, "
+        "upgrade: grow the buffer when names get longer",
+        "implementation/b.c:2, ceiling: linear scan, upgrade: no-trigger",
+        "implementation/c.sql:1, ceiling: no index, upgrade: add one if the table passes 10k rows",
+        "4 markers, 1 with no trigger.",
+    ]
+
+
+def test_debt_without_markers_and_outside_git(tmp_path: Path) -> None:
+    repo = tmp_path / "empty"
+    _git_init_repo(repo)
+    res = CliRunner().invoke(cli_app, ["debt", "--repo-root", str(repo)])
+    assert res.stdout.strip() == "0 markers, 0 with no trigger."
+    res = CliRunner().invoke(cli_app, ["debt", "--repo-root", str(tmp_path)])
+    assert res.exit_code == 1
+
+
+def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:
+    from leitwerk.cli import _pilot_exit_evidence
+
+    snap = collect_project_snapshot(shortcut_repo, include_github=False)
+    html_doc = render_dashboard_html(snap)
+    assert 'id="debt"' in html_doc
+    assert "implementation/b.c:2" in html_doc
+    assert "no-trigger" in html_doc
+    evidence = "\n".join(_pilot_exit_evidence(shortcut_repo))
+    assert "implementation/a.py:2, ceiling: reads all rows at once" in evidence
+    assert "4 markers, 1 with no trigger." in evidence

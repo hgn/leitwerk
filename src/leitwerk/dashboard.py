@@ -722,6 +722,28 @@ def _ticket_flow_section(snap: ProjectSnapshot, now: datetime) -> str:
     )
 
 
+def _debt_section(snap: ProjectSnapshot) -> str:
+    total = len(snap.shortcuts)
+    loose = sum(1 for s in snap.shortcuts if not s.has_trigger)
+    if not total:
+        body = "<p>No shortcut markers found.</p>"
+    else:
+        rows = "".join(
+            f"<tr><td><code>{esc(s.path)}:{s.line}</code></td><td>{esc(s.ceiling)}</td>"
+            f"<td>{esc(s.upgrade) if s.has_trigger else '<strong>no-trigger</strong>'}</td></tr>"
+            for s in snap.shortcuts
+        )
+        body = _table([("Location", False), ("Ceiling", False), ("Upgrade when", False)], rows)
+    return _section(
+        "debt",
+        "Shortcut ledger",
+        f"{total} deliberate shortcuts, {loose} without an upgrade trigger. "
+        "Each one is a code comment that starts with shortcut: and names the limit and "
+        "the upgrade trigger.",
+        body,
+    )
+
+
 def _terms() -> str:
     items = "".join(f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in TERMS)
     return _section(
@@ -966,6 +988,7 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
             _agent_flow_section(snap, ref_now),
             _ticket_flow_section(snap, ref_now),
             _metrics_section(snap, ref_now),
+            _debt_section(snap),
             _terms(),
         ]
     )

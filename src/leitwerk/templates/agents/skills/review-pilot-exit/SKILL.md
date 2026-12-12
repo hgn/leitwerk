@@ -28,7 +28,8 @@ The host reviews the current HEAD of `main`. The sandbox has no git and no GitHu
    `blocker`. Check module boundaries and the line caps of the rules.
 4. **Robustness:** try exotic input: empty, huge, malformed, non-UTF-8, hostile paths, concurrent
    use. Look for crashes, hangs, wrong results, non-deterministic output and secret leaks.
-5. **Quality:** `.agents/rules/03-style-and-conventions.md`, dead code, tautological tests.
+5. **Shortcut ledger:** the host evidence lists every `shortcut:` marker. Check each one. Does the code stay inside its stated limit? Is the upgrade trigger already met? A marker with `no-trigger` or a met trigger, or code beyond its limit, is a `blocker` when it breaks a requirement and otherwise `major`.
+6. **Quality:** `.agents/rules/03-style-and-conventions.md`, dead code, tautological tests.
 
 ## Severity
 - `blocker`: a missing or wrong `REQ-*` behavior, a failing check, a crash, a hang, a security

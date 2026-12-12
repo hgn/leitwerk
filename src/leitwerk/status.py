@@ -19,6 +19,7 @@ from leitwerk.config import (
     load_roles_config,
     project_name,
 )
+from leitwerk.debt import Shortcut, collect_shortcuts
 from leitwerk.gates import has_open_questions
 from leitwerk.metrics import (
     TicketRunMetric,
@@ -124,6 +125,7 @@ class ProjectSnapshot:
     flight_max_parallel: int = 1
     project_summary: str = ""
     roles: tuple[RoleInfo, ...] = ()
+    shortcuts: tuple[Shortcut, ...] = ()
 
 
 PHASES: tuple[str, ...] = (
@@ -383,6 +385,13 @@ def collect_roles(repo_root: Path) -> tuple[RoleInfo, ...]:
     )
 
 
+def _shortcuts(repo_root: Path) -> tuple[Shortcut, ...]:
+    try:
+        return tuple(collect_shortcuts(repo_root))
+    except (RuntimeError, OSError):
+        return ()  # not a git repository: the ledger is simply empty
+
+
 def collect_project_snapshot(
     repo_root: Path,
     *,
@@ -547,6 +556,7 @@ def collect_project_snapshot(
         pilot_exit_lines=pilot_exit_lines,
         flight_max_parallel=flight_parallel,
         roles=collect_roles(repo_root),
+        shortcuts=_shortcuts(repo_root),
     )
 
 

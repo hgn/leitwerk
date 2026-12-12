@@ -36,6 +36,7 @@ from leitwerk.config import (
     load_roles_config,
 )
 from leitwerk.dashboard import write_dashboard_html
+from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.fasttrack import run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
@@ -685,6 +686,20 @@ def validate(
     raise typer.Exit(code=1)
 
 
+@app.command()
+def debt(
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """List the shortcut ledger: every `shortcut: <limit>, <upgrade trigger>` code comment."""
+    try:
+        rows = format_ledger(collect_shortcuts(_root(repo_root)))
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    for row in rows:
+        typer.echo(row)
+
+
 def _run_path_guard(role: str, base: str, head: str, repo_root: Path | None) -> None:
     root = _root(repo_root)
     violations = validate_git_diff(root, role, base, head)
@@ -884,7 +899,9 @@ def gate_pilot_exit(
     verdict = verdict_of(payload)
     try:
         refs = file_findings(root, sha, payload)
-        number = record_result(root, sha, verdict, payload, refs, pre.accepted)
+        number = record_result(
+            root, sha, verdict, payload, refs, pre.accepted, _shortcut_ledger(root)
+        )
     except RuntimeError as exc:
         typer.echo(f"ERROR: the result could not be recorded on GitHub: {exc}", err=True)
         raise typer.Exit(code=1) from None
@@ -918,7 +935,18 @@ def _pilot_exit_evidence(root: Path) -> list[str]:
     fit = run_fitness_checks(root)
     lines.append(f"- fitness: {'OK' if fit.ok else f'{len(fit.violations)} violation(s)'}")
     lines.extend(f"  {v.format_line()}" for v in fit.violations[:50])
+    lines.extend(_shortcut_ledger(root))
     return lines
+
+
+def _shortcut_ledger(root: Path) -> list[str]:
+    try:
+        return [
+            "- shortcut ledger (check every marker):",
+            *(f"  {r}" for r in format_ledger(collect_shortcuts(root))),
+        ]
+    except RuntimeError as exc:
+        return [f"- shortcut ledger could not be read: {exc}"]
 
 
 @app.command("init-github")

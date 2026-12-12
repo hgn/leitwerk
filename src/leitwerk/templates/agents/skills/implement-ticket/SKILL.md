@@ -17,6 +17,21 @@ description: >-
 6. **Step 5 (Verify):** Run `verification-before-completion` after the final edit.
    *Done when:* unit tests, `tests/component/`, and lint all exit 0 after the last edit.
 
+## Smallest change
+Be lazy about the solution, never about completeness (callers, tests, fixtures). Go down this ladder and stop at the first step that works:
+1. Does it need to exist at all? If the ticket does not ask for it, do not write it.
+2. Reuse what the codebase already has.
+3. Use the standard library.
+4. Use a dependency that is already installed. Never add a dependency for a few lines.
+5. Write the minimum code that works.
+
+For a bug fix, grep every caller of the broken code. Fix the root cause once, in the shared code. Do not patch each caller.
+
+Never cut: validation at trust boundaries, error handling that prevents data loss, security, and anything the ticket asks for.
+
+## Shortcut ledger
+Every deliberate shortcut gets a code comment in the form `shortcut: <the limit>, <when to upgrade>`. Use the comment style of the language. Example: `# shortcut: reads the whole file into memory, switch to streaming above 100 MB`. This matters most in phase `pilot`, where you fix shallow on purpose. A marker without an upgrade trigger is flagged by `leitwerk debt`. The pilot exit review checks each marker.
+
 ## Project phase
 The prompt names the phase (rule `.agents/rules/05-project-phase.md`). In `pilot`, API stability plays no role: refactor freely when it simplifies the design, and add no deprecation shims, compatibility layers, aliases or migration code. In `maintain`, do not break a public interface (library API, CLI, file and config formats, exit codes, documented output formats) unless an accepted ADR or a spec change authorizes it. Then add a migration note.
 

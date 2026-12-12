@@ -213,7 +213,8 @@ def review_prompt(slices_block: str, evidence: list[str]) -> str:
     return (
         "Pilot exit review of the full codebase at the HEAD of main. Follow the skill "
         "review-pilot-exit and rule 04-review-depth.md at full depth (phase maintain rules, "
-        "no delta review).\n\nClosed feature slices with their acceptance criteria:\n"
+        "no delta review). Check each shortcut marker in the host evidence.\n\n"
+        "Closed feature slices with their acceptance criteria:\n"
         f"{slices_block}\n\nHost evidence:\n" + "\n".join(evidence)
     )
 
@@ -300,6 +301,7 @@ def record_result(
     payload: dict[str, object],
     refs: list[str],
     accepted: list[tuple[str, str]],
+    ledger: list[str] | None = None,
 ) -> str:
     """Comment marker and summary on the tracking issue (created if missing). Returns its number."""
     ensure_label(root, PILOT_EXIT_LABEL)
@@ -332,6 +334,8 @@ def record_result(
     ]
     if accepted:
         lines.append("Accepted risks: " + ", ".join(f"#{n} {t}" for n, t in accepted))
+    if ledger:
+        lines.extend(["", *ledger])
     res = _run_gh(["issue", "comment", number, "--body", "\n".join(lines)], cwd=root)
     if not res.ok:
         raise RuntimeError(f"commenting on #{number} failed: {res.stderr.strip()}")
