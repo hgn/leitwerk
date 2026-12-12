@@ -5926,3 +5926,30 @@ def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path)
     evidence = "\n".join(_pilot_exit_evidence(shortcut_repo))
     assert "implementation/a.py:2, ceiling: reads all rows at once" in evidence
     assert "4 markers, 1 with no trigger." in evidence
+
+
+def test_review_schema_has_optional_case_and_if_skipped_and_skill_demands_a_case() -> None:
+    skill_dir = TEMPLATES / "agents/skills/review-pr"
+    schema = json.loads((skill_dir / "schema.json").read_text("utf-8"))
+    props = schema["properties"]["findings"]["items"]
+    for name in ("case", "if_skipped"):
+        assert name in props["properties"]
+        assert name not in props["required"]
+    skill = (skill_dir / "SKILL.md").read_text("utf-8")
+    assert "No case, no finding" in skill
+    assert "Read the cited lines again" in skill or "read the cited lines again" in skill
+    assert "case" in (TEMPLATES / "agents/roles/reviewer.md").read_text("utf-8")
+
+
+def test_format_finding_renders_case_and_if_skipped_only_when_given() -> None:
+    from leitwerk.github import format_finding
+
+    base = {"id": "F1", "severity": "major", "actual": "Total is wrong.", "expected": "Sum all."}
+    plain = format_finding(base)
+    assert "Case:" not in plain
+    assert "If skipped:" not in plain
+    rich = format_finding(
+        {**base, "case": "An empty list returns 1.", "if_skipped": "Users see wrong totals."}
+    )
+    assert "Case: An empty list returns 1." in rich
+    assert "If skipped: Users see wrong totals." in rich

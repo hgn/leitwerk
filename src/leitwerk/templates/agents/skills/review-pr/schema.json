@@ -24,7 +24,9 @@
           "rule_or_req": { "type": "string" },
           "expected": { "type": "string" },
           "actual": { "type": "string" },
-          "explanation": { "type": "string" }
+          "explanation": { "type": "string" },
+          "case": { "type": "string" },
+          "if_skipped": { "type": "string" }
         }
       }
     }

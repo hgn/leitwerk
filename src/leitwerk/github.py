@@ -764,6 +764,8 @@ def format_finding(finding: dict[str, object]) -> str:
     actual = str(finding.get("actual", "")).strip()
     problem = str(finding.get("explanation") or actual).strip()
     expected = str(finding.get("expected", "")).strip()
+    case = str(finding.get("case", "")).strip()
+    skipped = str(finding.get("if_skipped", "")).strip()
     fix = _first_sentence(expected, 200) if expected else "Decide during the pilot exit review."
     impact = _IMPACT_BY_SEVERITY.get(str(finding.get("severity")), _IMPACT_BY_SEVERITY["minor"])
     raw = [
@@ -777,8 +779,10 @@ def format_finding(finding: dict[str, object]) -> str:
         [
             f"### {finding.get('id', '?')}: {_first_sentence(problem)}",
             f"Problem: {problem}",
+            *([f"Case: {case}"] if case else []),
             f"Impact: {impact}",
             f"Suggested fix: {fix}",
+            *([f"If skipped: {skipped}"] if skipped else []),
             "",
             *(f"- {label}: {value}" for label, value in raw if value),
             "",

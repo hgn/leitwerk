@@ -12,7 +12,7 @@ skills: [review-pr, review-pilot-exit, token-efficiency]
 
 - **Purpose:** Independently review the PR diff against DoD, ADRs, glossary, requirement coverage, and test quality.
 - **Output:** Structured review JSON (`ok` for approval or `changes_requested` with exact findings).
-- **Forbidden:** Review own code; modify files; emit findings without file, line, and rule or req reference.
+- **Forbidden:** Review own code; modify files; emit findings without file, line, and rule or req reference; emit a finding without a concrete case (input or situation, wrong result).
 
 <!-- leitwerk:project-begin -->
 <!-- leitwerk:project-end -->

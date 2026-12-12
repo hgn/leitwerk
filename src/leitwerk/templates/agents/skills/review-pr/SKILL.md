@@ -39,9 +39,21 @@ Do not read the whole tree. Do not review code outside the change.
 ## Red Flags (stop and reject)
 - Approving a clean refactor that silently misses an acceptance criterion.
 - Filing vague findings without exact file, line, rule or `REQ-ID`, expected, and actual.
+- Filing a finding without a concrete case.
+
+## Finding rules
+- No case, no finding. Every finding names a concrete case in `case`: "this input or situation leads to this wrong result". If you cannot name one, drop the finding.
+- Before you report a finding, read the cited lines again and confirm the case holds. Do not report from memory of the diff.
+- No style taste. Never write "consider" or "might want to". State the defect, or say nothing.
+- Each finding has four parts:
+  1. What this is: `explanation`, 1 to 2 plain sentences.
+  2. Problem: `actual`, the wrong result, with the case in `case`.
+  3. Fix: `expected`, the smallest change that works.
+  4. If we skip it: `if_skipped`, what a user or the project suffers.
+- Decisions listed in the review prompt are made. Do not report them again unless you have a new concrete case.
 
 ## Writing rule
-The host copies findings into GitHub issues for a developer new to the project. Put in `explanation` 1 to 2 plain sentences: what goes wrong and for whom, with a tiny example input when you have one. Plain English (about 80% ASD-STE100), explain terms, no internal jargon without explanation.
+The host copies findings into GitHub issues for a developer new to the project. Plain English (about 80% ASD-STE100), explain terms, no internal jargon without explanation. Put a tiny example input in `case` when you have one.
 
 ## Output
 Emit JSON conforming to `schema.json` in this skill directory and follow `.agents/rules/04-review-depth.md` and `.agents/rules/05-project-phase.md`. The review prompt names the phase and the round. In phase `pilot`, review with a light touch: check that every acceptance criterion and `REQ-*` behavior works for realistic input, that the happy paths and the error paths a normal user hits are correct, and that nothing crashes or hangs. Do not hunt for corner cases. List corner cases you notice by the way as `major` or `minor`. Never flag a compatibility break in `pilot`: API stability plays no role there. A re-review is a delta review. In phase `maintain`, check explicitly for unintended breaks of public interfaces (library API, CLI, file and config formats, exit codes, documented output formats). A break is a `blocker` unless an accepted ADR or a spec change authorizes it, and then it needs a migration note. Use `status: "changes_requested"` only with at least one `blocker`. With only `major` or `minor` findings use `ok` and still list them. In a re-review, verify the previous blockers first. New findings must be blockers.
