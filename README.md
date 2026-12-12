@@ -882,3 +882,40 @@ Leitwerk combines five deterministic engineering mechanisms in one small, upgrad
 - **Zero-infrastructure managed cloud agent:** Choose **Devin**.
 - **20 to 30+ parallel agent swarms:** Look at **Gas Town**.
 - **Simple solo overnight loop over a `todo.md` / `prd.json`:** Choose **Ralph**.
+
+### Ponytail
+
+[Ponytail](https://github.com/DietrichGebert/ponytail) is a set of prompt skills for about 20
+coding agents (Claude Code, Codex, opencode and others). Its core skill tells one agent to make
+the smallest change that fully solves a task. Its `task-to-pr` skill takes a task to a reviewed
+pull request: worktree, code, tests, PR, then up to 10 rounds with a fresh review agent that
+posts inline comments, which the main agent fixes, answers and resolves.
+
+**Shared ideas**
+
+- A fresh reviewer with no chat history reads the change.
+- Findings sit as inline comments on the PR, and fixed threads get resolved.
+- Each task runs in its own git worktree, so several tasks can run at once.
+- A human still presses merge.
+- Leitwerk took four ideas from Ponytail (0.15.0): a decisions list that reviewers must
+  respect, a concrete case for every finding, the smallest-change ladder for implementers,
+  and the `shortcut:` marker with its ledger (`leitwerk debt`).
+
+**Differences**
+
+| | Ponytail | Leitwerk |
+| :--- | :--- | :--- |
+| What it is | Prompt skills, run by the agent you already use | A CLI engine that drives roles, gates and runtimes |
+| Input | A ticket or a task from the chat | A frozen contract: HLR, requirements, ADRs, baseline lock |
+| Who judges a finding | The agent that wrote the code, with a proof from the code | A different model; the author may not verify its own work |
+| Tests | Written by the coding agent | Test-first, plus blind component and hidden holdout tests by other models |
+| Review rounds | Full review, up to 10 rounds, all fixes in the same PR | Delta reviews with a round limit; open blockers go to the operator (`gate:decision`), corner cases to deduplicated follow-up issues |
+| Isolation | The host agent's own sandbox | Pluggable runtimes (`podman`, `bwrap`, `unboxed`), path guards, host-held secrets |
+| State | The PR and the chat | GitHub issues, PRs, labels and files; never the chat |
+
+**Goals**
+
+Ponytail aims at one person who wants a finished, lean PR with little setup. Leitwerk aims at a
+project that needs traceable proof that the code meets a contract, with independent checks
+that do not depend on the model that wrote the code. Use Ponytail for quick work in an existing
+repo. Use Leitwerk when the spec, the audit trail and independent verification matter.
