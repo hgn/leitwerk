@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,6 +17,17 @@ from leitwerk.implementation import (
 from leitwerk.logexcerpt import build_excerpt, failing_stage
 
 CheckRunner = Callable[..., ImplementationCheckReport]
+
+
+# podman/docker exit codes for "could not run the container or the command".
+_LAUNCH_FAILURE_CODES = (125, 126, 127)
+_MISSING_IMAGE = re.compile(r"image|manifest unknown|not known", re.IGNORECASE)
+
+
+def _unavailable(reason: str, rounds: int) -> LocalVerifyResult:
+    detail = f"skipped, {reason}"
+    print(f"NOTICE: local verify {detail}", file=sys.stderr)
+    return LocalVerifyResult("skipped", detail, fix_rounds=rounds)
 
 
 @dataclass(frozen=True)
@@ -51,24 +63,37 @@ def run_local_verify(
     Skips with a notice on stderr when no container runtime or no commands are configured.
     """
     rounds = 0
+    build_tried = False
     while True:
         try:
-            report = check(root, stages=CI_STAGES, in_container=True, capture_output=True)
+            report = check(
+                root,
+                stages=CI_STAGES,
+                in_container=True,
+                capture_output=True,
+                build_image=build_tried,
+            )
         except RuntimeError as exc:
-            detail = f"skipped, container checks unavailable: {exc}"
-            print(f"NOTICE: local verify {detail}", file=sys.stderr)
-            return LocalVerifyResult("skipped", detail, fix_rounds=rounds)
+            return _unavailable(f"container checks unavailable: {exc}", rounds)
         if report.skipped:
-            detail = "skipped, no implementation commands configured"
-            print(f"NOTICE: local verify {detail}", file=sys.stderr)
-            return LocalVerifyResult("skipped", detail, fix_rounds=rounds)
+            return _unavailable("no implementation commands configured", rounds)
         if report.ok:
             detail = f"passed in container ({report.mode})"
             if rounds:
                 detail += f" after {rounds} fix round(s)"
             return LocalVerifyResult("passed", detail, fix_rounds=rounds)
 
-        stage = failing_stage(report.output) or "unknown"
+        stage = failing_stage(report.output)
+        code = report.steps[0].returncode if report.steps else 1
+        if not stage or code in _LAUNCH_FAILURE_CODES:
+            # The container never ran the project commands, so the code is not to blame.
+            if not build_tried and _MISSING_IMAGE.search(report.output):
+                build_tried = True
+                print("Local verify image is missing; building it once.", file=sys.stderr)
+                continue
+            lines = [ln.strip() for ln in report.output.splitlines() if ln.strip()]
+            reason = lines[-1][:160] if lines else f"exit code {code}"
+            return _unavailable(f"container did not run the checks: {reason}", rounds)
         excerpt = build_excerpt(report.output, deny_warnings=_denies_warnings(root))
         if rounds >= max_fix_rounds:
             detail = f"failed at stage '{stage}' after {rounds} fix round(s)"

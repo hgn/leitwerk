@@ -2302,6 +2302,23 @@ def _ticket_steps(
                         cost_usd=fix_usage.cost_usd or 0.0,
                     )
                 )
+                if fix_payload.get("status") == "halt":
+                    halt_reason = str(fix_payload.get("summary", "implementer halted"))
+                    prog.reason = halt_reason
+                    if not no_github:
+                        halt_md = format_execution_journal(
+                            issue,
+                            branch,
+                            attempt,
+                            sorted(all_changed),
+                            journal_steps,
+                            auto_merge_status="halted",
+                            local_verify=f"fix round {round_no} halted at stage {stage}",
+                        )
+                        mark_issue_halt(root, issue, "implementer", halt_reason, journal_md=halt_md)
+                    record_kpi("halt", attempt)
+                    typer.echo(f"HALT in implementer: {halt_reason}", err=True)
+                    raise typer.Exit(code=2)
 
             verify = run_local_verify(
                 root, max_fix_rounds=verify_cfg.max_fix_rounds, request_fix=request_fix
