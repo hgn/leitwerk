@@ -102,11 +102,9 @@ from leitwerk.modelprofile import (
     ModelProfileError,
     active_profile,
     active_profile_name,
-    auto_fallback_target,
     header_tag,
     list_profiles,
     load_profiles,
-    quota_next_step,
     select_profile,
 )
 from leitwerk.models import (
@@ -461,10 +459,13 @@ def _gate_header(root: Path, name: str) -> None:
     typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
 
 
-def _echo_quota_next_step(root: Path, exc: QuotaExceededError) -> None:
-    hint = quota_next_step(factory_state_dir(root), exc.adapter)
-    if hint:
-        typer.echo(hint, err=True)
+def _echo_quota_action(adapter_name: str | None = None) -> None:
+    adapter = f" for {adapter_name}" if adapter_name else ""
+    typer.echo(
+        f"Quota reached{adapter}. No profile was changed. Choose a profile manually with `leitwerk "
+        "model-profile --list` and `leitwerk model-profile NAME`.",
+        err=True,
+    )
 
 
 def _print_hardening_backlog(root: Path, *, no_github: bool) -> None:
@@ -891,7 +892,7 @@ def gate_pilot_exit(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        _echo_quota_next_step(root, exc)
+        _echo_quota_action(exc.adapter)
         raise typer.Exit(code=3) from None
     except (ValueError, RuntimeError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
@@ -1346,38 +1347,17 @@ def _run_role(
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-    """Run one role. On quota, `auto_fallback` switches the model profile and retries once."""
-
-    def attempt() -> tuple[dict[str, object], list[str], UsageMetrics]:
-        return _run_role_once(
-            root,
-            role,
-            prompt,
-            skill=skill,
-            issue=issue,
-            holdout_root=holdout_root,
-            dry_run=dry_run,
-            runtime_override=runtime_override,
-        )
-
-    try:
-        return attempt()
-    except QuotaExceededError as exc:
-        target = auto_fallback_target(factory_state_dir(root))
-        if target is None:
-            raise
-        current, fallback = target
-        try:
-            select_profile(factory_state_dir(root), load_project_roles_config(root), fallback)
-        except ModelProfileError as refusal:
-            typer.echo(f"AUTO-FALLBACK refused: {refusal}", err=True)
-            raise exc from None
-        typer.echo(
-            f"AUTO-FALLBACK: quota reached for {exc.adapter or 'the adapter'}. Switched model "
-            f"profile {current} -> {fallback}. Retrying role '{role}' once.",
-            err=True,
-        )
-        return attempt()
+    """Run one role once; quotas pause until the user chooses the next action."""
+    return _run_role_once(
+        root,
+        role,
+        prompt,
+        skill=skill,
+        issue=issue,
+        holdout_root=holdout_root,
+        dry_run=dry_run,
+        runtime_override=runtime_override,
+    )
 
 
 def _run_role_once(
@@ -1683,7 +1663,7 @@ def run(
                 next_step="Wait for provider quota reset or switch role model in roles.toml.",
             )
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-            _echo_quota_next_step(root, exc)
+            _echo_quota_action(exc.adapter)
             raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
             step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
@@ -2057,7 +2037,7 @@ def _ticket_steps(
                     f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", 0, "planner")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2208,7 +2188,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", attempt, "implementer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2370,7 +2350,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", attempt, "reviewer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2682,7 +2662,7 @@ def _decide_in(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
-        _echo_quota_next_step(root, exc)
+        _echo_quota_action(exc.adapter)
         raise typer.Exit(code=3) from None
     except (RuntimeError, ValueError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
@@ -2897,9 +2877,7 @@ def task(
         return
     typer.echo(f"STOPPED (exit {res.exit_code}): {res.summary}", err=True)
     if res.exit_code == 3:
-        hint = quota_next_step(factory_state_dir(root), "")
-        if hint:
-            typer.echo(hint, err=True)
+        _echo_quota_action()
     raise typer.Exit(code=res.exit_code)
 
 

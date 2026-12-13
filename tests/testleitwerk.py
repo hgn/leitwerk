@@ -4799,6 +4799,29 @@ def _write_profiles(project: Path, text: str) -> None:
     _profiles_file(project).write_text(text, encoding="utf-8")
 
 
+def _complete_profile(
+    project: Path,
+    name: str,
+    overrides: dict[str, str] | None = None,
+    extra: str = "",
+) -> str:
+    from leitwerk.config import load_project_roles_config
+
+    roles = load_project_roles_config(project).roles
+    lines = [f"[profiles.{name}]"]
+    for role, config in sorted(roles.items()):
+        value = (overrides or {}).get(role)
+        if value is None:
+            value = (
+                f'{{ adapter = "{config.adapter}", model = "{config.model}", '
+                f'effort = "{config.effort}" }}'
+            )
+        lines.append(f"{role} = {value}")
+    if extra:
+        lines.append(extra.rstrip())
+    return "\n".join(lines) + "\n"
+
+
 def _select(project: Path, name: str, extra: str = "") -> None:
     _local_file(project).write_text(f'model_profile = "{name}"\n{extra}', encoding="utf-8")
 
@@ -4808,7 +4831,8 @@ def test_init_creates_profiles_file_and_ignores_local_selection(demo_project: Pa
 
     names = [n for n, _ in list_profiles(load_profiles(demo_project / ".leitwerk"))]
     assert names == [
-        "balanced",
+        "balanced-claude-openai",
+        "balanced-openai-gemini",
         "cheap",
         "claude-heavy",
         "claude-only",
@@ -4817,6 +4841,37 @@ def test_init_creates_profiles_file_and_ignores_local_selection(demo_project: Pa
     ]
     assert ".leitwerk/local.toml" in (demo_project / ".gitignore").read_text().splitlines()
     assert not _local_file(demo_project).exists()
+
+
+def test_balanced_openai_gemini_profile_matches_builtin_definition(demo_project: Path) -> None:
+    from leitwerk.modelprofile import load_profiles
+
+    profiles = load_profiles(demo_project / ".leitwerk")
+    assert profiles["profiles"]["balanced-openai-gemini"] == {
+        "specifier": {"adapter": "codex", "model": "gpt-6.2-astra", "effort": "high"},
+        "spec-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "medium"},
+        "ticket-slicer": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "planner": {"adapter": "agy", "model": "gemini-4-neon-medium", "effort": "medium"},
+        "implementer": {
+            "adapter": "agy",
+            "model": "gemini-4-hydrogen-medium",
+            "effort": "medium",
+        },
+        "reviewer": {"adapter": "codex", "model": "gpt-6.2-sol", "effort": "low"},
+        "component-test-author": {
+            "adapter": "codex",
+            "model": "gpt-6-luna",
+            "effort": "medium",
+        },
+        "holdout-test-author": {
+            "adapter": "codex",
+            "model": "gpt-6-luna",
+            "effort": "medium",
+        },
+        "defect-analyst": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "role-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "exploratory-qa": {"adapter": "agy", "model": "gemini-4-hydrogen-low", "effort": "low"},
+    }
 
 
 def test_upgrade_creates_missing_profiles_file_and_keeps_edits(demo_project: Path) -> None:
@@ -4837,13 +4892,16 @@ def test_no_profile_keeps_project_roles(demo_project: Path) -> None:
     assert load_roles_config(demo_project) == load_project_roles_config(demo_project)
 
 
-def test_selected_profile_overlays_only_named_roles(demo_project: Path) -> None:
+def test_selected_profile_requires_and_applies_every_role(demo_project: Path) -> None:
     from leitwerk.config import load_project_roles_config
 
     _write_profiles(
         demo_project,
-        "[profiles.p]\n"
-        'implementer = { adapter = "codex", model = "gpt-6.2-sol", effort = "low" }\n',
+        _complete_profile(
+            demo_project,
+            "p",
+            {"implementer": '{ adapter = "codex", model = "gpt-6.2-sol", effort = "low" }'},
+        ),
     )
     _select(demo_project, "p")
     base = load_project_roles_config(demo_project).roles
@@ -4854,40 +4912,29 @@ def test_selected_profile_overlays_only_named_roles(demo_project: Path) -> None:
     assert eff["reviewer"] == base["reviewer"]
 
 
-def test_effort_defaults_to_project_value(demo_project: Path) -> None:
-    from leitwerk.config import load_project_roles_config
-
-    _write_profiles(
-        demo_project, '[profiles.p]\nreviewer = { adapter = "claude", model = "opus" }\n'
-    )
-    _select(demo_project, "p")
-    base = load_project_roles_config(demo_project).roles["reviewer"]
-    assert load_roles_config(demo_project).roles["reviewer"].effort == base.effort
-
-
-def test_inherits_chain_and_child_wins(demo_project: Path) -> None:
-    _write_profiles(
-        demo_project,
-        '[profiles.a]\nimplementer = { adapter = "claude", model = "opus" }\n'
-        'planner = { adapter = "claude", model = "opus" }\n'
-        '[profiles.b]\ninherits = "a"\nplanner = { adapter = "claude", model = "sonnet" }\n'
-        '[profiles.c]\ninherits = "b"\n'
-        'reviewer = { adapter = "codex", model = "gpt-6.2-sol" }\n',
-    )
-    _select(demo_project, "c")
-    roles = load_roles_config(demo_project).roles
-    assert roles["implementer"].model == "opus"
-    assert roles["planner"].model == "sonnet"
-    assert roles["reviewer"].model == "gpt-6.2-sol"
-
-
-def test_inherits_cycle_is_an_error(demo_project: Path) -> None:
+def test_profile_requires_explicit_effort(demo_project: Path) -> None:
     from leitwerk.modelprofile import ModelProfileError
 
-    _write_profiles(demo_project, '[profiles.a]\ninherits = "b"\n[profiles.b]\ninherits = "a"\n')
-    _select(demo_project, "a")
-    with pytest.raises(ModelProfileError, match="cycle: a -> b -> a"):
+    _write_profiles(
+        demo_project,
+        _complete_profile(
+            demo_project, "p", {"reviewer": '{ adapter = "claude", model = "opus" }'}
+        ),
+    )
+    _select(demo_project, "p")
+    with pytest.raises(ModelProfileError, match="role 'reviewer': missing effort"):
         load_roles_config(demo_project)
+
+
+def test_inheritance_is_rejected_with_actionable_diagnostic(demo_project: Path) -> None:
+    from leitwerk.config import load_project_roles_config
+    from leitwerk.modelprofile import ModelProfileError, effective_roles_config, load_profiles
+
+    _write_profiles(demo_project, _complete_profile(demo_project, "a", extra='inherits = "b"'))
+    with pytest.raises(ModelProfileError, match="`inherits` is no longer supported"):
+        effective_roles_config(
+            load_project_roles_config(demo_project), load_profiles(demo_project / ".leitwerk"), "a"
+        )
 
 
 def test_env_overrides_selection(demo_project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4895,8 +4942,16 @@ def test_env_overrides_selection(demo_project: Path, monkeypatch: pytest.MonkeyP
 
     _write_profiles(
         demo_project,
-        '[profiles.a]\nplanner = { adapter = "claude", model = "sonnet" }\n'
-        '[profiles.b]\nplanner = { adapter = "claude", model = "opus" }\n',
+        _complete_profile(
+            demo_project,
+            "a",
+            {"planner": '{ adapter = "claude", model = "sonnet", effort = "high" }'},
+        )
+        + _complete_profile(
+            demo_project,
+            "b",
+            {"planner": '{ adapter = "claude", model = "opus", effort = "high" }'},
+        ),
     )
     _select(demo_project, "a")
     assert load_roles_config(demo_project).roles["planner"].model == "sonnet"
@@ -4908,7 +4963,16 @@ def test_env_overrides_selection(demo_project: Path, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize(
-    "name", ["balanced", "openai-heavy", "claude-heavy", "claude-only", "openai-only", "cheap"]
+    "name",
+    [
+        "balanced-claude-openai",
+        "balanced-openai-gemini",
+        "openai-heavy",
+        "claude-heavy",
+        "claude-only",
+        "openai-only",
+        "cheap",
+    ],
 )
 def test_every_builtin_profile_keeps_independence(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch, name: str
@@ -4920,34 +4984,52 @@ def test_every_builtin_profile_keeps_independence(
 def test_same_provider_different_model_is_independent(demo_project: Path) -> None:
     _write_profiles(
         demo_project,
-        "[profiles.p]\n"
-        'implementer = { adapter = "claude", model = "sonnet" }\n'
-        'reviewer = { adapter = "claude", model = "opus" }\n'
-        'component-test-author = { adapter = "claude", model = "opus" }\n'
-        'holdout-test-author = { adapter = "claude", model = "opus" }\n',
+        _complete_profile(
+            demo_project,
+            "p",
+            {
+                "implementer": '{ adapter = "claude", model = "sonnet", effort = "high" }',
+                "reviewer": '{ adapter = "claude", model = "opus", effort = "medium" }',
+                "component-test-author": '{ adapter = "claude", model = "opus", effort = "high" }',
+                "holdout-test-author": '{ adapter = "claude", model = "opus", effort = "high" }',
+            },
+        ),
     )
     _select(demo_project, "p")
     assert load_roles_config(demo_project).roles["reviewer"].model == "opus"
 
 
-SAME_MODEL_PROFILE = (
-    "[profiles.same]\n"
-    'implementer = { adapter = "claude", model = "sonnet" }\n'
-    'reviewer = { adapter = "claude", model = "Sonnet" }\n'
-)
-
-
 def test_same_model_breaks_independence_at_run_time(demo_project: Path) -> None:
     from leitwerk.modelprofile import ModelProfileError
 
-    _write_profiles(demo_project, SAME_MODEL_PROFILE)
+    _write_profiles(
+        demo_project,
+        _complete_profile(
+            demo_project,
+            "same",
+            {
+                "implementer": '{ adapter = "claude", model = "sonnet", effort = "high" }',
+                "reviewer": '{ adapter = "claude", model = "Sonnet", effort = "medium" }',
+            },
+        ),
+    )
     _select(demo_project, "same")
     with pytest.raises(ModelProfileError, match="implementer and reviewer both use claude/sonnet"):
         load_roles_config(demo_project)
 
 
 def test_validate_checks_every_profile_not_only_the_active_one(demo_project: Path) -> None:
-    _write_profiles(demo_project, SAME_MODEL_PROFILE)
+    _write_profiles(
+        demo_project,
+        _complete_profile(
+            demo_project,
+            "same",
+            {
+                "implementer": '{ adapter = "claude", model = "sonnet", effort = "high" }',
+                "reviewer": '{ adapter = "claude", model = "Sonnet", effort = "medium" }',
+            },
+        ),
+    )
     assert not _local_file(demo_project).exists()
     res = CliRunner().invoke(cli_app, ["validate", "--repo-root", str(demo_project)])
     assert res.exit_code == 1
@@ -4957,19 +5039,45 @@ def test_validate_checks_every_profile_not_only_the_active_one(demo_project: Pat
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        ('planner = { adapter = "gpt", model = "x1" }', "unknown adapter 'gpt'"),
-        ('nobody = { adapter = "claude", model = "sonnet" }', "unknown role 'nobody'"),
-        ('planner = { adapter = "claude" }', "`model` is missing"),
-        ('planner = { adapter = "claude", model = "sonnet", family = "x" }', "unknown key family"),
-        ('fallback = "ghost"', "fallback 'ghost' does not exist"),
-        ('inherits = "p"', "cycle: p -> p"),
+        (
+            {"planner": '{ adapter = "gpt", model = "x1", effort = "high" }'},
+            "unknown adapter 'gpt'",
+        ),
+        ({"planner": '{ adapter = "claude", effort = "high" }'}, "missing model"),
+        (
+            {"planner": '{ adapter = "claude", model = "sonnet", effort = "high", family = "x" }'},
+            "unknown key family",
+        ),
+        ({}, "unknown role 'nobody'"),
+        ({}, "`fallback` is no longer supported"),
+        ({}, "`inherits` is no longer supported"),
     ],
 )
-def test_validate_reports_broken_profiles(demo_project: Path, body: str, message: str) -> None:
-    _write_profiles(demo_project, f"[profiles.p]\n{body}\n")
+def test_validate_reports_broken_profiles(
+    demo_project: Path, body: dict[str, str], message: str
+) -> None:
+    extra = (
+        'nobody = { adapter = "claude", model = "sonnet" }'
+        if message == "unknown role 'nobody'"
+        else ""
+    )
+    extra = 'fallback = "ghost"' if message == "`fallback` is no longer supported" else extra
+    extra = 'inherits = "p"' if message == "`inherits` is no longer supported" else extra
+    _write_profiles(demo_project, _complete_profile(demo_project, "p", body, extra=extra))
     res = CliRunner().invoke(cli_app, ["validate", "--repo-root", str(demo_project)])
     assert res.exit_code == 1
     assert message in res.output
+
+
+def test_validate_reports_missing_profile_roles_with_action(demo_project: Path) -> None:
+    _write_profiles(
+        demo_project,
+        '[profiles.p]\nplanner = { adapter = "claude", model = "sonnet" }\n',
+    )
+    res = CliRunner().invoke(cli_app, ["validate", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+    assert "model profile 'p' is missing roles:" in res.output
+    assert "Add every listed role to [profiles.p]" in res.output
 
 
 def test_validate_requires_the_profiles_file(demo_project: Path) -> None:
@@ -5005,24 +5113,36 @@ def test_cli_set_show_list_none(demo_project: Path) -> None:
 
 
 def test_cli_none_keeps_other_local_keys(demo_project: Path) -> None:
-    _select(demo_project, "cheap", "auto_fallback = true\n")
+    _select(demo_project, "cheap", 'theme = "dark"\nauto_fallback = true\n')
     args = ["--repo-root", str(demo_project)]
     assert CliRunner().invoke(cli_app, ["model-profile", "--none", *args]).exit_code == 0
-    assert _local_file(demo_project).read_text(encoding="utf-8").count("auto_fallback = true") == 1
-    assert "model_profile" not in _local_file(demo_project).read_text(encoding="utf-8")
+    text = _local_file(demo_project).read_text(encoding="utf-8")
+    assert 'theme = "dark"' in text
+    assert "auto_fallback" not in text
+    assert "model_profile" not in text
 
 
-def test_cli_set_keeps_auto_fallback(demo_project: Path) -> None:
+def test_cli_set_discards_obsolete_auto_fallback(demo_project: Path) -> None:
     _local_file(demo_project).write_text("auto_fallback = true\n", encoding="utf-8")
     args = ["--repo-root", str(demo_project)]
     assert CliRunner().invoke(cli_app, ["model-profile", "cheap", *args]).exit_code == 0
     text = _local_file(demo_project).read_text(encoding="utf-8")
     assert 'model_profile = "cheap"' in text
-    assert "auto_fallback = true" in text
+    assert "auto_fallback" not in text
 
 
 def test_cli_refuses_unknown_and_breaking_profiles(demo_project: Path) -> None:
-    _write_profiles(demo_project, SAME_MODEL_PROFILE)
+    _write_profiles(
+        demo_project,
+        _complete_profile(
+            demo_project,
+            "same",
+            {
+                "implementer": '{ adapter = "claude", model = "sonnet", effort = "high" }',
+                "reviewer": '{ adapter = "claude", model = "Sonnet", effort = "medium" }',
+            },
+        ),
+    )
     args = ["--repo-root", str(demo_project)]
     res = CliRunner().invoke(cli_app, ["model-profile", "same", *args])
     assert res.exit_code == 1
@@ -5084,7 +5204,7 @@ def _quota_on_execute(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("leitwerk.cli._execute_role", quota)
 
 
-def test_quota_pause_prints_fallback_switch_command(
+def test_quota_pause_prints_manual_profile_action(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "claude-only")
@@ -5093,10 +5213,12 @@ def test_quota_pause_prints_fallback_switch_command(
         cli_app, ["run", "reviewer", "--prompt", "x", "--repo-root", str(demo_project)]
     )
     assert res.exit_code == 3
-    assert "Quota reached for claude. Switch with: leitwerk model-profile openai-only" in res.output
+    assert "Quota reached for claude. No profile was changed." in res.output
+    assert "leitwerk model-profile --list" in res.output
+    assert "leitwerk model-profile NAME" in res.output
 
 
-def test_quota_pause_without_fallback_prints_no_hint(
+def test_quota_pause_always_explains_manual_action(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "cheap")
@@ -5105,7 +5227,7 @@ def test_quota_pause_without_fallback_prints_no_hint(
         cli_app, ["run", "reviewer", "--prompt", "x", "--repo-root", str(demo_project)]
     )
     assert res.exit_code == 3
-    assert "Switch with" not in res.output
+    assert "No profile was changed." in res.output
 
 
 def _fake_run_once(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
@@ -5122,42 +5244,19 @@ def _fake_run_once(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
     monkeypatch.setattr("leitwerk.cli._run_role_once", once)
 
 
-def test_auto_fallback_switches_and_retries_once(
-    demo_project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from leitwerk.cli import _run_role
-
-    _select(demo_project, "claude-only", "auto_fallback = true\n")
-    seen: list[str] = []
-    _fake_run_once(monkeypatch, seen)
-    payload, _, _ = _run_role(demo_project, "reviewer", "x")
-    assert payload == {"status": "ok"}
-    assert seen == ["claude", "codex"]
-    assert 'model_profile = "openai-only"' in _local_file(demo_project).read_text(encoding="utf-8")
-    err = capsys.readouterr().err
-    assert "AUTO-FALLBACK: quota reached for claude. Switched model profile" in err
-    assert "claude-only -> openai-only" in err
-
-
-def test_auto_fallback_off_or_env_does_not_switch(
+def test_quota_does_not_auto_switch_or_retry(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from leitwerk.adapters import QuotaExceededError
     from leitwerk.cli import _run_role
 
-    _select(demo_project, "claude-only")
+    _select(demo_project, "claude-only", "auto_fallback = true\n")
     seen: list[str] = []
     _fake_run_once(monkeypatch, seen)
     with pytest.raises(QuotaExceededError):
         _run_role(demo_project, "reviewer", "x")
     assert seen == ["claude"]
-
-    _local_file(demo_project).write_text("auto_fallback = true\n", encoding="utf-8")
-    monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "claude-only")
-    seen.clear()
-    with pytest.raises(QuotaExceededError):
-        _run_role(demo_project, "reviewer", "x")
-    assert seen == ["claude"]
+    assert 'model_profile = "claude-only"' in _local_file(demo_project).read_text(encoding="utf-8")
 
 
 def test_doctor_checks_adapters_of_the_effective_config(

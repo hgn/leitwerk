@@ -112,10 +112,14 @@ Which model runs a role is chosen per workstation. The profiles are in the commi
 ignores. `leitwerk model-profile` shows the active profile and the effective roles.
 `leitwerk model-profile <name>` selects a profile from the next run, `--none` returns to the
 project `roles.toml`, `--list` lists the profiles. The human decides the profile. Do not edit
-`roles.toml` to change a model. A profile must keep the implementer on a different model than the
-reviewer and the test authors, and `leitwerk validate` checks every profile. When a run stops with
-exit code 3 and prints `Switch with: leitwerk model-profile <name>`, tell the human, then switch
-and run again.
+`roles.toml` to change a model. Each profile must set adapter, model, and effort for every project
+role and keep the implementer on a different model than the reviewer and test authors.
+`leitwerk validate` checks every role in every profile. Profiles do not inherit from each other or
+name fallback profiles. When a run stops with exit code 3, it stays paused. The user can inspect
+profiles with
+`leitwerk model-profile --list` and select one explicitly. Built-in profiles include
+`balanced-claude-openai`, `balanced-openai-gemini`,
+`openai-heavy`, `claude-heavy`, `openai-only`, `claude-only`, and `cheap`.
 
 ## Project changes to managed files
 
@@ -212,8 +216,8 @@ Rules:
 - 0: success.
 - 1: error. Read the message and fix the cause.
 - 2: HALT. A human decision is needed (see above).
-- 3: PAUSED, provider quota or rate limit. Wait for the reset. Do not retry in a loop.
-  Tell the human, and try again later.
+- 3: PAUSED, provider quota or rate limit. Wait for the reset or choose a profile explicitly.
+  Leitwerk does not switch profiles or retry the role automatically.
 - 4: PAUSED, expired login. Run `leitwerk auth-agy` or `leitwerk auth-claude`.
 - 5: DECISION, review round limit reached with blockers left (label `gate:decision`). See
   "Handle gate:decision" and run `leitwerk decide`.
