@@ -25,7 +25,7 @@ from leitwerk.adapters import (
     get_adapter,
     strictify_schema_for_openai,
 )
-from leitwerk.autopilot import run_autopilot, update_flight_config
+from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
 from leitwerk.config import (
     factory_state_dir,
     find_repo_root,
@@ -71,6 +71,7 @@ from leitwerk.implementation import (
     run_implementation_checks,
 )
 from leitwerk.inlinereview import publish_review
+from leitwerk.journal import append_entry, read_entries
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
     ReviewGate,
@@ -174,6 +175,7 @@ from leitwerk.status import (
     format_status_text,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
+from leitwerk.workmode import get_work_mode, set_work_mode
 from leitwerk.worktree import WorktreeError, ticket_worktree
 
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
@@ -1732,6 +1734,8 @@ def ticket(
     Exit codes: 0 approved, 1 error, 2 HALT, 3 quota pause, 4 auth pause, 5 review round limit
     reached with blockers left (label gate:decision, PR stays open for the operator).
     """
+    if not dry_run and not no_github:
+        _check_owner(_root(repo_root), issue)
     _run_ticket(
         issue,
         dry_run=dry_run,
@@ -2587,6 +2591,7 @@ def decide(
             err=True,
         )
         raise typer.Exit(code=1)
+    _check_owner(root, issue)
     try:
         pr_url, blockers = load_decision(root, issue)
     except RuntimeError as exc:
@@ -2720,6 +2725,8 @@ def status(
     """Show current phase, HLR/REQ/slice progress, KPIs, and the single next recommended command."""
     root = _root(repo_root)
     snap = collect_project_snapshot(root, include_github=not offline)
+    typer.echo(f"Work mode: {get_work_mode(root)} (project-wide status below)")
+    typer.echo("Preview your assigned work with: leitwerk fly --dry-run")
     typer.echo(format_status_text(snap))
     if sync_github:
         try:
@@ -2940,6 +2947,72 @@ def runtime(
         )
 
 
+def _check_owner(root: Path, issue: str) -> None:
+    try:
+        denial = check_issue_work_mode(root, issue)
+    except (ValueError, RuntimeError) as exc:
+        denial = str(exc)
+    if denial:
+        typer.echo(f"ERROR: {denial}", err=True)
+        raise typer.Exit(code=1)
+
+
+@app.command("work-mode")
+def work_mode(
+    mode: Annotated[str | None, typer.Argument(help="individual (default) or all")] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Inspect or set the local scope for ticket ownership, independent of flight level."""
+    root = _root(repo_root)
+    try:
+        if mode is not None:
+            set_work_mode(root, mode)
+        typer.echo(f"Work mode: {get_work_mode(root)}")
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+
+@app.command()
+def journal(
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
+    work: Annotated[str | None, typer.Option("--work")] = None,
+    result: Annotated[str | None, typer.Option("--result")] = None,
+    next_step: Annotated[str | None, typer.Option("--next")] = None,
+    blockers: Annotated[str | None, typer.Option("--blockers")] = None,
+    limit: Annotated[int, typer.Option("--last", min=1)] = 3,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Read the last three handoffs or append one checkpoint to the shared journal."""
+    root = _root(repo_root)
+    try:
+        if all(v is None for v in (goal, work, result, next_step, blockers)):
+            entries = read_entries(root, limit)
+            if not entries:
+                typer.echo("No journal entries yet.")
+            for entry in entries:
+                typer.echo(json.dumps(entry, ensure_ascii=False, indent=2))
+            return
+        if not (
+            goal
+            and goal.strip()
+            and work
+            and work.strip()
+            and result
+            and result.strip()
+            and next_step
+            and next_step.strip()
+        ):
+            raise ValueError("Provide --goal, --work, --result and --next together.")
+        append_entry(
+            root, goal=goal, work=work, result=result, next_step=next_step, blockers=blockers or ""
+        )
+        typer.echo("Appended a checkpoint to .leitwerk/orchestrator.jsonl.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
 @app.command("flight-level")
 def flight_level_cmd(
     level: Annotated[
@@ -3040,6 +3113,8 @@ def fly(
 
     if report.dry_run:
         typer.echo(f"DRY-RUN flight plan (level={report.level}):")
+        for note in report.notes:
+            typer.echo(note)
         if not report.waves_planned:
             typer.echo("  No runnable open slices found.")
         for idx, wave in enumerate(report.waves_planned, start=1):

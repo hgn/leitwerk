@@ -15,6 +15,7 @@ from leitwerk.config import ensure_usage_table, factory_state_dir, remove_family
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
+from leitwerk.journal import ensure_journal_files
 from leitwerk.mergegate import apply_protection, default_branch
 from leitwerk.modelprofile import GITIGNORE_LINE
 from leitwerk.models import (
@@ -121,6 +122,15 @@ def _render_template(src: Path, tokens: dict[str, str]) -> bytes:
     for key, val in tokens.items():
         text = text.replace(f"{{{{{key}}}}}", val)
     return text.encode("utf-8")
+
+
+def _ensure_operator_journal(root: Path, report: ScaffoldReport) -> None:
+    has_attributes = (root / ".gitattributes").is_file()
+    for path in ensure_journal_files(root):
+        if path == ".gitattributes" and has_attributes:
+            report.updated.append(path)
+        else:
+            report.created.append(path)
 
 
 def _ensure_local_ignored(root: Path, report: ScaffoldReport) -> None:
@@ -367,6 +377,7 @@ def init_project(
 
     _ensure_claude_symlink(root, report, managed_hashes)
     _ensure_local_ignored(root, report)
+    _ensure_operator_journal(root, report)
 
     # Ensure budgets.toml reflects the requested runtime even when re-running init.
     if ".leitwerk/config/budgets.toml" in report.skipped_existing:
@@ -574,6 +585,7 @@ def upgrade_project(
 
     _ensure_claude_symlink(root, report, new_hashes)
     _ensure_local_ignored(root, report)
+    _ensure_operator_journal(root, report)
 
     # Seed newly introduced project-owned templates for repos upgraded from earlier versions.
     for src_rel, dst_rel in (

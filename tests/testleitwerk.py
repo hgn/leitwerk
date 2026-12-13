@@ -155,6 +155,7 @@ def _git_init_repo(target: Path) -> None:
 @pytest.fixture(autouse=True)
 def no_network_gh(monkeypatch: pytest.MonkeyPatch) -> None:
     """Modules that call gh through their own name must never reach the network in tests."""
+    monkeypatch.setattr("leitwerk.cli.check_issue_work_mode", lambda root, issue: None)
 
     def refuse(args: list[str], cwd: Path, **_kw: object) -> GhResult:
         return GhResult(ok=False, stdout="", stderr="gh disabled in tests")
@@ -1228,6 +1229,9 @@ def test_autopilot_dag_path_disjoint_and_wave_planning() -> None:
 
 
 def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: Path) -> None:
+    from leitwerk.workmode import set_work_mode
+
+    set_work_mode(demo_project, "all")
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
         ["git", "-C", str(demo_project), "commit", "-s", "-m", "chore: seed repo"],
@@ -5195,7 +5199,7 @@ def test_ticket_subprocess_carries_profile_from_main_repo(
     update_flight_config(demo_project, level="queue", max_parallel=1, auto_merge=False)
     monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
     local = demo_project / ".leitwerk/local.toml"
-    local.write_text('model_profile = "openai-only"\n', encoding="utf-8")
+    local.write_text('model_profile = "openai-only"\nwork_mode = "all"\n', encoding="utf-8")
     seen: list[tuple[Path, dict[str, str]]] = []
 
     real_run = subprocess.run
@@ -5221,6 +5225,7 @@ def test_ticket_subprocess_carries_profile_from_main_repo(
     for cwd, env in ticket_runs:
         assert not (cwd / ".leitwerk/local.toml").exists()
         assert env["LEITWERK_MODEL_PROFILE"] == "openai-only"
+        assert env["LEITWERK_WORK_MODE"] == "all"
 
 
 def _block_card(project: Path, name: str) -> Path:

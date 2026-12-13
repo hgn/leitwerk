@@ -658,6 +658,8 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 
 ---
 
+For multiple contributors, see [chapter 14](#14-sharing-a-project-and-handing-off-work).
+
 ## 9. Visibility, Project Status, and KPIs
 
 A **Feature Slice** is one ticket that delivers a small feature end to end, through all layers, so it can be tested and merged on its own. See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. The cache hit rate is cached input divided by all input (uncached plus cached); runs recorded before cache tracking show n/a. Cost is only tracked for adapters that report it (Codex reports none):
@@ -919,3 +921,98 @@ Ponytail aims at one person who wants a finished, lean PR with little setup. Lei
 project that needs traceable proof that the code meets a contract, with independent checks
 that do not depend on the model that wrote the code. Use Ponytail for quick work in an existing
 repo. Use Leitwerk when the spec, the audit trail and independent verification matter.
+
+## 14. Sharing a project and handing off work
+
+Start with one operator when possible. A single operator can run a queue or use
+`fleet` to spread independent tickets across several agent worktrees. When two
+people need to steer different features, each can use a separate clone and their
+own GitHub account. Agree on a single assignee per ticket before starting.
+
+```mermaid
+flowchart TD
+    P["Shared project · frozen requirements and GitHub issues"]
+    P --> A["Alice · individual · queue"]
+    P --> B["Ben · individual · fleet"]
+    A --> X["#21 · Alice · workspace picker"]
+    B --> Y["#22 · Ben · export"]
+    B --> Z["#23 · Ben · keyboard navigation"]
+    X --> R["Independent review and CI per PR"]
+    Y --> R
+    Z --> R
+    R --> M["Shared main and operator journal"]
+    M -. "after #21 merges" .-> D["#24 · Ben · reopen workspace"]
+```
+
+### Choose the tickets you work on
+
+Work mode determines **whose tickets** to run. Flight level determines **how
+many run at once**. Work mode lives in the ignored `.leitwerk/local.toml` of
+each checkout. Switching it does not change anyone else's settings on GitHub.
+
+| Work mode | Eligible tickets |
+| --- | --- |
+| `individual` (default) | Tickets assigned to your authenticated GitHub login. For unassigned tickets, the issue author is the fallback owner. |
+| `all` | Tickets from any owner. Dependencies, gates, reviews and branch protection still apply. |
+
+`leitwerk create-issues` assigns new slices to the creator. To hand a ticket to a
+colleague, replace the assignee on GitHub. Multiple assignees make a ticket
+eligible for each of them. Use `gh api user --jq .login` to check your account.
+Your Linux username can differ from your GitHub login.
+
+```sh
+leitwerk work-mode
+leitwerk flight-level
+leitwerk fly --dry-run
+```
+
+The project status covers the whole team. Use the dry run for your own execution
+plan. In the example, Ben can start #22 and #23 while Alice works on #21. His
+ticket #24 waits for #21. Record this dependency with the upstream slice slug
+under **Dependencies**. Keep dependent tickets in the same milestone when
+filtering a flight by milestone.
+
+If Alice is away, agree who will take over. Check for an existing branch, open
+PR and active worker first. For one ticket, reassign it. To cover the whole queue
+temporarily, preview all owners and run one wave before restoring the default.
+
+```sh
+leitwerk work-mode all
+leitwerk fly --dry-run
+leitwerk fly --once --stop-on-halt
+leitwerk work-mode individual
+```
+
+The setting persists until you change it. Restore it even after a failed run.
+Ownership is a scheduling convention. Separate operators can still start the
+same ticket or make overlapping changes. Check assignees, active PRs and write
+paths together. If changes overlap, agree on the merge order, update the second
+branch and repeat the affected tests and review.
+
+### Leave the next operator a useful starting point
+
+`leitwerk init` creates `.leitwerk/orchestrator.jsonl`. Existing projects receive it
+through `leitwerk upgrade`. At session start, read `AGENTS.md`, run `leitwerk status`
+and `leitwerk guide`, then use `leitwerk journal` to read the last three entries.
+Check the current branch, issues, PRs and local settings before continuing.
+
+Append a checkpoint when a phase ends, a decision changes the plan, work is
+blocked or another operator takes over. Include issue numbers, evidence and a
+specific next action. One example after the first merge is
+
+```sh
+leitwerk journal \
+  --goal "Let users reopen a workspace from the picker" \
+  --work "Merged #21 via PR #31. Verified the picker with both sample projects." \
+  --result "CI passed. The picker returns the selected manifest." \
+  --next "Ben can start #24 after fetching main. Check cancellation first." \
+  --blockers "Native keyboard testing is still pending."
+```
+
+The command records the operator, UTC time, Git revision, branch and active modes.
+Commit the journal through the normal branch and PR workflow so colleagues can
+read it after fetching. Keep secrets, raw run output and personal data out.
+Correct an earlier entry by appending another. Each entry occupies one line.
+The `merge=union` rule in `.gitattributes` keeps independent additions when
+branches merge. Git may combine them in a different order from their timestamps.
+Use `leitwerk journal --last 10` when parallel work needs more context.

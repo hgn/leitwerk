@@ -4,7 +4,7 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 
 ## Operator (interactive agent that runs Leitwerk for the human)
 - You are the operator. The human decides and merges. You run the commands.
-- First run `leitwerk status`. State lives in GitHub issues, PRs and files, never in chat or a state file.
+- First run `leitwerk status`. Project state lives in GitHub and project files, never in chat.
 - Run `leitwerk guide` once per session. It is the workflow handbook.
 - Drive all work through Leitwerk roles. Never write implementation code yourself (Author != Verifier != Merger).
 - Never merge a PR.
@@ -22,6 +22,18 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 <!-- leitwerk:project-begin -->
 <!-- leitwerk:project-end -->
 
+## Operator journal
+- Run `leitwerk journal` at session start. Read only the last three entries by default.
+- Check the named issues, PRs and current branch before resuming. GitHub and Git are authoritative.
+- At handoff, a blocker or major progress, append one checkpoint with
+  `leitwerk journal --goal ... --work ... --result ... --next ... [--blockers ...]`.
+- Include issue numbers, evidence, remaining blockers and a concrete next action. No raw logs or secrets.
+- Append corrections. Never rewrite history. Commit `.leitwerk/orchestrator.jsonl` through the PR workflow.
+- Check `.leitwerk/local.toml` work mode with `leitwerk work-mode`. In `individual` mode, do
+  work for the authenticated operator only. `all` mode is reserved for an explicit human choice.
+- Compare the live phase, flight level, runtime, work mode and model profile with the user's
+  request before starting work. Do not silently change these settings.
+
 ## Conflict Precedence
 `specs/hlr.yaml` > `specs/requirements.yaml` > `specs/adr/` > `specs/spec.md` > GitHub Issue > Plan.
 
@@ -37,24 +49,11 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 7. **Targeted double fix.** Every escaped defect requires an implementation regression test and escape analysis; change shared rules only when analysis proves a shared process or harness gap.
 
 ## Standard Commands
-- Check project status: `leitwerk status`
-- Open the HTML status report (progress, board, traceability, KPIs): `leitwerk dashboard --open`
-- Bootstrap stack skills: `leitwerk bootstrap-skills`
-- Select execution runtime (`podman` / `bwrap` / `unboxed`): `leitwerk runtime`
-- Pilot exit gate (full review of main, required before `maintain`): `leitwerk gate pilot-exit`
-- Show or switch the project phase (`pilot` / `maintain`): `leitwerk phase`
-- Show or switch your model profile (per workstation, not committed): `leitwerk model-profile`
-- Set or inspect flight level (`manual` / `queue` / `fleet`): `leitwerk flight-level`
-- Run DAG queue or parallel fleet: `leitwerk fly --dry-run`
-- Build layered project containers: `leitwerk build-containers`
-- Run polyglot implementation checks: `leitwerk implementation-check --in-container`
-- Run fast-track bugfix/maintenance task: `leitwerk task "Short task description"`
-- Run architectural fitness and secret checks: `leitwerk fitness`
-- List deliberate shortcuts (`shortcut:` code comments): `leitwerk debt`
-- Validate repo: `leitwerk validate`
-- Run factory selftest: `leitwerk selftest`
-- Check host setup: `leitwerk doctor`
-- Upgrade factory shell: `leitwerk upgrade`
+- Inspect `leitwerk status`, `leitwerk dashboard --open` and `leitwerk fly --dry-run`.
+- Check `leitwerk phase`, `leitwerk runtime`, `leitwerk model-profile` and `leitwerk flight-level`.
+- Use `leitwerk doctor`, `leitwerk bootstrap-skills`, `leitwerk build-containers` and `leitwerk upgrade`.
+- Run `leitwerk validate`, `leitwerk fitness`, `leitwerk selftest` and `leitwerk implementation-check --in-container`.
+- Check `leitwerk debt` before `leitwerk gate pilot-exit`. Use `leitwerk task "description"` for fast-track fixes.
 
 ## References
 - Leitwerk guide: https://github.com/hgn/leitwerk

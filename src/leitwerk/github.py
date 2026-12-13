@@ -62,6 +62,43 @@ def _run_gh(args: list[str], cwd: Path, *, input_text: str | None = None) -> GhR
     return GhResult(ok=proc.returncode == 0, stdout=proc.stdout, stderr=proc.stderr)
 
 
+def get_authenticated_login(repo_root: Path) -> str:
+    """Return the active GitHub CLI user's login, failing closed when unavailable."""
+    res = _run_gh(["api", "user"], cwd=repo_root)
+    if not res.ok:
+        detail = res.stderr.strip() or "GitHub CLI authentication is unavailable."
+        raise RuntimeError(f"Cannot determine the authenticated GitHub user: {detail}")
+    try:
+        login = str(json.loads(res.stdout).get("login", "")).strip()
+    except (json.JSONDecodeError, AttributeError) as exc:
+        raise RuntimeError(
+            "Cannot determine the authenticated GitHub user: invalid response."
+        ) from exc
+    if not login:
+        raise RuntimeError("Cannot determine the authenticated GitHub user: login is missing.")
+    return login
+
+
+def fetch_issue_ownership(repo_root: Path, issue_number: str) -> dict[str, Any]:
+    """Return assignee logins and author login for one issue."""
+    res = _run_gh(
+        ["issue", "view", str(issue_number), "--json", "number,body,assignees,author,milestone"],
+        cwd=repo_root,
+    )
+    if not res.ok:
+        detail = res.stderr.strip() or "GitHub CLI could not read the issue."
+        raise RuntimeError(f"Cannot read ownership for issue #{issue_number}: {detail}")
+    try:
+        data = json.loads(res.stdout)
+        if not isinstance(data, dict) or str(data.get("number")) != str(issue_number):
+            raise ValueError("Unexpected issue")
+    except ValueError as exc:
+        raise RuntimeError(
+            f"Cannot read ownership for issue #{issue_number}: invalid response."
+        ) from exc
+    return data
+
+
 def init_github_labels(repo_root: Path) -> list[str]:
     errors: list[str] = []
     for name, color, desc in FACTORY_LABELS:
@@ -308,6 +345,8 @@ def create_slice_issues(
                 "type:slice,status:open",
                 "--milestone",
                 milestone,
+                "--assignee",
+                "@me",
                 "--body",
                 body,
             ],

@@ -3,8 +3,13 @@
 You are the operator. A human talks to you. You run Leitwerk on the human's behalf.
 The human decides and merges. You never merge.
 
-State is in GitHub issues, PRs and files. It is never in chat and never in a state file.
-At the start of each session run `leitwerk status`. Then follow the loop below.
+Project state is in GitHub issues, PRs and files. It is never in chat. The operator journal is
+`.leitwerk/orchestrator.jsonl`. At the start of each session run `leitwerk status` and
+`leitwerk journal` to see the last three checkpoints. Verify current modes and GitHub state.
+Append after a phase change or handoff. Commit entries through the PR workflow. Omit secrets.
+Use `leitwerk work-mode` to inspect ticket scope. In the default `individual` mode, assignees
+take precedence over the issue author. Use `all` only for an agreed takeover. Restore
+`individual` afterwards. Always preview the queue with `leitwerk fly --dry-run`.
 
 ## The loop
 
