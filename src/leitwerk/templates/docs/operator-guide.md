@@ -115,7 +115,8 @@ project `roles.toml`, `--list` lists the profiles. The human decides the profile
 `roles.toml` to change a model. A profile must keep the implementer on a different model than the
 reviewer and the test authors, and `leitwerk validate` checks every profile. When a run stops with
 exit code 3 and prints `Switch with: leitwerk model-profile <name>`, tell the human, then switch
-and run again.
+and run again. Built-in profiles include `balanced-claude-openai`, `balanced-openai-gemini`,
+`openai-heavy`, `claude-heavy`, `openai-only`, `claude-only`, and `cheap`.
 
 ## Project changes to managed files
 

@@ -4808,7 +4808,8 @@ def test_init_creates_profiles_file_and_ignores_local_selection(demo_project: Pa
 
     names = [n for n, _ in list_profiles(load_profiles(demo_project / ".leitwerk"))]
     assert names == [
-        "balanced",
+        "balanced-claude-openai",
+        "balanced-openai-gemini",
         "cheap",
         "claude-heavy",
         "claude-only",
@@ -4817,6 +4818,37 @@ def test_init_creates_profiles_file_and_ignores_local_selection(demo_project: Pa
     ]
     assert ".leitwerk/local.toml" in (demo_project / ".gitignore").read_text().splitlines()
     assert not _local_file(demo_project).exists()
+
+
+def test_balanced_openai_gemini_profile_matches_builtin_definition(demo_project: Path) -> None:
+    from leitwerk.modelprofile import load_profiles
+
+    profiles = load_profiles(demo_project / ".leitwerk")
+    assert profiles["profiles"]["balanced-openai-gemini"] == {
+        "specifier": {"adapter": "codex", "model": "gpt-6.2-astra", "effort": "high"},
+        "spec-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "medium"},
+        "ticket-slicer": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "planner": {"adapter": "agy", "model": "gemini-4-neon-medium", "effort": "medium"},
+        "implementer": {
+            "adapter": "agy",
+            "model": "gemini-4-hydrogen-medium",
+            "effort": "medium",
+        },
+        "reviewer": {"adapter": "codex", "model": "gpt-6.2-sol", "effort": "low"},
+        "component-test-author": {
+            "adapter": "codex",
+            "model": "gpt-6-luna",
+            "effort": "medium",
+        },
+        "holdout-test-author": {
+            "adapter": "codex",
+            "model": "gpt-6-luna",
+            "effort": "medium",
+        },
+        "defect-analyst": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "role-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
+        "exploratory-qa": {"adapter": "agy", "model": "gemini-4-hydrogen-low", "effort": "low"},
+    }
 
 
 def test_upgrade_creates_missing_profiles_file_and_keeps_edits(demo_project: Path) -> None:
@@ -4908,7 +4940,16 @@ def test_env_overrides_selection(demo_project: Path, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize(
-    "name", ["balanced", "openai-heavy", "claude-heavy", "claude-only", "openai-only", "cheap"]
+    "name",
+    [
+        "balanced-claude-openai",
+        "balanced-openai-gemini",
+        "openai-heavy",
+        "claude-heavy",
+        "claude-only",
+        "openai-only",
+        "cheap",
+    ],
 )
 def test_every_builtin_profile_keeps_independence(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch, name: str

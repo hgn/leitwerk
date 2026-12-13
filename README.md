@@ -345,16 +345,25 @@ is missing and never touch it again, so your edits stay. They also add `.leitwer
 may name only some roles. `inherits` takes the roles of another profile (a cycle is an error).
 Roles that a profile does not name keep the `roles.toml` values.
 
-The six built-in profiles:
+Choose from seven built-in profiles.
 
 | Profile | Purpose |
 | :--- | :--- |
-| `balanced` | Both providers: Claude implements, Codex reviews, writes tests and plans |
+| `balanced-claude-openai` | Claude implements, Codex reviews, writes tests and plans |
+| `balanced-openai-gemini` | Gemini plans and implements, Codex writes specifications, tests and reviews |
 | `openai-heavy` | Mostly Codex (implementer, planner, slicer); Claude reviews and writes tests where it helps |
 | `claude-heavy` | Mostly Claude; Codex reviews, audits specs and writes tests |
 | `claude-only` | A single provider for users with one budget: Claude, with Sonnet and Opus as the two models |
 | `openai-only` | A single provider for users with one budget: Codex, with `gpt-6.2-sol` and `gpt-6.2-astra` |
 | `cheap` | The smallest sensible models per provider |
+
+Existing projects keep their committed `.leitwerk/config/model-profiles.toml` during upgrades.
+To adopt the renamed profile, update that file's `[profiles.balanced]` table to
+`[profiles.balanced-claude-openai]` and change `inherits = "balanced"` to
+`inherits = "balanced-claude-openai"` where needed. Change any workstation selection from
+`model_profile = "balanced"` or `LEITWERK_MODEL_PROFILE=balanced` to
+`balanced-claude-openai`. Add the `balanced-openai-gemini` table from the template if you want to
+use it.
 
 The file as `leitwerk init` writes it, with a personal profile of one team member added at the end:
 
@@ -369,10 +378,10 @@ The file as `leitwerk init` writes it, with a personal profile of one team membe
 # Author and verifier of a pair must run different models. One provider is enough.
 # `inherits` takes the roles of another profile. `fallback` names the profile to switch to
 # when the provider quota runs out.
-# balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
+# balanced-claude-openai: both providers. xxx-heavy: mostly one provider, mixed where it helps.
 # xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
 
-[profiles.balanced]
+[profiles.balanced-claude-openai]
 specifier = { adapter = "claude", model = "opus" }
 spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
 ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol" }
@@ -382,8 +391,21 @@ reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
 component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
 holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
 
+[profiles.balanced-openai-gemini]
+specifier = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
+spec-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+ticket-slicer = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+planner = { adapter = "agy", model = "gemini-4-neon-medium", effort = "medium" }
+implementer = { adapter = "agy", model = "gemini-4-hydrogen-medium", effort = "medium" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "low" }
+component-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+holdout-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+defect-analyst = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+role-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+exploratory-qa = { adapter = "agy", model = "gemini-4-hydrogen-low", effort = "low" }
+
 [profiles.openai-heavy]
-inherits = "balanced"
+inherits = "balanced-claude-openai"
 fallback = "claude-heavy"
 implementer = { adapter = "codex", model = "gpt-6.2-sol" }
 reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
@@ -455,11 +477,12 @@ Commands:
 
 ```console
 $ leitwerk model-profile --list
-  balanced            8 roles (claude 2, codex 6)
+  balanced-claude-openai 8 roles (claude 2, codex 6)
+  balanced-openai-gemini 11 roles (agy 3, codex 8)
   cheap               11 roles (claude 7, codex 4)
   claude-heavy        11 roles (claude 7, codex 4); fallback openai-heavy
 * claude-only         11 roles (claude 11); fallback openai-only
-  openai-heavy        8 roles (claude 4, codex 4); inherits balanced; fallback claude-heavy
+  openai-heavy        8 roles (claude 4, codex 4); inherits balanced-claude-openai; fallback claude-heavy
   openai-only         11 roles (codex 11); fallback claude-only
   paul-openai-heavy   8 roles (claude 4, codex 4); inherits openai-heavy
 

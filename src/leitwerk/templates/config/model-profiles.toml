@@ -7,10 +7,10 @@
 # Author and verifier of a pair must run different models. One provider is enough.
 # `inherits` takes the roles of another profile. `fallback` names the profile to switch to
 # when the provider quota runs out.
-# balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
+# balanced-claude-openai: both providers. xxx-heavy: mostly one provider, mixed where it helps.
 # xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
 
-[profiles.balanced]
+[profiles.balanced-claude-openai]
 specifier = { adapter = "claude", model = "opus" }
 spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
 ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol" }
@@ -20,8 +20,21 @@ reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
 component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
 holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
 
+[profiles.balanced-openai-gemini]
+specifier = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
+spec-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+ticket-slicer = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+planner = { adapter = "agy", model = "gemini-4-neon-medium", effort = "medium" }
+implementer = { adapter = "agy", model = "gemini-4-hydrogen-medium", effort = "medium" }
+reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "low" }
+component-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+holdout-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
+defect-analyst = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+role-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
+exploratory-qa = { adapter = "agy", model = "gemini-4-hydrogen-low", effort = "low" }
+
 [profiles.openai-heavy]
-inherits = "balanced"
+inherits = "balanced-claude-openai"
 fallback = "claude-heavy"
 implementer = { adapter = "codex", model = "gpt-6.2-sol" }
 reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
