@@ -137,7 +137,6 @@ def test_gate_skips_when_runtime_is_missing(
     [
         (125, "Error: image not known"),
         (1, "some podman noise without any stage marker"),
-        (127, "==> [build] cargo build\nexec: cargo: not found"),
     ],
 )
 def test_gate_treats_launch_failures_as_unavailable(tmp_path: Path, code: int, output: str) -> None:
@@ -182,4 +181,37 @@ def test_gate_gives_up_when_image_build_does_not_help(tmp_path: Path) -> None:
 
 def test_gate_skips_without_commands(tmp_path: Path) -> None:
     result, _, _ = _gate(tmp_path, [_report(True, skipped=True)])
+    assert result.status == "skipped"
+
+
+def test_stage_exiting_127_is_a_real_failure(tmp_path: Path) -> None:
+    report = ImplementationCheckReport(
+        ok=False,
+        skipped=False,
+        mode="container:podman",
+        steps=[CommandStepResult("build", ["podman"], 127, 1.0)],
+        output="==> [build] cargo build\nexec: cargo: not found",
+    )
+    result, fixes, _ = _gate(tmp_path, [report])
+    assert result.status == "failed"
+    assert len(fixes) == 2
+
+
+def test_image_is_rebuilt_only_once_across_fix_rounds(tmp_path: Path) -> None:
+    missing = ImplementationCheckReport(
+        ok=False,
+        skipped=False,
+        mode="container:podman",
+        steps=[CommandStepResult("build", ["podman"], 125, 1.0)],
+        output="Error: image not known",
+    )
+    _, _, calls = _gate(tmp_path, [missing, _report(False), _report(False), _report(True)])
+    assert [c["build_image"] for c in calls] == [False, True, False, False]
+
+
+def test_missing_containerfile_is_unavailable(tmp_path: Path) -> None:
+    def check(_root: Path, **_kw: object) -> ImplementationCheckReport:
+        raise FileNotFoundError("Containerfile.verify")
+
+    result = run_local_verify(tmp_path, max_fix_rounds=2, request_fix=lambda *_a: None, check=check)
     assert result.status == "skipped"

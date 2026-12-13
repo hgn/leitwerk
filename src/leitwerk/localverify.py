@@ -19,8 +19,6 @@ from leitwerk.logexcerpt import build_excerpt, failing_stage
 CheckRunner = Callable[..., ImplementationCheckReport]
 
 
-# podman/docker exit codes for "could not run the container or the command".
-_LAUNCH_FAILURE_CODES = (125, 126, 127)
 _MISSING_IMAGE = re.compile(r"image|manifest unknown|not known", re.IGNORECASE)
 
 
@@ -64,16 +62,18 @@ def run_local_verify(
     """
     rounds = 0
     build_tried = False
+    build_next = False  # one-shot: only the retry after a missing image rebuilds
     while True:
+        build_now, build_next = build_next, False
         try:
             report = check(
                 root,
                 stages=CI_STAGES,
                 in_container=True,
                 capture_output=True,
-                build_image=build_tried,
+                build_image=build_now,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             return _unavailable(f"container checks unavailable: {exc}", rounds)
         if report.skipped:
             return _unavailable("no implementation commands configured", rounds)
@@ -85,10 +85,10 @@ def run_local_verify(
 
         stage = failing_stage(report.output)
         code = report.steps[0].returncode if report.steps else 1
-        if not stage or code in _LAUNCH_FAILURE_CODES:
+        if not stage:
             # The container never ran the project commands, so the code is not to blame.
             if not build_tried and _MISSING_IMAGE.search(report.output):
-                build_tried = True
+                build_tried = build_next = True
                 print("Local verify image is missing; building it once.", file=sys.stderr)
                 continue
             lines = [ln.strip() for ln in report.output.splitlines() if ln.strip()]
