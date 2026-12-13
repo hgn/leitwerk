@@ -54,8 +54,8 @@ def load_decision(root: Path, issue: str) -> tuple[str, list[dict[str, object]]]
         blockers = parse_blockers(pr_view.get("comments", []), issue)
     if blockers is None:
         blockers = parse_blockers(view.get("comments", []), issue)
-    if not blockers:
-        raise RuntimeError(f"no trusted gate-decision marker with blockers found for #{issue}.")
+    if blockers is None:
+        raise RuntimeError(f"no trusted gate-decision marker found for #{issue}.")
     return pr_url, blockers
 
 

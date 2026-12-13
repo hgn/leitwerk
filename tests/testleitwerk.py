@@ -4502,6 +4502,49 @@ def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
     assert "still requests changes" in res.output
 
 
+@pytest.mark.parametrize("new_finding", [False, True])
+def test_decide_defer_confirms_empty_gate(
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv, new_finding: bool
+) -> None:
+    gh, branches, project = decide_env
+    gh.pr_comments.append({"authorAssociation": "OWNER", "body": github_marker("5", [])})
+    prompts: list[str] = []
+
+    def fake_execute(
+        _root: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        assert role == "reviewer"
+        prompts.append(prompt)
+        findings = [FOLLOWUP_FINDINGS[0]] if new_finding else []
+        return {"status": "ok", "findings": findings}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    res = _decide(project, "defer")
+    assert res.exit_code == 0, res.output
+    assert branches == ["5"]
+    (prompt,) = prompts
+    assert "Confirmation review for issue #5" in prompt
+    assert "no remaining blockers" in prompt
+    created = gh.called("issue", "create")
+    assert len(created) == int(new_finding)
+    if new_finding:
+        (create,) = created
+        assert "### F1:" in create[create.index("--body") + 1]
+    assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
+    assert ["pr", "edit", "https://x/pull/9", "--remove-label", "gate:decision"] in gh.calls
+    assert "confirmed by the reviewer" in res.output
+
+
+def test_decide_fix_reports_nothing_to_fix_for_empty_gate(decide_env: DecideEnv) -> None:
+    gh, branches, project = decide_env
+    gh.pr_comments[0]["body"] = github_marker("5", [])
+    res = _decide(project, "fix")
+    assert res.exit_code == 0, res.output
+    assert "Nothing to fix" in res.output
+    assert branches == []
+    assert not gh.called("issue", "edit")
+
+
 def test_decide_defer_is_refused_in_maintain(decide_env: DecideEnv) -> None:
     gh, _b, project = decide_env
     _set_budget_phase(project, "maintain")
@@ -4520,6 +4563,8 @@ def test_decide_refuses_when_nothing_to_decide(decide_env: DecideEnv, what: str)
         gh.pr_comments[0]["authorAssociation"] = "NONE"
     res = _decide(project, "nonsense" if what == "bad-action" else "fix")
     assert res.exit_code == 1
+    if what == "untrusted":
+        assert "no trusted gate-decision marker found" in res.output
     assert not gh.called("issue", "edit")
 
 
@@ -6520,12 +6565,20 @@ def test_publish_review_survives_gh_failures(
     assert "boom" in capsys.readouterr().err
 
 
-def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
-    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+@pytest.mark.parametrize("severity", ["blocker", "minor", None])
+def test_ticket_approves_at_round_limit_without_in_diff_blockers(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path, severity: str | None
 ) -> None:
     gh = ReviewGh()
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
     _patch_ticket_github(monkeypatch, tmp_path)
+    _git(demo_project, "add", "--all")
+    _git(demo_project, "commit", "-qm", "Set up demo")
+    _git(demo_project, "branch", "ticket/gh-42")
+    gate = FakeGh(demo_project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", gate)
+    marked: list[str] = []
+    monkeypatch.setattr("leitwerk.cli.mark_gate_decision", lambda *_a, **_kw: marked.append("gate"))
     filed: list[list[dict[str, object]]] = []
 
     def file_followups(
@@ -6537,27 +6590,41 @@ def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
     monkeypatch.setattr("leitwerk.cli.file_review_followups", file_followups)
     roles: list[str] = []
 
-    def fake_execute(
+    def fake_run_role(
         _r: Path, role: str, _prompt: str, **_kw: object
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles.append(role)
         if role == "reviewer":
-            findings = [_finding("F1", "implementation/elsewhere.py:5")]
+            findings = []
+            if roles.count("reviewer") == 1:
+                findings = [_finding("F1", "implementation/a.py:3")]
+            elif severity is not None:
+                findings = [_finding("F2", "implementation/elsewhere.py:5", severity)]
             return (
-                {"status": "changes_requested", "summary": "x", "findings": findings},
+                {**APPROVED, "status": "changes_requested", "findings": findings},
                 [],
                 UsageMetrics(),
             )
         return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
 
-    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     res = CliRunner().invoke(
         cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
     )
     assert res.exit_code == 0, res.output
-    assert roles.count("reviewer") == 1
-    assert [f["severity"] for f in filed[0]] == ["minor"]
-    assert len(gh.reviews()) == 1
+    assert roles.count("reviewer") == 2
+    assert marked == []
+    assert [state for _, state, _ in gate.statuses()] == [
+        "pending",
+        "failure",
+        "pending",
+        "success",
+    ]
+    if severity is None:
+        assert filed == []
+    else:
+        (followups,) = filed
+        assert [(f["id"], f["severity"]) for f in followups] == [("F2", "minor")]
 
 
 def test_followups_comment_on_an_open_issue_with_the_same_location_or_rule(

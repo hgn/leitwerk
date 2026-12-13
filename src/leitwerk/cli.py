@@ -1302,6 +1302,8 @@ def _execute_role(
     holdout_root: Path | None = None,
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
+    review_pr: str | None = None,
+    at_round_limit: bool = False,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
     """Run one role; reviewer runs also publish the leitwerk/review commit status."""
     if role != "reviewer" or dry_run:
@@ -1319,7 +1321,7 @@ def _execute_role(
     model = f"{reviewer_cfg.adapter}/{reviewer_cfg.model}" if reviewer_cfg else "unknown"
     gate = ReviewGate.start(root, model)
     try:
-        result = _run_role(
+        payload, changed, usage = _run_role(
             root,
             role,
             prompt,
@@ -1329,11 +1331,23 @@ def _execute_role(
             dry_run=dry_run,
             runtime_override=runtime_override,
         )
+        if review_pr and payload.get("status") in {"ok", "changes_requested"}:
+            payload = publish_review(root, review_pr, payload, gate.sha or "")
+        # Use the findings left after diff filtering when deciding whether to park the ticket.
+        if at_round_limit and payload.get("status") == "changes_requested":
+            raw_findings = payload.get("findings")
+            findings = (
+                [f for f in raw_findings if isinstance(f, dict)]
+                if isinstance(raw_findings, list)
+                else []
+            )
+            if not blocker_findings(findings):
+                payload = {**payload, "status": "ok"}
     except Exception as exc:
         gate.fail(str(exc) or type(exc).__name__)
         raise
-    gate.finish(result[0])
-    return result
+    gate.finish(payload)
+    return payload, changed, usage
 
 
 def _run_role(
@@ -2328,6 +2342,8 @@ def _ticket_steps(
                     rev_prompt,
                     skill="review-pr",
                     issue=issue,
+                    review_pr=None if no_github else pr_url,
+                    at_round_limit=at_round_limit,
                 )
             except AuthExpiredError as exc:
                 rev_ui.fail(
@@ -2383,8 +2399,6 @@ def _ticket_steps(
                         else f"Looping findings back to implementer (attempt {attempt + 1})."
                     ),
                 )
-        if not no_github and pr_url and rev_payload.get("status") in {"ok", "changes_requested"}:
-            rev_payload = publish_review(root, pr_url, rev_payload, head_sha(root) or "")
         journal_steps.append(
             JournalStep(
                 role="reviewer",
@@ -2577,6 +2591,9 @@ def decide(
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
+    if action == "fix" and not blockers:
+        typer.echo(f"Issue #{issue} has no remaining blockers. Nothing to fix.")
+        return
     try:
         with ticket_worktree(root, issue, require_branch=True) as work_root:
             _decide_in(work_root, action, issue, pr_url, blockers, phase_cfg, no_auto_merge, quiet)
@@ -2620,33 +2637,37 @@ def _decide_in(
         )
         return
 
-    ids = [str(b.get("id", "?")) for b in blockers]
+    findings = as_findings(blockers)
+    ref = ""
+    note = "proceed to confirmation review with no remaining blockers."
     try:
-        ref = file_review_followups(
-            root,
-            issue,
-            as_findings(blockers),
-            pr_ref=pr_url,
-            head=head_sha(root) or "",
-            deferred_by_operator=True,
-        )
-        release(
-            root,
-            issue,
-            pr_url,
-            f"Operator decision for #{issue}: merge with follow-up. These blockers are deferred "
-            f"to {ref}:\n\n{listed}",
-        )
+        if findings:
+            ref = file_review_followups(
+                root,
+                issue,
+                findings,
+                pr_ref=pr_url,
+                head=head_sha(root) or "",
+                deferred_by_operator=True,
+            )
+            note = f"merge with follow-up. These blockers are deferred to {ref}:\n\n{listed}"
+        release(root, issue, pr_url, f"Operator decision for #{issue}: {note}")
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    record_decisions(
-        root, issue, pr_url, as_findings(blockers), "deferred", f"operator deferred, filed in {ref}"
-    )
+    decision = "The review reached the round limit with no remaining blockers."
+    if findings:
+        record_decisions(
+            root, issue, pr_url, findings, "deferred", f"operator deferred, filed in {ref}"
+        )
+        ids = ", ".join(str(b.get("id", "?")) for b in blockers)
+        decision = (
+            f"At the review round limit the operator deferred these findings to {ref}: {ids}. "
+            "Do not report them again."
+        )
     prompt = (
-        f"Confirmation review for issue #{issue}. At the review round limit the operator "
-        f"deferred these findings to {ref}: {', '.join(ids)}. Do not report them again. Check "
-        "only the acceptance criteria of the ticket and crash or hang on realistic input.\n\n"
+        f"Confirmation review for issue #{issue}. {decision} Check only the acceptance criteria "
+        "of the ticket and crash or hang on realistic input.\n\n"
         f"{reviewer_phase_prompt(phase_cfg)}"
     )
     prompt = _with_decisions(root, issue, prompt)
@@ -2687,7 +2708,8 @@ def _decide_in(
         )
         raise typer.Exit(code=1)
     _file_followups(root, issue, payload, pr_url)
-    typer.echo(f"OK: #{issue} deferred to {ref} and confirmed by the reviewer. The human merges.")
+    deferred = f" deferred to {ref} and" if ref else ""
+    typer.echo(f"OK: #{issue}{deferred} confirmed by the reviewer. The human merges.")
 
 
 @app.command()
