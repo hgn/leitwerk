@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from leitwerk.config import factory_state_dir, load_budgets_config
+from leitwerk.github import fetch_issue_ownership, get_authenticated_login
 from leitwerk.modelprofile import subprocess_env
 from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
 from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
+from leitwerk.workmode import get_work_mode
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,8 @@ class SliceTicket:
     milestone: str = ""
     depends_on: tuple[str, ...] = ()
     allowed_paths: tuple[str, ...] = ()
+    assignees: tuple[str, ...] = ()
+    author: str = ""
 
     @property
     def is_closed(self) -> bool:
@@ -40,6 +44,10 @@ class SliceTicket:
     @property
     def is_in_review(self) -> bool:
         return "status:in-review" in self.labels
+
+    def is_owned_by(self, login: str) -> bool:
+        owners = self.assignees or ((self.author,) if self.author else ())
+        return any(owner.casefold() == login.casefold() for owner in owners)
 
 
 @dataclass(frozen=True)
@@ -124,6 +132,12 @@ def parse_slice_ticket(raw: dict[str, Any]) -> SliceTicket:
         milestone=milestone,
         depends_on=deps,
         allowed_paths=allowed_paths,
+        assignees=tuple(
+            str(person.get("login", ""))
+            for person in raw.get("assignees", [])
+            if isinstance(person, dict) and person.get("login")
+        ),
+        author=str((raw.get("author") or {}).get("login", "")),
     )
 
 
@@ -139,7 +153,7 @@ def fetch_slice_tickets(repo_root: Path, *, milestone: str | None = None) -> lis
         "--limit",
         "200",
         "--json",
-        "number,title,state,labels,milestone,body",
+        "number,title,state,labels,milestone,body,assignees,author",
     ]
     if milestone:
         cmd.extend(["--milestone", milestone])
@@ -182,6 +196,24 @@ def dependencies_satisfied(
     closed_ids: set[str],
 ) -> bool:
     return all(dep.lower() in closed_ids for dep in ticket.depends_on)
+
+
+def check_issue_work_mode(repo_root: Path, issue_number: str) -> str | None:
+    """Recheck the current assignment and dependencies before opening a ticket worktree."""
+    ticket = parse_slice_ticket(fetch_issue_ownership(repo_root, issue_number))
+    if get_work_mode(repo_root) == "individual":
+        login = get_authenticated_login(repo_root)
+        if not ticket.is_owned_by(login):
+            owners = ticket.assignees or ((ticket.author,) if ticket.author else ())
+            target = ", ".join(f"@{name}" for name in owners) or "nobody"
+            return f"Issue #{ticket.number} is owned by {target}. Individual mode for @{login}."
+    if ticket.depends_on:
+        tickets = fetch_slice_tickets(repo_root, milestone=ticket.milestone or None)
+        closed = _closed_identifiers(tickets, set())
+        pending = [dep for dep in ticket.depends_on if dep.lower() not in closed]
+        if pending:
+            return f"Issue #{ticket.number} is waiting for {', '.join(pending)}."
+    return None
 
 
 def select_runnable_batch(
@@ -231,6 +263,7 @@ def plan_execution_waves(
     *,
     max_parallel: int,
     check_path_disjoint: bool = True,
+    eligible_numbers: set[str] | None = None,
 ) -> tuple[list[list[SliceTicket]], list[SliceTicket]]:
     """Simulate full DAG execution into waves for dry-run inspection (zero LLM tokens)."""
     assumed_closed: set[str] = set()
@@ -242,6 +275,11 @@ def plan_execution_waves(
             max_parallel=max_parallel,
             check_path_disjoint=check_path_disjoint,
             assumed_closed=assumed_closed,
+            skip_numbers=(
+                {t.number for t in tickets if t.number not in eligible_numbers}
+                if eligible_numbers is not None
+                else None
+            ),
         )
         if not batch:
             break
@@ -252,8 +290,44 @@ def plan_execution_waves(
                 assumed_closed.add(t.slug)
 
     planned_nums = {t.number for wave in waves for t in wave}
-    blocked = [t for t in tickets if not t.is_closed and t.number not in planned_nums]
+    blocked = [
+        t
+        for t in tickets
+        if not t.is_closed
+        and t.number not in planned_nums
+        and (eligible_numbers is None or t.number in eligible_numbers)
+    ]
     return waves, blocked
+
+
+def external_dependency_numbers(
+    tickets: list[SliceTicket], eligible_numbers: set[str]
+) -> list[str]:
+    """List other owners' open slices that block this operator's open slices."""
+    by_id = {}
+    for ticket in tickets:
+        for token in (ticket.number, f"#{ticket.number}", f"gh-{ticket.number}", ticket.slug):
+            by_id[token.casefold()] = ticket
+
+    pending = [
+        ticket for ticket in tickets if not ticket.is_closed and ticket.number in eligible_numbers
+    ]
+    visited = set()
+    external = set()
+    while pending:
+        ticket = pending.pop()
+        if ticket.number in visited:
+            continue
+        visited.add(ticket.number)
+        for dependency in ticket.depends_on:
+            prerequisite = by_id.get(dependency.casefold())
+            if prerequisite is None or prerequisite.is_closed:
+                continue
+            if prerequisite.number not in eligible_numbers:
+                external.add(prerequisite.number)
+            else:
+                pending.append(prerequisite)
+    return sorted(external, key=lambda number: int(number) if number.isdigit() else 10**9)
 
 
 def update_flight_config(
@@ -406,25 +480,44 @@ def run_autopilot(
         1 if flight.level == "queue" else max(1, max_parallel_override or flight.max_parallel)
     )
     fetcher = fetch_tickets_fn or (lambda r, m: fetch_slice_tickets(r, milestone=m))
+    work_mode = get_work_mode(repo_root)
+    login = get_authenticated_login(repo_root) if work_mode == "individual" else ""
     # Resolved here in the main repo: the ticket worktrees have no local.toml.
     ticket_env = subprocess_env(factory_state_dir(repo_root))
+    ticket_env["LEITWERK_WORK_MODE"] = work_mode
     worker = run_ticket_fn or (
         lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am, env=ticket_env)
     )
 
+    def eligible(ticket_list: list[SliceTicket]) -> set[str] | None:
+        if work_mode == "all":
+            return None
+        return {ticket.number for ticket in ticket_list if ticket.is_owned_by(login)}
+
     tickets = fetcher(repo_root, milestone)
+    eligible_ids = eligible(tickets)
     waves, blocked = plan_execution_waves(
         tickets,
         max_parallel=effective_parallel,
         check_path_disjoint=flight.check_path_disjoint,
+        eligible_numbers=eligible_ids,
     )
     if dry_run:
+        notes = []
+        if eligible_ids is not None:
+            external = external_dependency_numbers(tickets, eligible_ids)
+            if external:
+                notes.append(
+                    f"{len(external)} open slice(s) assigned to other owners; "
+                    "dependent slices are waiting."
+                )
         return AutopilotReport(
             level=flight.level,
             dry_run=True,
             waves_planned=waves,
             blocked_tickets=blocked,
             exit_code=0,
+            notes=notes,
         )
 
     report = AutopilotReport(
@@ -438,14 +531,25 @@ def run_autopilot(
 
     while True:
         tickets = fetcher(repo_root, milestone)
+        eligible_ids = eligible(tickets)
         batch = select_runnable_batch(
             tickets,
             max_parallel=effective_parallel,
             check_path_disjoint=flight.check_path_disjoint,
-            skip_numbers=attempted,
+            skip_numbers=(
+                attempted | {t.number for t in tickets if t.number not in eligible_ids}
+                if eligible_ids is not None
+                else attempted
+            ),
         )
         if not batch:
-            open_waiting = [t for t in tickets if not t.is_closed and not t.is_halted]
+            open_waiting = [
+                t
+                for t in tickets
+                if not t.is_closed
+                and not t.is_halted
+                and (eligible_ids is None or t.number in eligible_ids)
+            ]
             if (
                 open_waiting
                 and flight.auto_merge
@@ -459,6 +563,13 @@ def run_autopilot(
                 report.notes.append(
                     f"{len(open_waiting)} open slice(s) remain waiting on review/merge or HALT."
                 )
+            if eligible_ids is not None:
+                external = external_dependency_numbers(tickets, eligible_ids)
+                if external:
+                    report.notes.append(
+                        f"{len(external)} open slice(s) assigned to other owners; "
+                        "dependent slices are waiting."
+                    )
             break
 
         polls_without_work = 0

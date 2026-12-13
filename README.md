@@ -282,18 +282,82 @@ leitwerk runtime unboxed --unsafe # zero-setup direct host execution (prints war
 
 ---
 
-## 5. Independent AI Roles and Handoffs
+# 5. Independent AI Roles and Handoffs
 
-![Factory roles, model independence, gates, and feedback loops](assets/roles-and-loops.png)
+## Role responsibilities and handoffs
 
-Hard rule: **Author != Verifier != Merger**, and **implementer model != reviewer and test-author model** (enforced deterministically by `leitwerk validate` and on every run, from `.leitwerk/config/roles.toml` plus your model profile). Each role picks an adapter (`agy`, `claude`, or `codex`) and a model. The default template uses `agy` / Gemini for specs, planning, and implementation and `claude` / Sonnet for independent audits, blind tests, and PR reviews. Any pairing works as long as the two models differ. They may come from the same provider, for example `claude` sonnet as implementer and `claude` opus as reviewer.
+Leitwerk runs roles as separate agents in fresh contexts. Each role receives only its declared
+read and write mounts, then returns structured output validated against its skill schema. The
+host orchestrator controls the sequence and exchanges results with GitHub. It is separate
+from the eleven worker roles. Changing a worker profile leaves the orchestrator unchanged.
 
-![Inner ticket loop handoff across trigger, host orchestrator, ephemeral Podman containers, and GitHub outcomes](assets/inner-loop-handoff.png)
+| Role | Responsibility and handoff |
+| :--- | :--- |
+| `specifier` | Turns user intent into requirements, decisions and a specification. Hands the contract to the spec auditor. |
+| `spec-auditor` | Checks the high-level requirements and specification for gaps and consistency. Findings return to the specifier. An approved contract goes to slicing. |
+| `ticket-slicer` | Breaks the approved baseline into feature-slice issues with acceptance criteria. |
+| `planner` | Researches one ticket and gives the implementer a test-first plan with files, commands and risks. |
+| `component-test-author` | Writes black-box component tests from acceptance criteria. Runs alongside implementation and cannot read implementation code. |
+| `holdout-test-author` | Writes hidden acceptance tests on `holdout/main`, independently of implementation. |
+| `implementer` | Adds ticket tests and implementation from the approved plan. The reviewer sends blocking findings back for a fresh implementation round. |
+| `reviewer` | Checks the pull request against the contract. Approval opens the review gate. Blocking findings return to the implementer. |
+| `defect-analyst` | Triages a reported or escaped defect and identifies its cause and corrective action. |
+| `role-auditor` | Audits role boundaries, permissions, and behavior, including after mutation runs. |
+| `exploratory-qa` | Optionally probes a release candidate using the public contract without seeing implementation or tests. |
 
-Agents never share a chat session and never poll GitHub:
-1. **Trigger:** Run `leitwerk ticket --issue <nr>`, `leitwerk task "..."`, or `leitwerk fly` locally, or attach the `run:agent` label on GitHub (triggers `.github/workflows/dispatch.yml` on your self-hosted runner).
-2. **Host-mediated loop:** Each role runs in a fresh isolated workspace with its own strict `:ro` / `:rw` mounts and returns JSON validated directly against its skill `schema.json`.
-3. **Structured guards:** Deterministic fitness and secret checks run before any PR push or review. On `changes_requested`, findings loop back to a fresh `implementer` run up to the iteration/runtime budget, halting early on 3 structurally identical findings (`(rule_or_req, location)`). Quota errors pause with exit code `3`; expired OAuth pauses with exit code `4`.
+After specification and audit, freeze the baseline before slicing. Component and holdout
+test authors work independently from the frozen contract. The normal ticket loop is
+`planner` → `implementer` → `reviewer`. A blocking finding sends the ticket back to a
+fresh implementer run. Defect analysis, role audits and exploratory QA run separately.
+
+The [roles and feedback loops](assets/roles-and-loops.png) diagram shows how work returns
+to an author. The [ticket handoff diagram](assets/inner-loop-handoff.png) follows a ticket
+through Podman and GitHub. For current models and review limits, use the project configuration.
+
+### Independent models and model profiles
+
+The author and verifier in each configured independence pair must use different models:
+`specifier` / `spec-auditor`, and `implementer` / `reviewer`, `component-test-author`, and
+`holdout-test-author`. Providers may match, but the adapter and model pair must differ.
+`leitwerk validate` checks every profile, and Leitwerk checks the effective configuration before
+execution.
+
+Commit one complete table per profile in `.leitwerk/config/model-profiles.toml`.
+Each of the eleven rows specifies `adapter`, `model` and `effort`. The
+[profile template](src/leitwerk/templates/config/model-profiles.toml) shows every assignment.
+`roles.toml` defines timeouts, independence pairs and the defaults when no profile is selected.
+Role cards in [`.agents/roles/`](src/leitwerk/templates/agents/roles) define mounts and skills.
+
+```sh
+leitwerk model-profile --list
+leitwerk model-profile balanced-openai-gemini
+leitwerk model-profile
+leitwerk validate
+```
+
+In this example, Gemini 4 Neon medium plans, Hydrogen medium implements and GPT-6.2 Sol
+reviews. GPT-6.2 Astra high writes the specification. The selection stays local in
+`.leitwerk/local.toml`. An explicit `LEITWERK_MODEL_PROFILE` takes precedence.
+Use `leitwerk model-profile --none` to clear the local choice.
+
+**Upgrading an existing project.** Keep custom assignments. Expand each old table with
+the roles it previously inherited, including the effort for each role. Remove `inherits`
+and `fallback`. Rename `balanced` to `balanced-claude-openai` in the file and in any
+local or environment selection. The project owns this file, so an upgrade preserves it.
+On quota exhaustion the operator decides when to resume or switch profiles.
+
+### Ticket loop and review gate
+
+Start work with `leitwerk ticket --issue <nr>`, `leitwerk task "..."`, or `leitwerk fly`. A GitHub
+`run:agent` label can also trigger `.github/workflows/dispatch.yml` on a self-hosted runner.
+Structured fitness and secret checks run before a PR push or review. On `changes_requested`, a
+fresh implementer run addresses findings within the iteration and runtime budgets.
+Quota errors pause with exit code `3`. Expired OAuth pauses with exit code `4`.
+At the review round limit, `gate:decision` returns the choice to the human operator.
+After approval and required checks, a human merges or GitHub auto-merge completes the
+merge according to the project policy and [flight level](#8-flight-levels-and-autopilot-manual-queue-fleet).
+
+---
 
 ### Review Depth: Blockers Loop, Everything Else Becomes a Follow-Up
 
@@ -323,215 +387,6 @@ leitwerk review-status --pr 42 --show
 ```
 
 The override sets `success` with the description "Human override: <reason>" on the current head and records the reason in the PR body.
-
----
-
-### Model profiles
-
-Which model runs a role changes often. Your Claude quota runs out, cost matters today, a team
-member prefers another provider. A model profile is a named set of `adapter` and `model` per role
-(and optionally `effort`) that you select with one command, so nobody edits `roles.toml` for it.
-
-Two files in the project, nothing outside of it:
-
-| File | Committed | Holds |
-| :--- | :---: | :--- |
-| `.leitwerk/config/model-profiles.toml` | yes | The profiles. Every team member can add his own. |
-| `.leitwerk/local.toml` | no (in `.gitignore`) | Your selection (`model_profile`) and `auto_fallback`. |
-
-`leitwerk init` and `leitwerk upgrade` create the profiles file with the built-in profiles when it
-is missing and never touch it again, so your edits stay. They also add `.leitwerk/local.toml` to
-`.gitignore`. Timeouts, skills, mounts and the independence pairs stay in `roles.toml`. A profile
-may name only some roles. `inherits` takes the roles of another profile (a cycle is an error).
-Roles that a profile does not name keep the `roles.toml` values.
-
-The six built-in profiles:
-
-| Profile | Purpose |
-| :--- | :--- |
-| `balanced` | Both providers: Claude implements, Codex reviews, writes tests and plans |
-| `openai-heavy` | Mostly Codex (implementer, planner, slicer); Claude reviews and writes tests where it helps |
-| `claude-heavy` | Mostly Claude; Codex reviews, audits specs and writes tests |
-| `claude-only` | A single provider for users with one budget: Claude, with Sonnet and Opus as the two models |
-| `openai-only` | A single provider for users with one budget: Codex, with `gpt-6.2-sol` and `gpt-6.2-astra` |
-| `cheap` | The smallest sensible models per provider |
-
-The file as `leitwerk init` writes it, with a personal profile of one team member added at the end:
-
-```toml
-# .leitwerk/config/model-profiles.toml
-# Leitwerk model profiles of this project. Commit this file and add your own profiles.
-# Select one on your workstation with `leitwerk model-profile <name>`, clear it with `--none`.
-# The selection lives in .leitwerk/local.toml (not committed). LEITWERK_MODEL_PROFILE overrides it.
-# A profile sets adapter (agy, claude, codex) and model per role, and optionally effort
-# (default: the value in roles.toml). Timeouts, skills and independence pairs stay in roles.toml.
-# Roles a profile does not name keep the roles.toml values.
-# Author and verifier of a pair must run different models. One provider is enough.
-# `inherits` takes the roles of another profile. `fallback` names the profile to switch to
-# when the provider quota runs out.
-# balanced: both providers. xxx-heavy: mostly one provider, mixed where it helps.
-# xxx-only: one provider, for users with one budget. cheap: smallest sensible models.
-
-[profiles.balanced]
-specifier = { adapter = "claude", model = "opus" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
-ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol" }
-planner = { adapter = "codex", model = "gpt-6.2-sol" }
-implementer = { adapter = "claude", model = "sonnet" }
-reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
-
-[profiles.openai-heavy]
-inherits = "balanced"
-fallback = "claude-heavy"
-implementer = { adapter = "codex", model = "gpt-6.2-sol" }
-reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
-component-test-author = { adapter = "claude", model = "sonnet" }
-holdout-test-author = { adapter = "claude", model = "sonnet" }
-
-[profiles.claude-heavy]
-fallback = "openai-heavy"
-specifier = { adapter = "claude", model = "opus" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
-ticket-slicer = { adapter = "claude", model = "sonnet" }
-planner = { adapter = "claude", model = "opus" }
-implementer = { adapter = "claude", model = "sonnet" }
-reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-sol" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
-defect-analyst = { adapter = "claude", model = "sonnet" }
-role-auditor = { adapter = "claude", model = "sonnet" }
-exploratory-qa = { adapter = "claude", model = "sonnet" }
-
-[profiles.claude-only]
-fallback = "openai-only"
-specifier = { adapter = "claude", model = "opus" }
-spec-auditor = { adapter = "claude", model = "sonnet" }
-ticket-slicer = { adapter = "claude", model = "sonnet" }
-planner = { adapter = "claude", model = "opus" }
-implementer = { adapter = "claude", model = "sonnet" }
-reviewer = { adapter = "claude", model = "opus", effort = "medium" }
-component-test-author = { adapter = "claude", model = "opus" }
-holdout-test-author = { adapter = "claude", model = "opus" }
-defect-analyst = { adapter = "claude", model = "sonnet" }
-role-auditor = { adapter = "claude", model = "sonnet" }
-exploratory-qa = { adapter = "claude", model = "sonnet" }
-
-[profiles.openai-only]
-fallback = "claude-only"
-specifier = { adapter = "codex", model = "gpt-6.2-sol" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
-ticket-slicer = { adapter = "codex", model = "gpt-6.2-astra" }
-planner = { adapter = "codex", model = "gpt-6.2-sol" }
-implementer = { adapter = "codex", model = "gpt-6.2-sol" }
-reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra" }
-defect-analyst = { adapter = "codex", model = "gpt-6.2-astra" }
-role-auditor = { adapter = "codex", model = "gpt-6.2-astra" }
-exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra" }
-
-[profiles.cheap]
-specifier = { adapter = "claude", model = "sonnet", effort = "medium" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-ticket-slicer = { adapter = "claude", model = "haiku" }
-planner = { adapter = "claude", model = "sonnet", effort = "medium" }
-implementer = { adapter = "claude", model = "sonnet", effort = "medium" }
-reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-defect-analyst = { adapter = "claude", model = "haiku" }
-role-auditor = { adapter = "claude", model = "haiku" }
-exploratory-qa = { adapter = "claude", model = "haiku" }
-
-# Paul: OpenAI-heavy, but Opus reviews.
-[profiles.paul-openai-heavy]
-inherits = "openai-heavy"
-reviewer = { adapter = "claude", model = "opus" }
-```
-
-Commands:
-
-```console
-$ leitwerk model-profile --list
-  balanced            8 roles (claude 2, codex 6)
-  cheap               11 roles (claude 7, codex 4)
-  claude-heavy        11 roles (claude 7, codex 4); fallback openai-heavy
-* claude-only         11 roles (claude 11); fallback openai-only
-  openai-heavy        8 roles (claude 4, codex 4); inherits balanced; fallback claude-heavy
-  openai-only         11 roles (codex 11); fallback claude-only
-  paul-openai-heavy   8 roles (claude 4, codex 4); inherits openai-heavy
-
-$ leitwerk model-profile
-Model profile: claude-only (source: file .leitwerk/local.toml)
-
-role                     adapter  model              effort
-specifier                claude   opus               high
-spec-auditor             claude   sonnet             high
-...
-reviewer                 claude   opus               medium
-
-$ leitwerk model-profile openai-only
-Model profile openai-only is active from the next run. Running tickets go on.
-
-$ leitwerk model-profile --none
-Model profile cleared: the project roles.toml applies from the next run.
-
-$ LEITWERK_MODEL_PROFILE=openai-only leitwerk ticket --issue 7
-==> Issue #7: Add export [runtime: podman] [phase: pilot] [model-profile: openai-only]
-```
-
-`leitwerk model-profile <name>` writes `model_profile` to `.leitwerk/local.toml`. `--none` removes
-the key, and the file when nothing else is left. The new profile applies from the next run; a
-running ticket is not interrupted. The header line of `ticket`, `task`, `run`, `fly`, `gate` and
-`decide` shows `[model-profile: <name>]` when a profile is active. `leitwerk status` and the
-dashboard show it too, and the run metrics store it (the usage table of the dashboard has a column
-for it). `leitwerk fly` runs each ticket in a separate worktree without `local.toml`, so it hands
-the profile it shows in the header to every ticket through `LEITWERK_MODEL_PROFILE`. (`auto_fallback`
-stays a feature of single runs, because it rewrites `local.toml` of the main repo.) `leitwerk doctor` checks that the adapters of the effective roles are installed and
-logged in.
-
-**Resolution order.** The effective role configuration is the project `roles.toml`, overlaid by
-the first of these that names a profile:
-
-1. `LEITWERK_MODEL_PROFILE` in the environment (one shell, handy for CI or a single run)
-2. `model_profile` in `.leitwerk/local.toml`
-3. none: the project `.leitwerk/config/roles.toml` as is
-
-**Independence.** The implementer must run a different model than the reviewer and the test
-authors, and the specifier a different model than the spec-auditor (the `[independence]` pairs of
-`roles.toml`). The providers may be the same: implementer `claude` sonnet with reviewer `claude`
-opus is valid. Two roles of a pair on the same `adapter` and `model` are refused.
-`leitwerk validate` checks every profile of the file, not only the selected one, so a broken
-profile is caught in CI. It also reports unknown roles, adapters and fallbacks, and `inherits`
-cycles. Every run and `leitwerk model-profile <name>` check the effective configuration too:
-
-```console
-$ leitwerk model-profile same-model
-ERROR: model profile 'same-model' breaks independence: Model independence violated: implementer and reviewer both use claude/sonnet
-```
-
-**Quota fallback.** When a run pauses on a provider quota (exit code 3) and the selected profile
-has a `fallback`, Leitwerk prints the next step:
-
-```console
-$ leitwerk ticket --issue 7
-PAUSED (quota/rate-limit): usage limit reached
-Quota reached for claude. Switch with: leitwerk model-profile openai-only
-$ leitwerk model-profile openai-only
-$ leitwerk ticket --issue 7
-```
-
-With `auto_fallback = true` in `.leitwerk/local.toml`, Leitwerk makes the switch itself and
-repeats the failed step once, and it says so:
-
-```console
-AUTO-FALLBACK: quota reached for claude. Switched model profile claude-only -> openai-only. Retrying role 'reviewer' once.
-```
-
-The automatic switch rewrites `model_profile` in `.leitwerk/local.toml`. It never touches a
-profile that you set with `LEITWERK_MODEL_PROFILE`. The `fallback` of a profile is not inherited.
 
 ---
 
@@ -657,6 +512,8 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 `leitwerk ticket`, `leitwerk decide` and `leitwerk fly` run every ticket in its own git worktree (any runtime), based on `ticket/gh-N` when it exists and otherwise on `origin/main`. The main checkout is never switched. Commit changes to `.leitwerk/config` first: the worktree sees only committed files, plus a copy of `.leitwerk/local.toml`.
 
 ---
+
+For multiple contributors, see [chapter 14](#14-sharing-a-project-and-handing-off-work).
 
 ## 9. Visibility, Project Status, and KPIs
 
@@ -919,3 +776,98 @@ Ponytail aims at one person who wants a finished, lean PR with little setup. Lei
 project that needs traceable proof that the code meets a contract, with independent checks
 that do not depend on the model that wrote the code. Use Ponytail for quick work in an existing
 repo. Use Leitwerk when the spec, the audit trail and independent verification matter.
+
+## 14. Sharing a project and handing off work
+
+Start with one operator when possible. A single operator can run a queue or use
+`fleet` to spread independent tickets across several agent worktrees. When two
+people need to steer different features, each can use a separate clone and their
+own GitHub account. Agree on a single assignee per ticket before starting.
+
+```mermaid
+flowchart TD
+    P["Shared project · frozen requirements and GitHub issues"]
+    P --> A["Alice · individual · queue"]
+    P --> B["Ben · individual · fleet"]
+    A --> X["#21 · Alice · workspace picker"]
+    B --> Y["#22 · Ben · export"]
+    B --> Z["#23 · Ben · keyboard navigation"]
+    X --> R["Independent review and CI per PR"]
+    Y --> R
+    Z --> R
+    R --> M["Shared main and operator journal"]
+    M -. "after #21 merges" .-> D["#24 · Ben · reopen workspace"]
+```
+
+### Choose the tickets you work on
+
+Work mode determines **whose tickets** to run. Flight level determines **how
+many run at once**. Work mode lives in the ignored `.leitwerk/local.toml` of
+each checkout. Switching it does not change anyone else's settings on GitHub.
+
+| Work mode | Eligible tickets |
+| --- | --- |
+| `individual` (default) | Tickets assigned to your authenticated GitHub login. For unassigned tickets, the issue author is the fallback owner. |
+| `all` | Tickets from any owner. Dependencies, gates, reviews and branch protection still apply. |
+
+`leitwerk create-issues` assigns new slices to the creator. To hand a ticket to a
+colleague, replace the assignee on GitHub. Multiple assignees make a ticket
+eligible for each of them. Use `gh api user --jq .login` to check your account.
+Your Linux username can differ from your GitHub login.
+
+```sh
+leitwerk work-mode
+leitwerk flight-level
+leitwerk fly --dry-run
+```
+
+The project status covers the whole team. Use the dry run for your own execution
+plan. In the example, Ben can start #22 and #23 while Alice works on #21. His
+ticket #24 waits for #21. Record this dependency with the upstream slice slug
+under **Dependencies**. Keep dependent tickets in the same milestone when
+filtering a flight by milestone.
+
+If Alice is away, agree who will take over. Check for an existing branch, open
+PR and active worker first. For one ticket, reassign it. To cover the whole queue
+temporarily, preview all owners and run one wave before restoring the default.
+
+```sh
+leitwerk work-mode all
+leitwerk fly --dry-run
+leitwerk fly --once --stop-on-halt
+leitwerk work-mode individual
+```
+
+The setting persists until you change it. Restore it even after a failed run.
+Ownership is a scheduling convention. Separate operators can still start the
+same ticket or make overlapping changes. Check assignees, active PRs and write
+paths together. If changes overlap, agree on the merge order, update the second
+branch and repeat the affected tests and review.
+
+### Leave the next operator a useful starting point
+
+`leitwerk init` creates `.leitwerk/orchestrator.jsonl`. Existing projects receive it
+through `leitwerk upgrade`. At session start, read `AGENTS.md`, run `leitwerk status`
+and `leitwerk guide`, then use `leitwerk journal` to read the last three entries.
+Check the current branch, issues, PRs and local settings before continuing.
+
+Append a checkpoint when a phase ends, a decision changes the plan, work is
+blocked or another operator takes over. Include issue numbers, evidence and a
+specific next action. One example after the first merge is
+
+```sh
+leitwerk journal \
+  --goal "Let users reopen a workspace from the picker" \
+  --work "Merged #21 via PR #31. Verified the picker with both sample projects." \
+  --result "CI passed. The picker returns the selected manifest." \
+  --next "Ben can start #24 after fetching main. Check cancellation first." \
+  --blockers "Native keyboard testing is still pending."
+```
+
+The command records the operator, UTC time, Git revision, branch and active modes.
+Commit the journal through the normal branch and PR workflow so colleagues can
+read it after fetching. Keep secrets, raw run output and personal data out.
+Correct an earlier entry by appending another. Each entry occupies one line.
+The `merge=union` rule in `.gitattributes` keeps independent additions when
+branches merge. Git may combine them in a different order from their timestamps.
+Use `leitwerk journal --last 10` when parallel work needs more context.

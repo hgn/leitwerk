@@ -25,7 +25,7 @@ from leitwerk.adapters import (
     get_adapter,
     strictify_schema_for_openai,
 )
-from leitwerk.autopilot import run_autopilot, update_flight_config
+from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
 from leitwerk.config import (
     factory_state_dir,
     find_repo_root,
@@ -71,6 +71,7 @@ from leitwerk.implementation import (
     run_implementation_checks,
 )
 from leitwerk.inlinereview import publish_review
+from leitwerk.journal import append_entry, read_entries
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
     ReviewGate,
@@ -101,11 +102,9 @@ from leitwerk.modelprofile import (
     ModelProfileError,
     active_profile,
     active_profile_name,
-    auto_fallback_target,
     header_tag,
     list_profiles,
     load_profiles,
-    quota_next_step,
     select_profile,
 )
 from leitwerk.models import (
@@ -174,6 +173,7 @@ from leitwerk.status import (
     format_status_text,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
+from leitwerk.workmode import get_work_mode, set_work_mode
 from leitwerk.worktree import WorktreeError, ticket_worktree
 
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
@@ -459,10 +459,13 @@ def _gate_header(root: Path, name: str) -> None:
     typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
 
 
-def _echo_quota_next_step(root: Path, exc: QuotaExceededError) -> None:
-    hint = quota_next_step(factory_state_dir(root), exc.adapter)
-    if hint:
-        typer.echo(hint, err=True)
+def _echo_quota_action(adapter_name: str | None = None) -> None:
+    adapter = f" for {adapter_name}" if adapter_name else ""
+    typer.echo(
+        f"Quota reached{adapter}. No profile was changed. Choose a profile manually with `leitwerk "
+        "model-profile --list` and `leitwerk model-profile NAME`.",
+        err=True,
+    )
 
 
 def _print_hardening_backlog(root: Path, *, no_github: bool) -> None:
@@ -889,7 +892,7 @@ def gate_pilot_exit(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        _echo_quota_next_step(root, exc)
+        _echo_quota_action(exc.adapter)
         raise typer.Exit(code=3) from None
     except (ValueError, RuntimeError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
@@ -1344,38 +1347,17 @@ def _run_role(
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-    """Run one role. On quota, `auto_fallback` switches the model profile and retries once."""
-
-    def attempt() -> tuple[dict[str, object], list[str], UsageMetrics]:
-        return _run_role_once(
-            root,
-            role,
-            prompt,
-            skill=skill,
-            issue=issue,
-            holdout_root=holdout_root,
-            dry_run=dry_run,
-            runtime_override=runtime_override,
-        )
-
-    try:
-        return attempt()
-    except QuotaExceededError as exc:
-        target = auto_fallback_target(factory_state_dir(root))
-        if target is None:
-            raise
-        current, fallback = target
-        try:
-            select_profile(factory_state_dir(root), load_project_roles_config(root), fallback)
-        except ModelProfileError as refusal:
-            typer.echo(f"AUTO-FALLBACK refused: {refusal}", err=True)
-            raise exc from None
-        typer.echo(
-            f"AUTO-FALLBACK: quota reached for {exc.adapter or 'the adapter'}. Switched model "
-            f"profile {current} -> {fallback}. Retrying role '{role}' once.",
-            err=True,
-        )
-        return attempt()
+    """Run one role once; quotas pause until the user chooses the next action."""
+    return _run_role_once(
+        root,
+        role,
+        prompt,
+        skill=skill,
+        issue=issue,
+        holdout_root=holdout_root,
+        dry_run=dry_run,
+        runtime_override=runtime_override,
+    )
 
 
 def _run_role_once(
@@ -1681,7 +1663,7 @@ def run(
                 next_step="Wait for provider quota reset or switch role model in roles.toml.",
             )
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-            _echo_quota_next_step(root, exc)
+            _echo_quota_action(exc.adapter)
             raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
             step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
@@ -1732,6 +1714,8 @@ def ticket(
     Exit codes: 0 approved, 1 error, 2 HALT, 3 quota pause, 4 auth pause, 5 review round limit
     reached with blockers left (label gate:decision, PR stays open for the operator).
     """
+    if not dry_run and not no_github:
+        _check_owner(_root(repo_root), issue)
     _run_ticket(
         issue,
         dry_run=dry_run,
@@ -2053,7 +2037,7 @@ def _ticket_steps(
                     f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", 0, "planner")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2204,7 +2188,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", attempt, "implementer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2366,7 +2350,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_next_step(root, exc)
+                _echo_quota_action(exc.adapter)
                 record_kpi("paused", attempt, "reviewer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2587,6 +2571,7 @@ def decide(
             err=True,
         )
         raise typer.Exit(code=1)
+    _check_owner(root, issue)
     try:
         pr_url, blockers = load_decision(root, issue)
     except RuntimeError as exc:
@@ -2677,7 +2662,7 @@ def _decide_in(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
-        _echo_quota_next_step(root, exc)
+        _echo_quota_action(exc.adapter)
         raise typer.Exit(code=3) from None
     except (RuntimeError, ValueError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
@@ -2720,6 +2705,8 @@ def status(
     """Show current phase, HLR/REQ/slice progress, KPIs, and the single next recommended command."""
     root = _root(repo_root)
     snap = collect_project_snapshot(root, include_github=not offline)
+    typer.echo(f"Work mode: {get_work_mode(root)} (project-wide status below)")
+    typer.echo("Preview your assigned work with: leitwerk fly --dry-run")
     typer.echo(format_status_text(snap))
     if sync_github:
         try:
@@ -2890,9 +2877,7 @@ def task(
         return
     typer.echo(f"STOPPED (exit {res.exit_code}): {res.summary}", err=True)
     if res.exit_code == 3:
-        hint = quota_next_step(factory_state_dir(root), "")
-        if hint:
-            typer.echo(hint, err=True)
+        _echo_quota_action()
     raise typer.Exit(code=res.exit_code)
 
 
@@ -2938,6 +2923,72 @@ def runtime(
             "NOTE: 'unboxed' uses your existing host CLI logins and toolchains directly "
             "(no container build or auth-agy/auth-claude needed, no kernel sandbox)."
         )
+
+
+def _check_owner(root: Path, issue: str) -> None:
+    try:
+        denial = check_issue_work_mode(root, issue)
+    except (ValueError, RuntimeError) as exc:
+        denial = str(exc)
+    if denial:
+        typer.echo(f"ERROR: {denial}", err=True)
+        raise typer.Exit(code=1)
+
+
+@app.command("work-mode")
+def work_mode(
+    mode: Annotated[str | None, typer.Argument(help="individual (default) or all")] = None,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Inspect or set the local scope for ticket ownership, independent of flight level."""
+    root = _root(repo_root)
+    try:
+        if mode is not None:
+            set_work_mode(root, mode)
+        typer.echo(f"Work mode: {get_work_mode(root)}")
+    except (ValueError, RuntimeError, OSError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+
+@app.command()
+def journal(
+    goal: Annotated[str | None, typer.Option("--goal")] = None,
+    work: Annotated[str | None, typer.Option("--work")] = None,
+    result: Annotated[str | None, typer.Option("--result")] = None,
+    next_step: Annotated[str | None, typer.Option("--next")] = None,
+    blockers: Annotated[str | None, typer.Option("--blockers")] = None,
+    limit: Annotated[int, typer.Option("--last", min=1)] = 3,
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Read the last three handoffs or append one checkpoint to the shared journal."""
+    root = _root(repo_root)
+    try:
+        if all(v is None for v in (goal, work, result, next_step, blockers)):
+            entries = read_entries(root, limit)
+            if not entries:
+                typer.echo("No journal entries yet.")
+            for entry in entries:
+                typer.echo(json.dumps(entry, ensure_ascii=False, indent=2))
+            return
+        if not (
+            goal
+            and goal.strip()
+            and work
+            and work.strip()
+            and result
+            and result.strip()
+            and next_step
+            and next_step.strip()
+        ):
+            raise ValueError("Provide --goal, --work, --result and --next together.")
+        append_entry(
+            root, goal=goal, work=work, result=result, next_step=next_step, blockers=blockers or ""
+        )
+        typer.echo("Appended a checkpoint to .leitwerk/orchestrator.jsonl.")
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 @app.command("flight-level")
@@ -3040,6 +3091,8 @@ def fly(
 
     if report.dry_run:
         typer.echo(f"DRY-RUN flight plan (level={report.level}):")
+        for note in report.notes:
+            typer.echo(note)
         if not report.waves_planned:
             typer.echo("  No runnable open slices found.")
         for idx, wave in enumerate(report.waves_planned, start=1):

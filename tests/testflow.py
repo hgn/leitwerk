@@ -4,6 +4,7 @@ import dataclasses
 import itertools
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -18,11 +19,17 @@ KNOWN = {(e.src, e.dst) for e in EDGES}
 T0 = datetime(2026, 12, 10, 20, 0, 0, tzinfo=UTC)
 
 
-def _stamp(moment):
+def _stamp(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _step(role, status="ok", seconds=60.0, end=None, adapter=None):
+def _step(
+    role: str,
+    status: str = "ok",
+    seconds: float = 60.0,
+    end: datetime | None = None,
+    adapter: str | None = None,
+) -> StepMetric:
     adapter = adapter or {"implementer": "claude"}.get(role, "codex")
     return StepMetric(
         role,
@@ -36,7 +43,14 @@ def _step(role, status="ok", seconds=60.0, end=None, adapter=None):
     )
 
 
-def _record(number, steps, minutes, outcome="approved", kind="ticket", **extra):
+def _record(
+    number: str,
+    steps: list[StepMetric],
+    minutes: int,
+    outcome: str = "approved",
+    kind: str = "ticket",
+    **extra: Any,
+) -> TicketRunMetric:
     """A record that ended `minutes` after T0; steps are stamped back to back before that."""
     end = T0 + timedelta(minutes=minutes)
     stamped = []
@@ -60,7 +74,7 @@ def _record(number, steps, minutes, outcome="approved", kind="ticket", **extra):
     )
 
 
-def _loop():
+def _loop() -> list[TicketRunMetric]:
     """Ticket 7: planner, implementer, reviewer asks for changes, implementer, reviewer approves."""
     steps = [
         _step("planner"),
@@ -170,7 +184,11 @@ def test_roles_without_runs_are_muted_and_providers_get_their_colour() -> None:
     boxes = {g.get("data-role"): g for g in root.iter("g") if g.get("data-role")}
     assert boxes["exploratory-qa"].get("opacity") == "0.55"
     assert boxes["implementer"].get("opacity") is None
-    border = {n: boxes[n].find("rect").get("stroke") for n in ("implementer", "reviewer")}
+    border = {}
+    for name in ("implementer", "reviewer"):
+        rect = boxes[name].find("rect")
+        assert rect is not None
+        border[name] = rect.get("stroke")
     assert border["implementer"] != border["reviewer"]  # author and verifier differ at a glance
     assert "no runs in this window" in "".join(boxes["exploratory-qa"].itertext())
 
@@ -212,14 +230,21 @@ def test_ticket_svg_is_well_formed_with_round_labels_and_tooltips() -> None:
     bars = [g for g in root.iter("g") if g.get("class") == "bar"]
     assert len(bars) == 5
     assert {g.get("data-status") for g in bars} == {"ok", "changes_requested"}
-    reviewer_tips = [g.find("title").text for g in bars if g.get("data-role") == "reviewer"]
+    reviewer_tips = []
+    for group in bars:
+        if group.get("data-role") == "reviewer":
+            title = group.find("title")
+            assert title is not None and title.text is not None
+            reviewer_tips.append(title.text)
     assert "reviewer round 1" in reviewer_tips[0] and "changes_requested" in reviewer_tips[0]
     assert [t.text for t in root.iter("text") if t.text in {"1", "2"}] == ["1", "1", "2", "2"]
     lanes = [t.text for t in root.iter("text") if t.text in {"planner", "implementer", "reviewer"}]
     assert lanes == ["planner", "implementer", "reviewer"]
 
 
-def _details(records, known):
+def _details(
+    records: list[TicketRunMetric], known: dict[str, TicketStatus]
+) -> list[str]:
     runs = timed_runs(records)
     return [ticket_details(row, UTC) for row in ticket_rows(records, runs, known)]
 
@@ -241,12 +266,18 @@ def test_ticket_details_are_collapsed_with_a_summary() -> None:
         (_record("9", [_step("reviewer")], 5), "open"),
     ],
 )
-def test_ticket_outcome_comes_from_the_records(record, outcome) -> None:
+def test_ticket_outcome_comes_from_the_records(
+    record: TicketRunMetric, outcome: str
+) -> None:
     (row,) = ticket_rows([record], timed_runs([record]), {})
     assert row.outcome == outcome
 
 
-def _snapshot(metrics, usage_days=30, roles=ROLES):
+def _snapshot(
+    metrics: list[TicketRunMetric],
+    usage_days: int = 30,
+    roles: tuple[RoleInfo, ...] = ROLES,
+) -> ProjectSnapshot:
     return ProjectSnapshot(
         repo_name="demo",
         generated_at="2026-12-10T21:00:00Z",
@@ -283,7 +314,7 @@ def test_dashboard_without_roles_or_runs_still_renders() -> None:
     assert "no role cards" in doc and "No role runs were recorded" in doc
 
 
-def _mixed_history():
+def _mixed_history() -> list[TicketRunMetric]:
     """Implementer ran 3 times on claude and once on codex; the profile now says codex."""
     other = _step("implementer", adapter="codex")
     return [
@@ -304,18 +335,22 @@ def test_box_colour_follows_the_providers_that_ran_not_the_profile() -> None:
     root = ET.fromstring(svg)
     box = next(g for g in root.iter("g") if g.get("data-role") == "implementer")
     claude, openai = "#C77F00", "#0072B2"
-    assert box.find("rect").get("stroke") == claude  # 3 of 4 runs
-    shares = {
-        r.get("data-provider"): float(r.get("width"))
-        for r in box.iter("rect")
-        if r.get("class") == "share"
-    }
+    main_rect = box.find("rect")
+    assert main_rect is not None and main_rect.get("stroke") == claude  # 3 of 4 runs
+    shares: dict[str | None, float] = {}
+    for rect in box.iter("rect"):
+        if rect.get("class") == "share":
+            provider = rect.get("data-provider")
+            width = rect.get("width")
+            assert width is not None
+            shares[provider] = float(width)
     assert set(shares) == {"claude", "openai"}
     assert shares["claude"] == pytest.approx(3 * shares["openai"])
     text = "".join(box.itertext())
     assert "next: codex/gpt-6.2-sol" in text and "ran: sonnet 3, gpt-6.2-sol 1" in text
     qa = next(g for g in root.iter("g") if g.get("data-role") == "exploratory-qa")
-    assert qa.find("rect").get("stroke") == claude  # idle: profile colour, no share bar
+    qa_rect = qa.find("rect")
+    assert qa_rect is not None and qa_rect.get("stroke") == claude  # idle: profile colour
     assert not [r for r in qa.iter("rect") if r.get("class") == "share"]
     one = next(g for g in root.iter("g") if g.get("data-role") == "planner")
     assert not [r for r in one.iter("rect") if r.get("class") == "share"]
