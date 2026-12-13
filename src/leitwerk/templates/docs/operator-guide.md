@@ -141,10 +141,13 @@ code 5. The operator decides:
 1. `leitwerk decide --issue N defer`: merge with follow-up. Use it only if no remaining blocker
    concerns a missing acceptance criterion. It files the blockers in a `deferred` issue, removes
    `gate:decision` and runs one confirmation review that does not report them again. If the
-   reviewer approves, the review status passes and the human merges. It is refused in phase
-   `maintain`.
+   reviewer approves, the review status passes and the human merges. In phase `maintain`,
+   deferring blockers is refused.
 2. `leitwerk decide --issue N fix`: one targeted fix. The implementer gets only the listed
    blockers, then one more review runs. If blockers remain, `gate:decision` is set again.
+
+When the trusted gate marker lists no blockers, either action releases the gate and runs a
+confirmation review. After approval, the human merges.
 
 You never approve the PR yourself. The reviewer sets the review status.
 

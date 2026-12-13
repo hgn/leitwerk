@@ -70,7 +70,7 @@ from leitwerk.implementation import (
     run_format_stage,
     run_implementation_checks,
 )
-from leitwerk.inlinereview import publish_review
+from leitwerk.inlinereview import approve_without_blockers, publish_review
 from leitwerk.journal import append_entry, read_entries
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
@@ -1302,6 +1302,7 @@ def _execute_role(
     holdout_root: Path | None = None,
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
+    review_pr: str | None = None,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
     """Run one role; reviewer runs also publish the leitwerk/review commit status."""
     if role != "reviewer" or dry_run:
@@ -1319,7 +1320,7 @@ def _execute_role(
     model = f"{reviewer_cfg.adapter}/{reviewer_cfg.model}" if reviewer_cfg else "unknown"
     gate = ReviewGate.start(root, model)
     try:
-        result = _run_role(
+        payload, changed, usage = _run_role(
             root,
             role,
             prompt,
@@ -1329,11 +1330,15 @@ def _execute_role(
             dry_run=dry_run,
             runtime_override=runtime_override,
         )
+        if review_pr and payload.get("status") in {"ok", "changes_requested"}:
+            payload = publish_review(root, review_pr, payload, gate.sha or "")
+        if skill == "review-pr":
+            payload = approve_without_blockers(payload)
     except Exception as exc:
         gate.fail(str(exc) or type(exc).__name__)
         raise
-    gate.finish(result[0])
-    return result
+    gate.finish(payload)
+    return payload, changed, usage
 
 
 def _run_role(
@@ -2328,6 +2333,7 @@ def _ticket_steps(
                     rev_prompt,
                     skill="review-pr",
                     issue=issue,
+                    review_pr=None if no_github else pr_url,
                 )
             except AuthExpiredError as exc:
                 rev_ui.fail(
@@ -2383,8 +2389,6 @@ def _ticket_steps(
                         else f"Looping findings back to implementer (attempt {attempt + 1})."
                     ),
                 )
-        if not no_github and pr_url and rev_payload.get("status") in {"ok", "changes_requested"}:
-            rev_payload = publish_review(root, pr_url, rev_payload, head_sha(root) or "")
         journal_steps.append(
             JournalStep(
                 role="reviewer",
@@ -2541,14 +2545,17 @@ def decide(
         str, typer.Option("--issue", help="GitHub issue number parked by gate:decision")
     ],
     no_auto_merge: Annotated[
-        bool, typer.Option("--no-auto-merge", help="fix only: leave an approved PR open")
+        bool, typer.Option("--no-auto-merge", help="Leave an approved PR open after a targeted fix")
     ] = False,
     quiet: Annotated[
         bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
     ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Resolve a ticket parked with gate:decision: defer its blockers or run one targeted fix.
+    """Resolve a ticket parked with gate:decision.
+
+    Defer the blockers or run one targeted fix. With an empty blocker list, either action
+    runs a confirmation review and leaves merging to the operator.
 
     Exit codes: 0 done, 1 error or the reviewer still requests changes, 5 gate:decision set
     again, 3 quota pause, 4 auth pause.
@@ -2564,19 +2571,19 @@ def decide(
         phase=phase_cfg.current,
         model_profile=active_profile_name(factory_state_dir(root)),
     )
-    if action == "defer" and phase_cfg.current == "maintain":
-        typer.echo(
-            "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
-            f"{issue} fix`.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
     _check_owner(root, issue)
     try:
         pr_url, blockers = load_decision(root, issue)
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
+    if blockers and action == "defer" and phase_cfg.current == "maintain":
+        typer.echo(
+            "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
+            f"{issue} fix`.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
     try:
         with ticket_worktree(root, issue, require_branch=True) as work_root:
             _decide_in(work_root, action, issue, pr_url, blockers, phase_cfg, no_auto_merge, quiet)
@@ -2597,7 +2604,7 @@ def _decide_in(
 ) -> None:
     listed = "\n".join(f"- {format_blocker(b)}" for b in blockers)
 
-    if action == "fix":
+    if blockers and action == "fix":
         try:
             release(
                 root,
@@ -2620,33 +2627,37 @@ def _decide_in(
         )
         return
 
-    ids = [str(b.get("id", "?")) for b in blockers]
+    findings = as_findings(blockers)
+    ref = ""
+    note = "proceed to confirmation review with no remaining blockers."
     try:
-        ref = file_review_followups(
-            root,
-            issue,
-            as_findings(blockers),
-            pr_ref=pr_url,
-            head=head_sha(root) or "",
-            deferred_by_operator=True,
-        )
-        release(
-            root,
-            issue,
-            pr_url,
-            f"Operator decision for #{issue}: merge with follow-up. These blockers are deferred "
-            f"to {ref}:\n\n{listed}",
-        )
+        if findings:
+            ref = file_review_followups(
+                root,
+                issue,
+                findings,
+                pr_ref=pr_url,
+                head=head_sha(root) or "",
+                deferred_by_operator=True,
+            )
+            note = f"merge with follow-up. These blockers are deferred to {ref}:\n\n{listed}"
+        release(root, issue, pr_url, f"Operator decision for #{issue}: {note}")
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    record_decisions(
-        root, issue, pr_url, as_findings(blockers), "deferred", f"operator deferred, filed in {ref}"
-    )
+    decision = "The review reached the round limit with no remaining blockers."
+    if findings:
+        record_decisions(
+            root, issue, pr_url, findings, "deferred", f"operator deferred, filed in {ref}"
+        )
+        ids = ", ".join(str(b.get("id", "?")) for b in blockers)
+        decision = (
+            f"At the review round limit the operator deferred these findings to {ref}: {ids}. "
+            "Do not report them again."
+        )
     prompt = (
-        f"Confirmation review for issue #{issue}. At the review round limit the operator "
-        f"deferred these findings to {ref}: {', '.join(ids)}. Do not report them again. Check "
-        "only the acceptance criteria of the ticket and crash or hang on realistic input.\n\n"
+        f"Confirmation review for issue #{issue}. {decision} Check only the acceptance criteria "
+        "of the ticket and crash or hang on realistic input.\n\n"
         f"{reviewer_phase_prompt(phase_cfg)}"
     )
     prompt = _with_decisions(root, issue, prompt)
@@ -2656,7 +2667,9 @@ def _decide_in(
     )
     started = time.monotonic()
     try:
-        payload, _, usage = _execute_role(root, "reviewer", prompt, skill="review-pr", issue=issue)
+        payload, _, usage = _execute_role(
+            root, "reviewer", prompt, skill="review-pr", issue=issue, review_pr=pr_url
+        )
     except AuthExpiredError as exc:
         typer.echo(f"PAUSED (auth expired): {exc}\n{retry}", err=True)
         raise typer.Exit(code=4) from None
@@ -2675,7 +2688,7 @@ def _decide_in(
         status=str(payload.get("status", "ok")),
         elapsed=time.monotonic() - started,
         usage=usage,
-        decision="defer",
+        decision=action,
     )
     if payload.get("status") != "ok":
         findings = [f for f in payload.get("findings", []) if isinstance(f, dict)]  # type: ignore[attr-defined]
@@ -2687,7 +2700,8 @@ def _decide_in(
         )
         raise typer.Exit(code=1)
     _file_followups(root, issue, payload, pr_url)
-    typer.echo(f"OK: #{issue} deferred to {ref} and confirmed by the reviewer. The human merges.")
+    deferred = f" deferred to {ref} and" if ref else ""
+    typer.echo(f"OK: #{issue}{deferred} confirmed by the reviewer. The human merges.")
 
 
 @app.command()

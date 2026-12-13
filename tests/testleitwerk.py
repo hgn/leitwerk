@@ -4489,17 +4489,64 @@ def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
     monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     _gh, _b, project = decide_env
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", ReviewGh())
     payload = {
         "status": "changes_requested",
         "summary": "AC missing",
-        "findings": [FOLLOWUP_FINDINGS[2]],
+        "findings": [_finding("F3", "implementation/a.py:3")],
     }
-    monkeypatch.setattr(
-        "leitwerk.cli._execute_role", lambda *_a, **_k: (payload, [], UsageMetrics())
-    )
+    monkeypatch.setattr("leitwerk.cli._run_role", lambda *_a, **_k: (payload, [], UsageMetrics()))
     res = _decide(project, "defer")
     assert res.exit_code == 1
     assert "still requests changes" in res.output
+
+
+@pytest.mark.parametrize("new_finding", [False, True])
+@pytest.mark.parametrize("phase", ["pilot", "maintain"])
+@pytest.mark.parametrize("action", ["fix", "defer"])
+def test_decide_confirms_empty_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    decide_env: DecideEnv,
+    phase: str,
+    action: str,
+    new_finding: bool,
+) -> None:
+    gh, branches, project = decide_env
+    gh.pr_comments.append({"authorAssociation": "OWNER", "body": github_marker("5", [])})
+    _set_budget_phase(project, phase)
+    _git(project, "add", "--all")
+    _git(project, "commit", "-qm", "Set up demo")
+    gate = FakeGh(project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", gate)
+    inline = ReviewGh()
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", inline)
+    prompts: list[str] = []
+
+    def fake_run_role(
+        _root: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        assert role == "reviewer"
+        prompts.append(prompt)
+        findings = [_finding("F1", "implementation/a.py:10")] if new_finding else []
+        return {**REVIEW_REJECTED, "findings": findings}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
+    res = _decide(project, action)
+    assert res.exit_code == 0, res.output
+    assert branches == ["5"]
+    assert [state for _, state, _ in gate.statuses()] == ["pending", "success"]
+    assert ["pr", "diff", "https://x/pull/9"] in [args for args, _ in inline.calls]
+    (prompt,) = prompts
+    assert "Confirmation review for issue #5" in prompt
+    assert "no remaining blockers" in prompt
+    created = gh.called("issue", "create")
+    assert len(created) == int(new_finding)
+    if new_finding:
+        (create,) = created
+        assert "### F1:" in create[create.index("--body") + 1]
+    assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
+    assert ["pr", "edit", "https://x/pull/9", "--remove-label", "gate:decision"] in gh.calls
+    assert "confirmed by the reviewer" in res.output
 
 
 def test_decide_defer_is_refused_in_maintain(decide_env: DecideEnv) -> None:
@@ -4520,6 +4567,8 @@ def test_decide_refuses_when_nothing_to_decide(decide_env: DecideEnv, what: str)
         gh.pr_comments[0]["authorAssociation"] = "NONE"
     res = _decide(project, "nonsense" if what == "bad-action" else "fix")
     assert res.exit_code == 1
+    if what == "untrusted":
+        assert "no trusted gate-decision marker found" in res.output
     assert not gh.called("issue", "edit")
 
 
@@ -6295,6 +6344,12 @@ deleted file mode 100644
 -bye
 """
 
+REVIEW_REJECTED = {
+    "status": "changes_requested",
+    "stage1_spec_ok": False,
+    "stage2_quality_ok": False,
+}
+
 
 def _finding(
     fid: str, location: str, severity: str = "blocker", rule: str = "REQ-1"
@@ -6327,18 +6382,19 @@ def test_downgrade_makes_outside_blockers_minor_and_can_turn_the_verdict_ok() ->
     outside = _finding("F2", "implementation/a.py:10")
     nowhere = _finding("F3", "REQ-7 is not implemented")
     findings = [inside, outside, nowhere]
-    payload: dict[str, object] = {"status": "changes_requested", "findings": findings}
+    payload: dict[str, object] = {**REVIEW_REJECTED, "findings": findings}
     inline, out = split_findings(findings, lines)
     assert [(f["id"], p, n) for f, p, n in inline] == [("F1", "implementation/a.py", 3)]
     assert [f["id"] for f in out] == ["F2", "F3"]
     kept = downgrade(payload, out)
-    assert kept["status"] == "changes_requested"
+    assert {key: kept[key] for key in REVIEW_REJECTED} == REVIEW_REJECTED
     kept_findings = kept["findings"]
     assert isinstance(kept_findings, list)
     assert [f["severity"] for f in kept_findings] == ["blocker", "minor", "minor"]
     assert findings[1]["severity"] == "blocker"  # the input stays untouched
-    only_outside: dict[str, object] = {"status": "changes_requested", "findings": [outside]}
-    assert downgrade(only_outside, [outside])["status"] == "ok"
+    only_outside: dict[str, object] = {**REVIEW_REJECTED, "findings": [outside]}
+    approved = downgrade(only_outside, [outside])
+    assert {key: approved[key] for key in APPROVED} == APPROVED
 
 
 class InlineComment(TypedDict):
@@ -6520,12 +6576,25 @@ def test_publish_review_survives_gh_failures(
     assert "boom" in capsys.readouterr().err
 
 
-def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
-    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+@pytest.mark.parametrize("severity", ["blocker", "major", "minor", None])
+@pytest.mark.parametrize("earlier_blocker", [False, True])
+def test_ticket_approves_without_in_diff_blockers(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    tmp_path: Path,
+    severity: str | None,
+    earlier_blocker: bool,
 ) -> None:
     gh = ReviewGh()
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
     _patch_ticket_github(monkeypatch, tmp_path)
+    _git(demo_project, "add", "--all")
+    _git(demo_project, "commit", "-qm", "Set up demo")
+    _git(demo_project, "branch", "ticket/gh-42")
+    gate = FakeGh(demo_project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", gate)
+    marked: list[str] = []
+    monkeypatch.setattr("leitwerk.cli.mark_gate_decision", lambda *_a, **_kw: marked.append("gate"))
     filed: list[list[dict[str, object]]] = []
 
     def file_followups(
@@ -6537,27 +6606,38 @@ def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
     monkeypatch.setattr("leitwerk.cli.file_review_followups", file_followups)
     roles: list[str] = []
 
-    def fake_execute(
+    def fake_run_role(
         _r: Path, role: str, _prompt: str, **_kw: object
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles.append(role)
         if role == "reviewer":
-            findings = [_finding("F1", "implementation/elsewhere.py:5")]
-            return (
-                {"status": "changes_requested", "summary": "x", "findings": findings},
-                [],
-                UsageMetrics(),
-            )
+            findings = []
+            if earlier_blocker and roles.count("reviewer") == 1:
+                findings = [_finding("F1", "implementation/a.py:3")]
+            elif severity is not None:
+                location = (
+                    "implementation/a.py:10" if severity == "blocker" else "implementation/a.py:3"
+                )
+                findings = [_finding("F2", location, severity)]
+            return {**REVIEW_REJECTED, "findings": findings}, [], UsageMetrics()
         return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
 
-    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     res = CliRunner().invoke(
         cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
     )
     assert res.exit_code == 0, res.output
-    assert roles.count("reviewer") == 1
-    assert [f["severity"] for f in filed[0]] == ["minor"]
-    assert len(gh.reviews()) == 1
+    assert roles.count("reviewer") == roles.count("implementer") == 1 + earlier_blocker
+    assert marked == []
+    failures = ["pending", "failure"] if earlier_blocker else []
+    assert [state for _, state, _ in gate.statuses()] == [*failures, "pending", "success"]
+    if severity is None:
+        assert filed == []
+    else:
+        (followups,) = filed
+        assert [(f["id"], f["severity"]) for f in followups] == [
+            ("F2", "minor" if severity == "blocker" else severity)
+        ]
 
 
 def test_followups_comment_on_an_open_issue_with_the_same_location_or_rule(

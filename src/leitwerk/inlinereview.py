@@ -87,6 +87,18 @@ def split_findings(
     return inline, outside
 
 
+def approve_without_blockers(payload: dict[str, object]) -> dict[str, object]:
+    """Approve a changes-requested verdict once all remaining findings are non-blocking."""
+    if payload.get("status") != "changes_requested":
+        return payload
+    findings = payload.get("findings")
+    if isinstance(findings, list) and any(
+        isinstance(f, dict) and f.get("severity") == "blocker" for f in findings
+    ):
+        return payload
+    return {**payload, "status": "ok", "stage1_spec_ok": True, "stage2_quality_ok": True}
+
+
 def downgrade(payload: dict[str, object], outside: list[dict[str, object]]) -> dict[str, object]:
     """Copy of the review payload where findings outside the diff are minor, never blockers.
 
@@ -101,12 +113,7 @@ def downgrade(payload: dict[str, object], outside: list[dict[str, object]]) -> d
         {**f, "severity": "minor"} if isinstance(f, dict) and id(f) in ids else f
         for f in (raw if isinstance(raw, list) else [])
     ]
-    status = payload.get("status")
-    if status == "changes_requested" and not any(
-        isinstance(f, dict) and f.get("severity") == "blocker" for f in findings
-    ):
-        status = "ok"
-    return {**payload, "findings": findings, "status": status}
+    return approve_without_blockers({**payload, "findings": findings})
 
 
 def comment_body(finding: dict[str, object]) -> str:
@@ -176,8 +183,8 @@ def publish_review(
 ) -> dict[str, object]:
     """Post the findings as one review, resolve fixed threads, return the payload to act on.
 
-    The returned payload differs from the input only in the severity of findings outside the
-    PR diff. Without the diff nothing is posted or downgraded.
+    Downgrading blockers outside the diff can also approve the review.
+    Without the diff nothing is posted or downgraded.
     """
     number = _extract_number_from_ref(pr_url)
     raw = payload.get("findings")
