@@ -10,11 +10,12 @@ import shutil
 import socket
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Never, TypedDict, Unpack
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from leitwerk.adapters import (
     InvocationSpec,
@@ -92,6 +93,7 @@ from leitwerk.models import (
     HlrFile,
     ImplementationCommands,
     RoleModelConfig,
+    RuntimeBackend,
     strip_ticket_prefix,
 )
 from leitwerk.phase import implementer_phase_prompt
@@ -3566,10 +3568,14 @@ def test_run_reviewer_files_followups_only_when_approved(
     filed: list[str] = []
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: "abc123")
-    monkeypatch.setattr(
-        "leitwerk.cli.file_review_followups",
-        lambda _r, issue, _findings, **_kw: filed.append(issue) or "#99",
-    )
+
+    def file_followups(
+        _root: Path, issue: str, _findings: list[dict[str, object]], **_kw: object
+    ) -> str:
+        filed.append(issue)
+        return "#99"
+
+    monkeypatch.setattr("leitwerk.cli.file_review_followups", file_followups)
     payload: dict[str, object] = {
         "status": status,
         "summary": "review done",
@@ -3697,7 +3703,12 @@ def test_reviewer_phase_prompt_has_phase_round_and_previous_blockers() -> None:
     from leitwerk.models import PhaseConfig
     from leitwerk.phase import reviewer_phase_prompt
 
-    blocker = {"id": "F3", "severity": "blocker", "location": "a.py:1", "actual": "no output"}
+    blocker: dict[str, object] = {
+        "id": "F3",
+        "severity": "blocker",
+        "location": "a.py:1",
+        "actual": "no output",
+    }
     prompt = reviewer_phase_prompt(
         PhaseConfig(), round_no=2, round_limit=2, previous_blockers=[blocker]
     )
@@ -3763,7 +3774,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
 ) -> None:
     _patch_ticket_github(monkeypatch, tmp_path)
-    marked: list[tuple[str, str, list[str], int, str]] = []
+    marked: list[tuple[str, str, list[dict[str, object]], int, str]] = []
     monkeypatch.setattr(
         "leitwerk.cli.mark_gate_decision",
         lambda _r, issue, pr, blockers, *, round_limit, phase: marked.append(
@@ -3864,7 +3875,7 @@ def test_mark_gate_decision_labels_issue_and_pr_and_comments(
         return GhResult(ok=True, stdout="", stderr="")
 
     monkeypatch.setattr(github, "_run_gh", fake_gh)
-    blocker = {"id": "F3", "location": "a.py:1", "actual": "broken <b> --> end"}
+    blocker: dict[str, object] = {"id": "F3", "location": "a.py:1", "actual": "broken <b> --> end"}
     github.mark_gate_decision(
         tmp_path, "7", "https://x/pull/9", [blocker], round_limit=2, phase="pilot"
     )
@@ -3961,8 +3972,8 @@ class PilotGh:
     """Stands in for gh: issue lists by (state, label), tracking issue comments, a call log."""
 
     def __init__(self) -> None:
-        self.lists: dict[tuple[str, str], list[dict]] = {}
-        self.comments: list[dict] = []
+        self.lists: dict[tuple[str, str], list[dict[str, object]]] = {}
+        self.comments: list[dict[str, str]] = []
         self.tracking = True
         self.calls: list[list[str]] = []
 
@@ -3985,7 +3996,7 @@ class PilotGh:
         return [c[c.index("--title") + 1] for c in self.calls if c[:2] == ["issue", "create"]]
 
 
-def marker_comment(sha: str, verdict: str, assoc: str = "OWNER") -> dict:
+def marker_comment(sha: str, verdict: str, assoc: str = "OWNER") -> dict[str, str]:
     body = f"<!-- leitwerk:pilot-exit sha={sha} verdict={verdict} -->\nsummary"
     return {"body": body, "authorAssociation": assoc}
 
@@ -4041,7 +4052,11 @@ def test_preconditions_block_on_open_slices_and_deferred(pilot_gh: PilotGh, tmp_
     ],
 )
 def test_phase_maintain_refuses(
-    pilot_gh: PilotGh, demo_project: Path, comments: list[dict], deferred: bool, expected: str
+    pilot_gh: PilotGh,
+    demo_project: Path,
+    comments: list[dict[str, str]],
+    deferred: bool,
+    expected: str,
 ) -> None:
     pilot_gh.comments = comments
     if deferred:
@@ -4073,10 +4088,12 @@ def test_phase_maintain_succeeds_after_passed_gate(
     assert load_budgets_config(demo_project).phase.current == "maintain"
 
 
-def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict) -> list[str]:
+def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> list[str]:
     seen: list[str] = []
 
-    def fake_run_role(_root: Path, role: str, prompt: str, **kw: object) -> tuple:
+    def fake_run_role(
+        _root: Path, role: str, prompt: str, **kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         seen.append(f"{role}:{kw.get('skill')}")
         return payload, [], UsageMetrics()
 
@@ -4101,7 +4118,7 @@ def test_gate_pilot_exit_stops_on_open_slice_without_review(
 def test_gate_pilot_exit_ok_records_marker_and_lists_accepted(
     pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
-    payload = {
+    payload: dict[str, object] = {
         "status": "ok",
         "stage1_spec_ok": True,
         "stage2_quality_ok": True,
@@ -4128,7 +4145,7 @@ def test_gate_pilot_exit_ok_records_marker_and_lists_accepted(
 def test_gate_pilot_exit_files_each_blocker_and_fails(
     pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
-    def finding(fid: str, severity: str) -> dict:
+    def finding(fid: str, severity: str) -> dict[str, object]:
         return {
             "id": fid,
             "stage": "code-quality",
@@ -4139,7 +4156,7 @@ def test_gate_pilot_exit_files_each_blocker_and_fails(
             "actual": "y",
         }
 
-    payload = {
+    payload: dict[str, object] = {
         "status": "changes_requested",
         "stage1_spec_ok": False,
         "stage2_quality_ok": True,
@@ -4161,7 +4178,7 @@ def test_gate_pilot_exit_files_each_blocker_and_fails(
 def test_gate_pilot_exit_rejects_blocker_with_ok_status() -> None:
     from leitwerk.pilotexit import verdict_of
 
-    payload = {
+    payload: dict[str, object] = {
         "status": "ok",
         "stage1_spec_ok": True,
         "stage2_quality_ok": True,
@@ -4311,9 +4328,12 @@ def test_halt_comment_starts_with_plain_sentence(
     from leitwerk import github
 
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        github, "_run_gh", lambda args, cwd, **_k: calls.append(args) or GhResult(True, "", "")
-    )
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        calls.append(args)
+        return GhResult(True, "", "")
+
+    monkeypatch.setattr(github, "_run_gh", fake_gh)
     github.mark_issue_halt(tmp_path, "5", "reviewer", "boom", assignee="bob")
     body = next(c for c in calls if c[:2] == ["issue", "comment"])[-1]
     assert body.startswith("The automatic run for #5 stopped at the `reviewer` step")
@@ -4345,7 +4365,9 @@ def test_status_issue_names_project_and_explains_itself(demo_project: Path, tmp_
 class DecideGh:
     """Stands in for gh around `leitwerk decide`: one parked issue with a marker comment."""
 
-    def __init__(self, blockers: list[dict], assoc: str = "OWNER", labeled: bool = True) -> None:
+    def __init__(
+        self, blockers: list[dict[str, object]], assoc: str = "OWNER", labeled: bool = True
+    ) -> None:
         marker = github_marker("5", blockers)
         self.calls: list[list[str]] = []
         self.labeled = labeled
@@ -4373,20 +4395,23 @@ class DecideGh:
         return [c for c in self.calls if c[: len(prefix)] == list(prefix)]
 
 
-def github_marker(issue: str, blockers: list[dict]) -> str:
+def github_marker(issue: str, blockers: list[dict[str, object]]) -> str:
     from leitwerk.github import gate_marker
 
     return gate_marker(issue, blockers)
 
 
-PARKED = [
+PARKED: list[dict[str, object]] = [
     {"id": "F3", "location": "a.py:1", "actual": "crashes on empty input"},
     {"id": "F4", "location": "b.py:2", "actual": "wrong total"},
 ]
 
 
+type DecideEnv = tuple[DecideGh, list[str], Path]
+
+
 @pytest.fixture
-def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path):
+def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path) -> DecideEnv:
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     gh = DecideGh(PARKED)
     monkeypatch.setattr("leitwerk.decide._run_gh", gh)
@@ -4394,7 +4419,7 @@ def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Pa
     branches: list[str] = []
 
     @contextlib.contextmanager
-    def fake_worktree(root: Path, issue: str, **_kw: object):
+    def fake_worktree(root: Path, issue: str, **_kw: object) -> Iterator[Path]:
         branches.append(issue)
         yield root
 
@@ -4403,7 +4428,7 @@ def decide_env(monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Pa
     return gh, branches, demo_project
 
 
-def _decide(project: Path, action: str):
+def _decide(project: Path, action: str) -> Result:
     return CliRunner().invoke(
         cli_app, ["decide", action, "--issue", "5", "--no-auto-merge", "--repo-root", str(project)]
     )
@@ -4425,12 +4450,14 @@ def test_decide_parse_ignores_untrusted_and_other_issues() -> None:
 
 
 def test_decide_defer_files_followup_releases_labels_and_runs_confirmation_review(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     gh, branches, project = decide_env
     prompts: list[str] = []
 
-    def fake_execute(_r, role, prompt, **kw):
+    def fake_execute(
+        _r: Path, role: str, prompt: str, **kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         prompts.append(prompt)
         assert (role, kw["skill"], kw["issue"]) == ("reviewer", "review-pr", "5")
         return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
@@ -4455,7 +4482,7 @@ def test_decide_defer_files_followup_releases_labels_and_runs_confirmation_revie
 
 
 def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     _gh, _b, project = decide_env
     payload = {
@@ -4471,7 +4498,7 @@ def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
     assert "still requests changes" in res.output
 
 
-def test_decide_defer_is_refused_in_maintain(decide_env) -> None:
+def test_decide_defer_is_refused_in_maintain(decide_env: DecideEnv) -> None:
     gh, _b, project = decide_env
     _set_budget_phase(project, "maintain")
     res = _decide(project, "defer")
@@ -4482,7 +4509,7 @@ def test_decide_defer_is_refused_in_maintain(decide_env) -> None:
 
 
 @pytest.mark.parametrize("what", ["unlabeled", "untrusted", "bad-action"])
-def test_decide_refuses_when_nothing_to_decide(decide_env, what: str) -> None:
+def test_decide_refuses_when_nothing_to_decide(decide_env: DecideEnv, what: str) -> None:
     gh, _b, project = decide_env
     gh.labeled = what != "unlabeled"
     if what == "untrusted":
@@ -4493,14 +4520,16 @@ def test_decide_refuses_when_nothing_to_decide(decide_env, what: str) -> None:
 
 
 def test_decide_fix_runs_one_iteration_with_only_the_listed_blockers(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     gh, _branches, project = decide_env
     _patch_ticket_github(monkeypatch, project.parent / "t")
     roles: list[str] = []
     prompts: dict[str, str] = {}
 
-    def fake_execute(_r, role, prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles.append(role)
         prompts[role] = prompt
         if role == "reviewer":
@@ -4520,21 +4549,23 @@ def test_decide_fix_runs_one_iteration_with_only_the_listed_blockers(
 
 
 def test_decide_fix_sets_gate_decision_again_when_blockers_remain(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     _gh, _b, project = decide_env
     _patch_ticket_github(monkeypatch, project.parent / "t")
-    marked: list[list[dict]] = []
+    marked: list[list[dict[str, object]]] = []
     monkeypatch.setattr(
         "leitwerk.cli.mark_gate_decision",
         lambda _r, _i, _p, blockers, **_k: marked.append(blockers),
     )
     seen: list[str] = []
 
-    def fake_execute(_r, role, _prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         seen.append(role)
         if role == "reviewer":
-            payload = {
+            payload: dict[str, object] = {
                 "status": "changes_requested",
                 "summary": "no",
                 "findings": [FOLLOWUP_FINDINGS[2]],
@@ -4555,7 +4586,7 @@ def test_fast_track_task_passes_phase_line_to_implementer(
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     prompts: dict[str, str] = {}
 
-    def fake_execute(_r, role, prompt, **_kw):
+    def fake_execute(_r: Path, role: str, prompt: str, **_kw: object) -> Never:
         prompts[role] = prompt
         raise RuntimeError("stop here")
 
@@ -4602,7 +4633,7 @@ def test_pilot_exit_issue_bodies_explain_themselves(
 ) -> None:
     from leitwerk.pilotexit import file_findings
 
-    payload = {"findings": [FOLLOWUP_FINDINGS[2], FOLLOWUP_FINDINGS[1]]}
+    payload: dict[str, object] = {"findings": [FOLLOWUP_FINDINGS[2], FOLLOWUP_FINDINGS[1]]}
     file_findings(Path("."), SHA, payload)
     bodies = [c[c.index("--body") + 1] for c in pilot_gh.calls if c[:2] == ["issue", "create"]]
     assert len(bodies) == 2
@@ -4625,7 +4656,9 @@ def _work(number: str, title: str, **kw: object) -> TicketStatus:
 def test_collect_links_work_items_prs_and_followups(
     monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
-    def issue(number: int, title: str, labels: list[str], body: str, state: str = "OPEN") -> dict:
+    def issue(
+        number: int, title: str, labels: list[str], body: str, state: str = "OPEN"
+    ) -> dict[str, object]:
         return {
             "number": number,
             "title": title,
@@ -5158,8 +5191,6 @@ def _commit_all(project: Path) -> None:
 def test_ticket_subprocess_carries_profile_from_main_repo(
     demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import leitwerk.autopilot as autopilot
-
     _commit_all(demo_project)
     update_flight_config(demo_project, level="queue", max_parallel=1, auto_merge=False)
     monkeypatch.delenv("LEITWERK_MODEL_PROFILE", raising=False)
@@ -5175,7 +5206,7 @@ def test_ticket_subprocess_carries_profile_from_main_repo(
         seen.append((Path(kwargs["cwd"]), kwargs["env"]))
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(autopilot.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     sample = [
         SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",))
     ]
@@ -5397,8 +5428,12 @@ def _git_out(repo: Path, *args: str) -> str:
 
 @pytest.mark.parametrize("runtime, stale_local", [("bwrap", True), ("unboxed", False)])
 def test_ticket_rerun_resumes_before_planner(
-    remote_project, monkeypatch, tmp_path, runtime, stale_local
-):
+    remote_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runtime: str,
+    stale_local: bool,
+) -> None:
     from leitwerk.adapters import QuotaExceededError
 
     root = remote_project
@@ -5417,7 +5452,7 @@ def test_ticket_rerun_resumes_before_planner(
     _git(root, "checkout", "main")
     seen = []
 
-    def record_planner(repo, role, _prompt, **kwargs):
+    def record_planner(repo: Path, role: str, _prompt: str, **_kw: object) -> Never:
         seen.append(
             (role, _git_out(repo, "branch", "--show-current"), _git_out(repo, "rev-parse", "HEAD"))
         )
@@ -5434,7 +5469,9 @@ def test_ticket_rerun_resumes_before_planner(
 
 
 @pytest.mark.parametrize("start_branch", ["main", "ticket/gh-17"])
-def test_commit_ticket_branch_preserves_existing_tip(remote_project, start_branch):
+def test_commit_ticket_branch_preserves_existing_tip(
+    remote_project: Path, start_branch: str
+) -> None:
     root = remote_project
     branch = "ticket/gh-17"
     _git(root, "checkout", "-b", branch)
@@ -5568,12 +5605,14 @@ def test_implementer_prompt_carries_pilot_failing_test_rule() -> None:
 
 
 def test_decide_records_which_way_the_operator_went(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     _gh, _branches, project = decide_env
     _patch_ticket_github(monkeypatch, project.parent / "t")
 
-    def fake_execute(_r, role, _prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         if role == "reviewer":
             return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
         return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
@@ -5596,7 +5635,9 @@ def test_ticket_records_a_quota_pause_with_the_role_that_hit_it(
 
     _patch_ticket_github(monkeypatch, tmp_path)
 
-    def fake_execute(_r, role, _prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         if role == "implementer":
             raise QuotaExceededError("usage limit reached", "claude")
         return {"status": "ok", "summary": "plan"}, [], UsageMetrics()
@@ -5742,16 +5783,24 @@ def test_stopped_implementer_keeps_its_work_and_the_rerun_resumes(
         return run_agent_process(argv, **{**kw, "timeout": 2, "grace_seconds": 1})
 
     monkeypatch.setattr("leitwerk.cli.run_agent_process", quick_run)
+
+    class RoleOptions(TypedDict, total=False):
+        skill: str | None
+        issue: str | None
+        holdout_root: Path | None
+        dry_run: bool
+        runtime_override: RuntimeBackend | None
+
     real_run_once = cli_module._run_role_once
     monkeypatch.setattr("leitwerk.cli.get_adapter", lambda _name: _FakeAgentAdapter(ending))
     monkeypatch.setattr("leitwerk.cli.detect_quota_or_rate_limit", lambda _text: None)
 
     def fake_execute(
-        root: Path, role: str, prompt: str, **kw: object
+        root: Path, role: str, prompt: str, **kw: Unpack[RoleOptions]
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         if role == "planner":
             return {"status": "ok", "summary": "planned"}, [], UsageMetrics()
-        return real_run_once(root, role, prompt, **kw)  # type: ignore[arg-type]
+        return real_run_once(root, role, prompt, **kw)
 
     monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
     # Allow only good files: pretend the guard refuses bad.py like a real violation would.
@@ -5794,7 +5843,7 @@ def test_ticket_runs_in_a_worktree_and_leaves_the_main_checkout_alone(
     (root / ".leitwerk/local.toml").write_text('model_profile = "cheap"\n', encoding="utf-8")
     seen: list[tuple[Path, str, bool]] = []
 
-    def record(repo: Path, role: str, _prompt: str, **_kw: object):
+    def record(repo: Path, role: str, _prompt: str, **_kw: object) -> Never:
         local = repo / ".leitwerk/local.toml"
         seen.append((repo, _git_out(repo, "rev-parse", "HEAD"), local.is_file()))
         raise QuotaExceededError("test pause")
@@ -5955,7 +6004,12 @@ def test_review_schema_has_optional_case_and_if_skipped_and_skill_demands_a_case
 def test_format_finding_renders_case_and_if_skipped_only_when_given() -> None:
     from leitwerk.github import format_finding
 
-    base = {"id": "F1", "severity": "major", "actual": "Total is wrong.", "expected": "Sum all."}
+    base: dict[str, object] = {
+        "id": "F1",
+        "severity": "major",
+        "actual": "Total is wrong.",
+        "expected": "Sum all.",
+    }
     plain = format_finding(base)
     assert "Case:" not in plain
     assert "If skipped:" not in plain
@@ -6020,7 +6074,7 @@ def test_marker_survives_hostile_text() -> None:
 class DecisionsGh:
     """gh stand-in for one ticket: issue body, an open PR and the PR comments."""
 
-    def __init__(self, comments: list[dict] | None = None) -> None:
+    def __init__(self, comments: list[dict[str, str]] | None = None) -> None:
         self.comments = comments or []
         self.calls: list[list[str]] = []
 
@@ -6039,7 +6093,9 @@ class DecisionsGh:
 def _reviewer_prompts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     prompts: list[str] = []
 
-    def fake_execute(_r, role, prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         if role == "reviewer":
             prompts.append(prompt)
             return {"status": "ok", "summary": "fine", "findings": []}, [], UsageMetrics()
@@ -6084,7 +6140,7 @@ def test_run_reviewer_prompt_carries_decisions_unless_no_github(
 
 
 def test_decide_defer_records_the_deferred_blockers_and_hands_them_to_the_reviewer(
-    monkeypatch: pytest.MonkeyPatch, decide_env
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
 ) -> None:
     _gh, _b, project = decide_env
     posted: list[list[str]] = []
@@ -6136,7 +6192,9 @@ deleted file mode 100644
 """
 
 
-def _finding(fid: str, location: str, severity: str = "blocker", rule: str = "REQ-1") -> dict:
+def _finding(
+    fid: str, location: str, severity: str = "blocker", rule: str = "REQ-1"
+) -> dict[str, object]:
     return {
         "id": fid,
         "stage": "code-quality",
@@ -6164,29 +6222,50 @@ def test_downgrade_makes_outside_blockers_minor_and_can_turn_the_verdict_ok() ->
     inside = _finding("F1", "implementation/a.py:3")
     outside = _finding("F2", "implementation/a.py:10")
     nowhere = _finding("F3", "REQ-7 is not implemented")
-    payload = {"status": "changes_requested", "findings": [inside, outside, nowhere]}
-    inline, out = split_findings(payload["findings"], lines)
+    findings = [inside, outside, nowhere]
+    payload: dict[str, object] = {"status": "changes_requested", "findings": findings}
+    inline, out = split_findings(findings, lines)
     assert [(f["id"], p, n) for f, p, n in inline] == [("F1", "implementation/a.py", 3)]
     assert [f["id"] for f in out] == ["F2", "F3"]
     kept = downgrade(payload, out)
     assert kept["status"] == "changes_requested"
-    assert [f["severity"] for f in kept["findings"]] == ["blocker", "minor", "minor"]
-    assert payload["findings"][1]["severity"] == "blocker"  # the input stays untouched
-    only_outside = {"status": "changes_requested", "findings": [outside]}
+    kept_findings = kept["findings"]
+    assert isinstance(kept_findings, list)
+    assert [f["severity"] for f in kept_findings] == ["blocker", "minor", "minor"]
+    assert findings[1]["severity"] == "blocker"  # the input stays untouched
+    only_outside: dict[str, object] = {"status": "changes_requested", "findings": [outside]}
     assert downgrade(only_outside, [outside])["status"] == "ok"
+
+
+class InlineComment(TypedDict):
+    path: str
+    line: int
+    side: str
+    body: str
+
+
+class PostedReview(TypedDict):
+    event: str
+    commit_id: str
+    body: str
+    comments: list[InlineComment]
 
 
 class ReviewGh:
     """gh stand-in for the PR review calls; records every call."""
 
-    def __init__(self, *, diff: str | None = PR_DIFF, threads: list[dict] | None = None) -> None:
+    def __init__(
+        self, *, diff: str | None = PR_DIFF, threads: list[dict[str, object]] | None = None
+    ) -> None:
         self.diff = diff
         self.threads = threads or []
         self.calls: list[tuple[list[str], str | None]] = []
         self.reject_inline = False
 
-    def __call__(self, args: list[str], cwd: Path, **kw: object) -> GhResult:
-        self.calls.append((args, kw.get("input_text")))  # type: ignore[arg-type]
+    def __call__(
+        self, args: list[str], cwd: Path, *, input_text: str | None = None, **_kw: object
+    ) -> GhResult:
+        self.calls.append((args, input_text))
         if args[:2] == ["pr", "diff"]:
             if self.diff is None:
                 return GhResult(ok=False, stdout="", stderr="too large")
@@ -6197,12 +6276,13 @@ class ReviewGh:
             }
             return GhResult(ok=True, stdout=json.dumps(nodes), stderr="")
         if args[:3] == ["api", "--method", "POST"] and self.reject_inline:
-            body = json.loads(kw["input_text"])  # type: ignore[arg-type]
+            assert input_text is not None
+            body = json.loads(input_text)
             if body["comments"]:
                 return GhResult(ok=False, stdout="", stderr="422 line must be part of the diff")
         return GhResult(ok=True, stdout="{}", stderr="")
 
-    def reviews(self) -> list[dict]:
+    def reviews(self) -> list[PostedReview]:
         return [json.loads(i) for a, i in self.calls if a[:3] == ["api", "--method", "POST"] and i]
 
     def graphql(self, word: str) -> list[list[str]]:
@@ -6211,7 +6291,7 @@ class ReviewGh:
         ]
 
 
-def _thread(finding: dict, tid: str, resolved: bool = False) -> dict:
+def _thread(finding: dict[str, object], tid: str, resolved: bool = False) -> dict[str, object]:
     from leitwerk.inlinereview import comment_body
 
     return {
@@ -6230,7 +6310,7 @@ def test_publish_review_posts_one_review_with_inline_comments_and_body_findings(
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
     inside = _finding("F1", "implementation/a.py:3")
     outside = _finding("F2", "implementation/a.py:10", rule="REQ-2")
-    payload = {
+    payload: dict[str, object] = {
         "status": "changes_requested",
         "summary": "two issues",
         "findings": [inside, outside],
@@ -6251,7 +6331,9 @@ def test_publish_review_posts_one_review_with_inline_comments_and_body_findings(
     post_args = next(a for a, _ in gh.calls if a[:3] == ["api", "--method", "POST"])
     assert "repos/{owner}/{repo}/pulls/42/reviews" in post_args
     assert result["status"] == "changes_requested"
-    assert [f["severity"] for f in result["findings"]] == ["blocker", "minor"]
+    result_findings = result["findings"]
+    assert isinstance(result_findings, list)
+    assert [f["severity"] for f in result_findings] == ["blocker", "minor"]
 
 
 def test_publish_review_falls_back_to_a_body_review_when_github_refuses_comments(
@@ -6262,7 +6344,10 @@ def test_publish_review_falls_back_to_a_body_review_when_github_refuses_comments
     gh = ReviewGh()
     gh.reject_inline = True
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
-    payload = {"status": "ok", "findings": [_finding("F1", "implementation/a.py:3", "minor")]}
+    payload: dict[str, object] = {
+        "status": "ok",
+        "findings": [_finding("F1", "implementation/a.py:3", "minor")],
+    }
     publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc")
     first, second = gh.reviews()
     assert first["comments"]
@@ -6277,7 +6362,10 @@ def test_publish_review_without_diff_warns_and_changes_nothing(
 
     gh = ReviewGh(diff=None)
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
-    payload = {"status": "changes_requested", "findings": [_finding("F1", "x.py:1")]}
+    payload: dict[str, object] = {
+        "status": "changes_requested",
+        "findings": [_finding("F1", "x.py:1")],
+    }
     assert publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc") is payload
     assert gh.reviews() == []
     assert "PR diff unavailable" in capsys.readouterr().err
@@ -6295,7 +6383,10 @@ def test_publish_review_resolves_threads_of_fixed_findings_and_skips_open_ones(
         threads=[_thread(still, "T1"), _thread(fixed, "T2"), _thread(done, "T3", resolved=True)]
     )
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
-    payload = {"status": "changes_requested", "findings": [{**still, "id": "F5"}]}
+    payload: dict[str, object] = {
+        "status": "changes_requested",
+        "findings": [{**still, "id": "F5"}],
+    }
     publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "b" * 40)
     assert gh.reviews() == []  # F1 already has an open thread, nothing new to say
     (reply,) = gh.graphql("addPullRequestReviewThreadReply")
@@ -6316,7 +6407,10 @@ def test_publish_review_survives_gh_failures(
         return GhResult(ok=False, stdout="", stderr="boom")
 
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", broken)
-    payload = {"status": "ok", "findings": [_finding("F1", "implementation/a.py:3", "minor")]}
+    payload: dict[str, object] = {
+        "status": "ok",
+        "findings": [_finding("F1", "implementation/a.py:3", "minor")],
+    }
     result = publish_review(tmp_path, "https://github.com/o/r/pull/42", payload, "abc")
     assert result["status"] == "ok"
     assert "boom" in capsys.readouterr().err
@@ -6328,14 +6422,20 @@ def test_ticket_approves_when_the_only_blocker_is_outside_the_pr_diff(
     gh = ReviewGh()
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", gh)
     _patch_ticket_github(monkeypatch, tmp_path)
-    filed: list[list[dict]] = []
-    monkeypatch.setattr(
-        "leitwerk.cli.file_review_followups",
-        lambda _r, _i, findings, **_k: filed.append(findings) or "#99",
-    )
+    filed: list[list[dict[str, object]]] = []
+
+    def file_followups(
+        _root: Path, _issue: str, findings: list[dict[str, object]], **_kw: object
+    ) -> str:
+        filed.append(findings)
+        return "#99"
+
+    monkeypatch.setattr("leitwerk.cli.file_review_followups", file_followups)
     roles: list[str] = []
 
-    def fake_execute(_r, role, _prompt, **_kw):
+    def fake_execute(
+        _r: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles.append(role)
         if role == "reviewer":
             findings = [_finding("F1", "implementation/elsewhere.py:5")]
