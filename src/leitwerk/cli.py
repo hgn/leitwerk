@@ -70,7 +70,7 @@ from leitwerk.implementation import (
     run_format_stage,
     run_implementation_checks,
 )
-from leitwerk.inlinereview import publish_review
+from leitwerk.inlinereview import approve_without_blockers, publish_review
 from leitwerk.journal import append_entry, read_entries
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
@@ -1303,7 +1303,6 @@ def _execute_role(
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
     review_pr: str | None = None,
-    at_round_limit: bool = False,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
     """Run one role; reviewer runs also publish the leitwerk/review commit status."""
     if role != "reviewer" or dry_run:
@@ -1333,16 +1332,8 @@ def _execute_role(
         )
         if review_pr and payload.get("status") in {"ok", "changes_requested"}:
             payload = publish_review(root, review_pr, payload, gate.sha or "")
-        # Use the findings left after diff filtering when deciding whether to park the ticket.
-        if at_round_limit and payload.get("status") == "changes_requested":
-            raw_findings = payload.get("findings")
-            findings = (
-                [f for f in raw_findings if isinstance(f, dict)]
-                if isinstance(raw_findings, list)
-                else []
-            )
-            if not blocker_findings(findings):
-                payload = {**payload, "status": "ok"}
+        if skill == "review-pr":
+            payload = approve_without_blockers(payload)
     except Exception as exc:
         gate.fail(str(exc) or type(exc).__name__)
         raise
@@ -2343,7 +2334,6 @@ def _ticket_steps(
                     skill="review-pr",
                     issue=issue,
                     review_pr=None if no_github else pr_url,
-                    at_round_limit=at_round_limit,
                 )
             except AuthExpiredError as exc:
                 rev_ui.fail(
@@ -2555,14 +2545,17 @@ def decide(
         str, typer.Option("--issue", help="GitHub issue number parked by gate:decision")
     ],
     no_auto_merge: Annotated[
-        bool, typer.Option("--no-auto-merge", help="fix only: leave an approved PR open")
+        bool, typer.Option("--no-auto-merge", help="Leave an approved PR open after a targeted fix")
     ] = False,
     quiet: Annotated[
         bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
     ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Resolve a ticket parked with gate:decision: defer its blockers or run one targeted fix.
+    """Resolve a ticket parked with gate:decision.
+
+    Defer the blockers or run one targeted fix. With an empty blocker list, either action
+    runs a confirmation review and leaves merging to the operator.
 
     Exit codes: 0 done, 1 error or the reviewer still requests changes, 5 gate:decision set
     again, 3 quota pause, 4 auth pause.
@@ -2578,22 +2571,19 @@ def decide(
         phase=phase_cfg.current,
         model_profile=active_profile_name(factory_state_dir(root)),
     )
-    if action == "defer" and phase_cfg.current == "maintain":
-        typer.echo(
-            "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
-            f"{issue} fix`.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
     _check_owner(root, issue)
     try:
         pr_url, blockers = load_decision(root, issue)
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    if action == "fix" and not blockers:
-        typer.echo(f"Issue #{issue} has no remaining blockers. Nothing to fix.")
-        return
+    if blockers and action == "defer" and phase_cfg.current == "maintain":
+        typer.echo(
+            "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
+            f"{issue} fix`.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
     try:
         with ticket_worktree(root, issue, require_branch=True) as work_root:
             _decide_in(work_root, action, issue, pr_url, blockers, phase_cfg, no_auto_merge, quiet)
@@ -2614,7 +2604,7 @@ def _decide_in(
 ) -> None:
     listed = "\n".join(f"- {format_blocker(b)}" for b in blockers)
 
-    if action == "fix":
+    if blockers and action == "fix":
         try:
             release(
                 root,
@@ -2677,7 +2667,9 @@ def _decide_in(
     )
     started = time.monotonic()
     try:
-        payload, _, usage = _execute_role(root, "reviewer", prompt, skill="review-pr", issue=issue)
+        payload, _, usage = _execute_role(
+            root, "reviewer", prompt, skill="review-pr", issue=issue, review_pr=pr_url
+        )
     except AuthExpiredError as exc:
         typer.echo(f"PAUSED (auth expired): {exc}\n{retry}", err=True)
         raise typer.Exit(code=4) from None
@@ -2696,7 +2688,7 @@ def _decide_in(
         status=str(payload.get("status", "ok")),
         elapsed=time.monotonic() - started,
         usage=usage,
-        decision="defer",
+        decision=action,
     )
     if payload.get("status") != "ok":
         findings = [f for f in payload.get("findings", []) if isinstance(f, dict)]  # type: ignore[attr-defined]
