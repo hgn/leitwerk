@@ -1,0 +1,103 @@
+"""Local verify gate: run the CI container checks on the host before anything is pushed."""
+
+from __future__ import annotations
+
+import re
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from leitwerk.implementation import (
+    CI_STAGES,
+    ImplementationCheckReport,
+    collect_implementation_steps,
+    run_implementation_checks,
+)
+from leitwerk.logexcerpt import build_excerpt, failing_stage
+
+CheckRunner = Callable[..., ImplementationCheckReport]
+
+
+_MISSING_IMAGE = re.compile(r"image|manifest unknown|not known", re.IGNORECASE)
+
+
+def _unavailable(reason: str, rounds: int) -> LocalVerifyResult:
+    detail = f"skipped, {reason}"
+    print(f"NOTICE: local verify {detail}", file=sys.stderr)
+    return LocalVerifyResult("skipped", detail, fix_rounds=rounds)
+
+
+@dataclass(frozen=True)
+class LocalVerifyResult:
+    status: str  # "passed", "skipped" or "failed"
+    detail: str  # one line for the PR evidence and the halt message
+    stage: str = ""
+    excerpt: str = ""
+    fix_rounds: int = 0
+
+
+def _denies_warnings(root: Path) -> bool:
+    try:
+        steps = collect_implementation_steps(root, CI_STAGES)
+    except (OSError, ValueError):
+        return False
+    for _stage, argv in steps:
+        joined = " ".join(argv).replace("-D ", "-D").replace("-Dwarnings", "-D warnings")
+        if "-D warnings" in joined:
+            return True
+    return False
+
+
+def run_local_verify(
+    root: Path,
+    *,
+    max_fix_rounds: int,
+    request_fix: Callable[[str, str, int], None],
+    check: CheckRunner = run_implementation_checks,
+) -> LocalVerifyResult:
+    """Run the container checks; on red let `request_fix(excerpt, stage, round_no)` repair.
+
+    Skips with a notice on stderr when no container runtime or no commands are configured.
+    """
+    rounds = 0
+    build_tried = False
+    build_next = False  # one-shot: only the retry after a missing image rebuilds
+    while True:
+        build_now, build_next = build_next, False
+        try:
+            report = check(
+                root,
+                stages=CI_STAGES,
+                in_container=True,
+                capture_output=True,
+                build_image=build_now,
+            )
+        except (RuntimeError, OSError) as exc:
+            return _unavailable(f"container checks unavailable: {exc}", rounds)
+        if report.skipped:
+            return _unavailable("no implementation commands configured", rounds)
+        if report.ok:
+            detail = f"passed in container ({report.mode})"
+            if rounds:
+                detail += f" after {rounds} fix round(s)"
+            return LocalVerifyResult("passed", detail, fix_rounds=rounds)
+
+        stage = failing_stage(report.output)
+        code = report.steps[0].returncode if report.steps else 1
+        if not stage:
+            # The container never ran the project commands, so the code is not to blame.
+            if not build_tried and _MISSING_IMAGE.search(report.output):
+                build_tried = build_next = True
+                print("Local verify image is missing; building it once.", file=sys.stderr)
+                continue
+            lines = [ln.strip() for ln in report.output.splitlines() if ln.strip()]
+            reason = lines[-1][:160] if lines else f"exit code {code}"
+            return _unavailable(f"container did not run the checks: {reason}", rounds)
+        excerpt = build_excerpt(report.output, deny_warnings=_denies_warnings(root))
+        if rounds >= max_fix_rounds:
+            detail = f"failed at stage '{stage}' after {rounds} fix round(s)"
+            return LocalVerifyResult("failed", detail, stage, excerpt, rounds)
+        rounds += 1
+        print(f"Local verify failed at stage '{stage}'; fix round {rounds}.", file=sys.stderr)
+        request_fix(excerpt, stage, rounds)

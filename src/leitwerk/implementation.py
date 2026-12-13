@@ -55,6 +55,7 @@ class ImplementationCheckReport:
     mode: str
     steps: list[CommandStepResult] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    output: str = ""  # combined stdout and stderr, only filled with capture_output
 
 
 def resolve_container_runtime(preferred: str = "auto") -> str | None:
@@ -208,8 +209,12 @@ def run_implementation_checks(
     in_container: bool = False,
     build_image: bool = False,
     runtime: str = "auto",
+    capture_output: bool = False,
 ) -> ImplementationCheckReport:
-    """Run the polyglot commands from implementation.toml locally or in the verify container."""
+    """Run the polyglot commands from implementation.toml locally or in the verify container.
+
+    `capture_output` (container mode only) collects the log in the report instead of streaming it.
+    """
     steps = collect_implementation_steps(repo_root, stages)
     mode = "container" if in_container else "host"
     if not steps:
@@ -255,22 +260,34 @@ def run_implementation_checks(
         allow_network=allow_network,
     )
     t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=str(repo_root), check=False)
+    if capture_output:
+        cproc = subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+    else:
+        cproc = subprocess.run(cmd, cwd=str(repo_root), check=False, text=True)
     dur = time.monotonic() - t0
     step_res = [
         CommandStepResult(
             stage=",".join(dict.fromkeys(s for s, _ in steps)),
             argv=[rt, "run", budgets.container.image_verify],
-            returncode=proc.returncode,
+            returncode=cproc.returncode,
             duration_seconds=dur,
         )
     ]
     return ImplementationCheckReport(
-        ok=proc.returncode == 0,
+        ok=cproc.returncode == 0,
         skipped=False,
         mode=f"container:{rt}",
         steps=step_res,
         notes=notes,
+        output=cproc.stdout or "" if capture_output else "",
     )
 
 

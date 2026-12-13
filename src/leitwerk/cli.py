@@ -72,6 +72,7 @@ from leitwerk.implementation import (
 )
 from leitwerk.inlinereview import approve_without_blockers, publish_review
 from leitwerk.journal import append_entry, read_entries
+from leitwerk.localverify import run_local_verify
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
     ReviewGate,
@@ -1901,6 +1902,7 @@ def _ticket_steps(
     issue_context = f"GitHub issue #{issue}"
     branch = f"ticket/gh-{issue}"
     pr_url = ""
+    verify_note = ""
     changed: list[str] = []
     all_changed = prog.files
 
@@ -2248,6 +2250,102 @@ def _ticket_steps(
             typer.echo(f"HALT in implementer: {reason}", err=True)
             raise typer.Exit(code=2)
 
+        verify_cfg = budgets_cfg.local_verify
+        if verify_cfg.enabled:
+            prog.step = "verify"
+            progress.info("Running the CI container checks locally before pushing...")
+
+            def request_fix(
+                excerpt: str, stage: str, round_no: int, attempt: int = attempt
+            ) -> None:
+                nonlocal changed
+                t_fix = time.monotonic()
+                fix_prompt = (
+                    f"Implement {issue_context}\n\nThe local container checks (same as CI) "
+                    f"failed at stage '{stage}'. Fix only these errors, nothing else:\n"
+                    f"{excerpt}\n\n{implementer_phase_prompt(phase_cfg)}"
+                )
+                try:
+                    fix_payload, fix_changed, fix_usage = _execute_role(
+                        root, "implementer", fix_prompt, issue=issue
+                    )
+                except AuthExpiredError as exc:
+                    typer.echo(f"PAUSED (auth expired) in implementer: {exc}", err=True)
+                    prog.reason = f"auth expired: {exc}"
+                    raise typer.Exit(code=4) from None
+                except QuotaExceededError as exc:
+                    typer.echo(f"PAUSED (quota/rate-limit) in implementer: {exc}", err=True)
+                    prog.reason = f"quota/rate-limit: {exc}"
+                    _echo_quota_action(exc.adapter)
+                    record_kpi("paused", attempt, "implementer")
+                    raise typer.Exit(code=3) from None
+                except (RuntimeError, ValueError, PermissionError) as exc:
+                    halt_on_step_error("implementer", t_fix, attempt, exc)
+                changed = sorted({*changed, *fix_changed})
+                all_changed.update(fix_changed)
+                journal_steps.append(
+                    JournalStep(
+                        role="implementer",
+                        adapter=impl_cfg.adapter,
+                        model=impl_cfg.model,
+                        status=str(fix_payload.get("status", "unknown")),
+                        elapsed_seconds=time.monotonic() - t_fix,
+                        detail=(
+                            f"Local verify fix round {round_no} (stage {stage}): "
+                            f"{str(fix_payload.get('summary', ''))[:300]}"
+                        ),
+                        usage=fix_usage.format_compact(),
+                        input_tokens=fix_usage.input_tokens or 0,
+                        output_tokens=fix_usage.output_tokens or 0,
+                        cached_input_tokens=fix_usage.cached_input_tokens or 0,
+                        cache_creation_tokens=fix_usage.cache_creation_tokens or 0,
+                        cost_usd=fix_usage.cost_usd or 0.0,
+                    )
+                )
+                if fix_payload.get("status") == "halt":
+                    halt_reason = str(fix_payload.get("summary", "implementer halted"))
+                    prog.reason = halt_reason
+                    if not no_github:
+                        halt_md = format_execution_journal(
+                            issue,
+                            branch,
+                            attempt,
+                            sorted(all_changed),
+                            journal_steps,
+                            auto_merge_status="halted",
+                            local_verify=f"fix round {round_no} halted at stage {stage}",
+                        )
+                        mark_issue_halt(root, issue, "implementer", halt_reason, journal_md=halt_md)
+                    record_kpi("halt", attempt)
+                    typer.echo(f"HALT in implementer: {halt_reason}", err=True)
+                    raise typer.Exit(code=2)
+
+            verify = run_local_verify(
+                root, max_fix_rounds=verify_cfg.max_fix_rounds, request_fix=request_fix
+            )
+            verify_note = verify.detail
+            tracked_files = sorted(all_changed)
+            if verify.status == "failed":
+                reason = (
+                    f"local verify failed at stage '{verify.stage}' ({verify.detail}):\n"
+                    f"{verify.excerpt}"
+                )
+                prog.reason = reason
+                if not no_github:
+                    journal_md = format_execution_journal(
+                        issue,
+                        branch,
+                        attempt,
+                        tracked_files,
+                        journal_steps,
+                        auto_merge_status="halted",
+                        local_verify=verify.detail,
+                    )
+                    mark_issue_halt(root, issue, "verify", reason, journal_md=journal_md)
+                record_kpi("halt", attempt)
+                typer.echo(f"HALT in local verify (stage {verify.stage}): {reason}", err=True)
+                raise typer.Exit(code=2)
+
         prog.step = "fitness"
         # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
         progress.info("Running deterministic `leitwerk fitness` and secret scan...")
@@ -2266,6 +2364,7 @@ def _ticket_steps(
                         tracked_files,
                         journal_steps,
                         auto_merge_status="halted",
+                        local_verify=verify_note,
                     )
                     mark_issue_halt(root, issue, "fitness", reason, journal_md=journal_md)
                 record_kpi("halt", attempt)
@@ -2293,6 +2392,7 @@ def _ticket_steps(
                 journal_steps,
                 reviewer_verdict="pending",
                 auto_merge_status="skipped (--no-auto-merge)" if no_auto_merge else "pending",
+                local_verify=verify_note,
             )
             pr_url = commit_and_open_ticket_pr(
                 root,
@@ -2418,6 +2518,7 @@ def _ticket_steps(
                         journal_steps,
                         reviewer_verdict="approved",
                         auto_merge_status="skipped (--no-auto-merge)",
+                        local_verify=verify_note,
                     )
                     update_pr_body(root, pr_url, f"Closes #{issue}\n\n{final_journal}")
                 else:
@@ -2430,6 +2531,7 @@ def _ticket_steps(
                         journal_steps,
                         reviewer_verdict="approved",
                         auto_merge_status="enabled" if auto_ok else f"failed ({auto_detail})",
+                        local_verify=verify_note,
                     )
                     update_pr_body(root, pr_url, f"Closes #{issue}\n\n{final_journal}")
                     if not auto_ok:
@@ -2507,6 +2609,7 @@ def _ticket_steps(
                     journal_steps,
                     reviewer_verdict="changes_requested",
                     auto_merge_status="halted",
+                    local_verify=verify_note,
                 )
                 mark_issue_halt(root, issue, "reviewer", reason, journal_md=halt_journal)
                 if pr_url:
@@ -2527,6 +2630,7 @@ def _ticket_steps(
             journal_steps,
             reviewer_verdict="changes_requested",
             auto_merge_status="halted",
+            local_verify=verify_note,
         )
         mark_issue_halt(root, issue, "coordinator", reason, journal_md=halt_journal)
         if pr_url:

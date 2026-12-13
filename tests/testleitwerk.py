@@ -67,6 +67,7 @@ from leitwerk.implementation import (
     run_format_stage,
     run_implementation_checks,
 )
+from leitwerk.localverify import LocalVerifyResult
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.mergegate import (
     ReviewGate,
@@ -3555,6 +3556,110 @@ def test_ticket_approves_with_nonblocking_findings_without_looping(
     assert len(filed) == 1
     assert filed[0][0] == "42"
     assert [f["id"] for f in filed[0][1]] == ["F1", "F2"]
+
+
+def test_ticket_halts_before_push_and_review_when_local_verify_stays_red(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    roles_run: list[str] = []
+    pushed: list[dict[str, object]] = []
+    halts: list[tuple[str, str]] = []
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_issue_halt",
+        lambda _r, _i, role, reason, **_kw: halts.append((role, reason)),
+    )
+
+    def fake_pr(_r: Path, **kw: object) -> str:
+        pushed.append(kw)
+        return "https://github.com/hgn/demo/pull/42"
+
+    monkeypatch.setattr("leitwerk.cli.commit_and_open_ticket_pr", fake_pr)
+
+    def fake_execute(
+        _root: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        roles_run.append(role)
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    def red_gate(_root: Path, *, request_fix: Any, **_kw: object) -> LocalVerifyResult:
+        request_fix("error[E0432]: boom", "build", 1)
+        request_fix("error[E0432]: boom", "build", 2)
+        return LocalVerifyResult("failed", "failed at stage 'build'", "build", "error[E0432]", 2)
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    monkeypatch.setattr("leitwerk.cli.run_local_verify", red_gate)
+    res = CliRunner().invoke(
+        cli_app,
+        ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)],
+    )
+    assert res.exit_code == 2, res.output
+    assert roles_run.count("implementer") == 3
+    assert "reviewer" not in roles_run
+    # Only the existing stopped-run save may push, and it is marked as work in progress.
+    assert all(kw.get("wip_note") for kw in pushed)
+    assert halts[0][0] == "verify"
+    assert "build" in halts[0][1]
+
+
+def test_ticket_halts_at_once_when_a_verify_fix_round_halts(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    roles_run: list[str] = []
+    pushed: list[dict[str, object]] = []
+    halts: list[tuple[str, str]] = []
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
+    monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
+    monkeypatch.setattr(
+        "leitwerk.cli.fetch_issue",
+        lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="Do demo", labels=()),
+    )
+    monkeypatch.setattr("leitwerk.cli.set_issue_status", lambda _r, _n, _s: None)
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_issue_halt",
+        lambda _r, _i, role, reason, **_kw: halts.append((role, reason)),
+    )
+
+    def fake_pr(_r: Path, **kw: object) -> str:
+        pushed.append(kw)
+        return "https://github.com/hgn/demo/pull/42"
+
+    monkeypatch.setattr("leitwerk.cli.commit_and_open_ticket_pr", fake_pr)
+
+    def fake_execute(
+        _root: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        roles_run.append(role)
+        if roles_run.count("implementer") > 1:
+            return {"status": "halt", "summary": "spec conflict"}, [], UsageMetrics()
+        return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
+
+    def red_gate(_root: Path, *, request_fix: Any, **_kw: object) -> LocalVerifyResult:
+        request_fix("error[E0432]: boom", "build", 1)
+        request_fix("error[E0432]: boom", "build", 2)
+        return LocalVerifyResult("failed", "failed at stage 'build'", "build", "error[E0432]", 2)
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    monkeypatch.setattr("leitwerk.cli.run_local_verify", red_gate)
+    res = CliRunner().invoke(
+        cli_app,
+        ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)],
+    )
+    assert res.exit_code == 2, res.output
+    assert roles_run.count("implementer") == 2
+    assert "reviewer" not in roles_run
+    # Only the existing stopped-run save may push, and it is marked as work in progress.
+    assert all(kw.get("wip_note") for kw in pushed)
+    assert len(halts) == 1
+    assert halts[0] == ("implementer", "spec conflict")
 
 
 @pytest.mark.parametrize(
