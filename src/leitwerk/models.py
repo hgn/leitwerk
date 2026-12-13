@@ -213,6 +213,12 @@ class GithubConfig(StrictModel):
     )
 
 
+class LocalVerifyConfig(StrictModel):
+    # Run the CI container checks on the host after the implementer and before any push.
+    enabled: bool = True
+    max_fix_rounds: int = Field(default=2, ge=0, le=5)
+
+
 class UsageConfig(StrictModel):
     # Days of run history shown per task in the dashboard; older runs collapse into one row.
     days: int = Field(default=30, ge=1, le=3650)
@@ -228,6 +234,7 @@ class BudgetsConfig(StrictModel):
     git: GitConfig = Field(default_factory=GitConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)
     usage: UsageConfig = Field(default_factory=UsageConfig)
+    local_verify: LocalVerifyConfig = Field(default_factory=LocalVerifyConfig)
 
 
 class SizeLimitsConfig(StrictModel):

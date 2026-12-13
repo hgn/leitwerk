@@ -567,6 +567,7 @@ def format_execution_journal(
     *,
     reviewer_verdict: str | None = None,
     auto_merge_status: str | None = None,
+    local_verify: str = "",
 ) -> str:
     total_elapsed = sum(s.elapsed_seconds for s in steps)
     total_in = sum(s.input_tokens for s in steps)
@@ -629,6 +630,7 @@ def format_execution_journal(
 
     verdict_line = f"`{reviewer_verdict}`" if reviewer_verdict else "`pending`"
     merge_line = f"`{auto_merge_status}`" if auto_merge_status else "`pending`"
+    verify_line = f"- **Local verify:** {local_verify}\n" if local_verify else ""
 
     return (
         f"## Factory Run Summary (Issue #{issue_number})\n\n"
@@ -645,6 +647,7 @@ def format_execution_journal(
         "### Scope and Changed Files\n\n"
         f"- **Branch:** `{branch}`\n"
         f"- **Reviewer verdict:** {verdict_line} · **GitHub auto-merge:** {merge_line}\n"
+        f"{verify_line}"
         f"{files_block}\n\n"
         "<details>\n"
         "<summary>Full step notes</summary>\n\n"

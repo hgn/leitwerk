@@ -432,6 +432,16 @@ Where `leitwerk fitness` runs automatically:
 - **In GitHub Actions (`reusable-pr-gate.yml` and `reusable-ci.yml`):** Blocks every PR that leaks secrets, exceeds file limits, or breaks an ADR boundary with zero AI cost.
 - **With real coverage/mutation ratchets:** Feed JSON metrics from any language's coverage or mutation tool into `leitwerk ratchet check --metrics-file coverage.json` and `leitwerk ratchet update --metrics-file coverage.json`.
 
+### Local verify gate in the ticket flow
+
+After the implementer and before any push, PR update or review, `leitwerk ticket` runs the same container checks as CI (`leitwerk implementation-check --in-container`) on the host. If they fail, the implementer gets a short excerpt of the log, never the whole log: the error lines with a few lines of context, then the last 40 lines, at most about 4 KB. Up to two fix rounds run. If the checks are still red, the run stops with `HALT` (exit code 2) and names the failing stage. Nothing broken is pushed and the reviewer does not start. A green result shows as `Local verify` in the PR body. The gate is skipped with a notice when no container runtime or no implementation commands exist. Configure it in `.leitwerk/config/budgets.toml`:
+
+```toml
+[local_verify]
+enabled = true
+max_fix_rounds = 2
+```
+
 ---
 
 ## 7. Polyglot Toolchains, CI Implementation Checks, and Staging Excludes
