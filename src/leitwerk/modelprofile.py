@@ -1,9 +1,9 @@
 """Model profiles: who runs which role, chosen per workstation, defined in the project.
 
 `.leitwerk/config/model-profiles.toml` (committed) holds named profiles. A profile overlays
-adapter, model and effort of roles on top of roles.toml. Timeouts, skills, mounts and
+adapter, model and effort of roles in a complete profile. Timeouts, skills, mounts and
 independence pairs always stay in roles.toml. The selection is workstation specific:
-`.leitwerk/local.toml` (not committed) holds `model_profile` and optionally `auto_fallback`.
+`.leitwerk/local.toml` (not committed) holds `model_profile`.
 `LEITWERK_MODEL_PROFILE` overrides the selection for one shell.
 
 All functions take the project state dir (`.leitwerk`).
@@ -25,7 +25,6 @@ ENV_VAR = "LEITWERK_MODEL_PROFILE"
 ADAPTERS = ("agy", "claude", "codex")
 LOCAL_FILE = "local.toml"
 GITIGNORE_LINE = ".leitwerk/local.toml"
-_PROFILE_KEYS = {"inherits", "fallback"}
 _ENTRY_KEYS = {"adapter", "model", "effort"}
 
 
@@ -107,30 +106,29 @@ def header_tag(state_dir: Path) -> str:
 
 
 def profile_entries(data: dict[str, Any], name: str) -> dict[str, dict[str, Any]]:
-    """Role entries of a profile after `inherits`; a child entry replaces the parent's."""
+    """Role entries of a profile. Every profile defines its own complete role set."""
     profiles = data.get("profiles", {})
-    chain: list[str] = []
-    current: str | None = name
-    while current is not None:
-        if current in chain:
-            cycle = " -> ".join([*chain, current])
-            raise ModelProfileError(f"model profiles inherit in a cycle: {cycle}")
-        if current not in profiles:
-            if not chain:
-                known = ", ".join(sorted(profiles)) or "none"
-                raise ModelProfileError(f"unknown model profile '{name}'. Known: {known}.")
-            raise ModelProfileError(f"model profile '{chain[-1]}' inherits unknown '{current}'.")
-        chain.append(current)
-        parent = profiles[current].get("inherits")
-        current = str(parent) if parent is not None else None
+    if not isinstance(profiles, dict):
+        raise ModelProfileError("model-profiles.toml: `profiles` must be a table of profiles.")
+    if name not in profiles:
+        known = ", ".join(sorted(profiles)) or "none"
+        raise ModelProfileError(f"unknown model profile '{name}'. Known: {known}.")
+    body = profiles[name]
+    if not isinstance(body, dict):
+        raise ModelProfileError(f"model profile '{name}' must be a table of role assignments.")
     entries: dict[str, dict[str, Any]] = {}
-    for profile_name in reversed(chain):
-        for key, value in profiles[profile_name].items():
-            if key in _PROFILE_KEYS:
-                continue
-            if not isinstance(value, dict):
-                raise ModelProfileError(f"model profile '{profile_name}': `{key}` is not a role.")
-            entries[key] = value
+    for role, value in body.items():
+        if role in {"inherits", "fallback"}:
+            raise ModelProfileError(
+                f"model profile '{name}': `{role}` is no longer supported; define every project "
+                "role directly in this profile."
+            )
+        if not isinstance(value, dict):
+            raise ModelProfileError(
+                f"model profile '{name}': `{role}` is not a role assignment. "
+                "Define every project role directly in this profile."
+            )
+        entries[role] = value
     return entries
 
 
@@ -141,6 +139,11 @@ def _entry_role(
     unknown = sorted(set(entry) - _ENTRY_KEYS)
     if unknown:
         raise ModelProfileError(f"{where}: unknown key {', '.join(unknown)}.")
+    missing = sorted(_ENTRY_KEYS - set(entry))
+    if missing:
+        raise ModelProfileError(
+            f"{where}: missing {', '.join(missing)}. Add adapter, model, and effort explicitly."
+        )
     adapter = entry.get("adapter")
     if adapter not in ADAPTERS:
         raise ModelProfileError(
@@ -153,7 +156,7 @@ def _entry_role(
             {
                 "adapter": adapter,
                 "model": entry["model"],
-                "effort": entry.get("effort", base.effort),
+                "effort": entry["effort"],
                 "timeout_seconds": base.timeout_seconds,
             }
         )
@@ -163,14 +166,24 @@ def _entry_role(
 
 
 def effective_roles_config(project: RolesConfig, data: dict[str, Any], name: str) -> RolesConfig:
-    """Project roles overlaid by the profile; refuses a result that breaks independence."""
+    """Apply a complete profile; refuses missing roles or broken independence."""
     roles = dict(project.roles)
-    for role, entry in sorted(profile_entries(data, name).items()):
-        if role not in roles:
-            known = ", ".join(sorted(roles))
-            raise ModelProfileError(
-                f"model profile '{name}' names unknown role '{role}'. Known: {known}."
-            )
+    entries = profile_entries(data, name)
+    unknown = sorted(set(entries) - set(roles))
+    if unknown:
+        known = ", ".join(sorted(roles))
+        raise ModelProfileError(
+            f"model profile '{name}' names unknown role '{unknown[0]}'. Known: {known}. Remove "
+            "unknown assignments and define each listed project role once."
+        )
+    missing = sorted(set(roles) - set(entries))
+    if missing:
+        names = ", ".join(missing)
+        raise ModelProfileError(
+            f"model profile '{name}' is missing roles: {names}. Add every listed role to "
+            f"[profiles.{name}] in .leitwerk/config/model-profiles.toml."
+        )
+    for role, entry in sorted(entries.items()):
         roles[role] = _entry_role(name, role, entry, roles[role])
     result = RolesConfig(distinct_pairs=project.distinct_pairs, roles=roles)
     errors = result.independence_errors()
@@ -186,10 +199,10 @@ def profile_file_errors(project: RolesConfig, data: dict[str, Any]) -> list[str]
     for key in data:
         if key != "profiles":
             errors.append(f"model-profiles.toml: unknown top-level key `{key}`.")
-    for name, body in sorted(profiles.items()):
-        fallback = body.get("fallback") if isinstance(body, dict) else None
-        if fallback is not None and fallback not in profiles:
-            errors.append(f"model profile '{name}': fallback '{fallback}' does not exist.")
+    if not isinstance(profiles, dict):
+        errors.append("model-profiles.toml: `profiles` must be a table of profiles.")
+        return errors
+    for name, _body in sorted(profiles.items()):
         try:
             effective_roles_config(project, data, name)
         except ModelProfileError as exc:
@@ -227,13 +240,14 @@ def select_profile(state_dir: Path, project: RolesConfig, name: str | None) -> N
     """Make `name` the selection of this workstation (None clears it). It is checked first."""
     if name is not None:
         effective_roles_config(project, load_profiles(state_dir), name)
-    write_local(state_dir, model_profile=name)
+    # Remove a legacy opt-in; profile switching is always a human choice now.
+    write_local(state_dir, auto_fallback=None, model_profile=name)
 
 
 def list_profiles(data: dict[str, Any]) -> list[tuple[str, str]]:
     """(name, one line summary) per profile, sorted by name."""
     rows: list[tuple[str, str]] = []
-    for name, body in sorted(data.get("profiles", {}).items()):
+    for name, _body in sorted(data.get("profiles", {}).items()):
         try:
             entries = profile_entries(data, name)
         except ModelProfileError as exc:
@@ -244,42 +258,5 @@ def list_profiles(data: dict[str, Any]) -> list[tuple[str, str]]:
             adapter = str(entry.get("adapter", "?"))
             counts[adapter] = counts.get(adapter, 0) + 1
         mix = ", ".join(f"{adapter} {n}" for adapter, n in sorted(counts.items()))
-        extras = [f"{key} {body[key]}" for key in ("inherits", "fallback") if key in body]
-        tail = f"; {'; '.join(extras)}" if extras else ""
-        rows.append((name, f"{len(entries)} roles ({mix}){tail}"))
+        rows.append((name, f"{len(entries)} roles ({mix})"))
     return rows
-
-
-def quota_next_step(state_dir: Path, adapter: str) -> str | None:
-    """Hint for a run paused on quota: the fallback profile of the active one, if it has any."""
-    try:
-        active = active_profile(state_dir)
-        if active is None:
-            return None
-        body = load_profiles(state_dir).get("profiles", {}).get(active.name, {})
-    except ModelProfileError:
-        return None
-    fallback = body.get("fallback")
-    if not fallback:
-        return None
-    who = f" for {adapter}" if adapter else ""
-    return f"Quota reached{who}. Switch with: leitwerk model-profile {fallback}"
-
-
-def auto_fallback_target(state_dir: Path) -> tuple[str, str] | None:
-    """(active, fallback) when local.toml allows an automatic switch, else None.
-
-    An environment override is never rewritten: the user chose it for one shell.
-    """
-    try:
-        active = active_profile(state_dir)
-        if active is None or active.source != "local":
-            return None
-        local = load_local(state_dir)
-        profiles = load_profiles(state_dir).get("profiles", {})
-    except ModelProfileError:
-        return None
-    fallback = profiles.get(active.name, {}).get("fallback")
-    if local.get("auto_fallback") is True and fallback:
-        return active.name, str(fallback)
-    return None
