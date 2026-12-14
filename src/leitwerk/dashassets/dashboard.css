@@ -91,6 +91,10 @@ table.t{border-collapse:collapse;width:100%;font-size:.86rem}.t th{text-align:le
 div.share{display:inline-block;width:110px;height:8px;background:var(--line2);border-radius:99px;overflow:hidden;vertical-align:middle;margin-right:8px}div.share i{display:block;height:100%}.t small{color:var(--muted)}
 svg.flow{width:100%;height:auto}.box{fill:#fff;stroke-width:1.6}.bt{font-size:17px;font-weight:700;fill:#16202e}.bm{font-size:12px;fill:#516074;font-family:ui-monospace,monospace}.bs{font-size:12px;fill:#334155}.bs.fresh{fill:#16a34a;font-weight:600}.colhead{font-size:11px;fill:#7a8799;letter-spacing:.1em;font-weight:700}.el{font-size:12px;fill:#516074;font-weight:600}
 .fresh-line{color:var(--muted)}.rcgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.rc-h{display:flex;align-items:center;gap:9px;margin-bottom:10px}
+.rcgrid .rc{padding:14px 16px}.rc.idle{opacity:.6;padding:8px 14px;display:flex;align-items:center;gap:10px}.rc.idle .rc-h{margin:0}
+.rc.hot{border-color:#e7b24e}.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:2px 0 10px}.kpi{min-width:0}.kpi b{display:block;font-size:1.02rem;line-height:1.15;color:var(--ink);white-space:nowrap}.kpi span.l{font-size:.64rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.kpi .rb{display:block;height:4px;border-radius:99px;background:var(--line2);margin-top:4px;overflow:hidden}.kpi .rb i{display:block;height:100%;border-radius:99px}
+.kpi.halt.warn b{color:#b45309}.kpi.halt.bad b{color:#b91c1c}.rc.idle-grid{margin-top:12px}.idle-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
 .rc-m{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px}.rc-n{display:flex;justify-content:space-between;font-size:.84rem;color:var(--muted)}.rc-n b{color:var(--ink)}
 svg.bars{width:100%;height:auto}svg.bars .grid{stroke:#eef1f5}svg.bars .bar{fill:#b5c4ea}svg.bars .bar.top{fill:var(--accent)}.bv{font-size:11px;fill:#334155;font-weight:600}.bl{font-size:11px;fill:#7a8799}
 .rmgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.stack{display:flex;height:12px;border-radius:99px;overflow:hidden;background:var(--line2);margin:4px 0 12px}.stack i{display:block;height:100%;border-right:2px solid #fff}
@@ -138,6 +142,9 @@ svg.bundle{flex:none}svg.bundle path{stroke:#9fb0c8;fill:none;stroke-linecap:rou
 .nd{cursor:pointer}.nd .bx{stroke-width:1.6}.nd text{pointer-events:none}.nd a text{pointer-events:auto}
 .nd.s-open .bx{fill:var(--open-t);stroke:var(--open)}.nd.s-progress .bx{fill:var(--progress-t);stroke:var(--progress)}.nd.s-review .bx{fill:var(--review-t);stroke:var(--review)}.nd.s-done .bx{fill:var(--done-t);stroke:var(--done)}.nd.s-blocked .bx{fill:var(--blocked-t);stroke:var(--blocked)}
 .nid{font-size:13px;font-weight:700;fill:#1c2a44;font-family:ui-monospace,monospace}.nid.sm{font-size:11px}.nt{font-size:12.5px;fill:#1c2a44;font-weight:500}.nt.sm{font-size:11.5px}.nt2{font-size:10.5px;fill:#5d6b7e}
+.nd .bx{stroke-width:1.4}.nd .sbar{fill:var(--open)}.nd.s-progress .sbar{fill:var(--progress)}.nd.s-review .sbar{fill:var(--review)}.nd.s-done .sbar{fill:var(--done)}.nd.s-blocked .sbar{fill:var(--blocked)}
+.nd.c-hlr .bx{fill:#eceeff}.nd.c-req .bx{fill:#e4f3f5}.nd.c-wi .bx{fill:#f0f2f5}.nd.c-wi.wk-slice .bx{fill:#e6eefc}.nd.c-wi.wk-defect .bx{fill:#fdeaed}.nd.c-wi.wk-clarification .bx{fill:#fff3d9}
+.nd.c-req.nowork .bx{fill:#f3f9fa}
 .kp{fill:#eef1f5}.kp.k-slice{fill:#dbe5ff}.kp.k-defect{fill:#fbd9d9}.kp.k-task{fill:#d4efdd}.kp.k-clarification,.kp.k-other{fill:#e4e8ee}.kpt{font-size:9px;font-weight:700;fill:#334155;letter-spacing:.04em}
 svg.tg.hov .nd{opacity:.2}svg.tg.hov .eg{opacity:.06}svg.tg.hov .nd.hlp{opacity:1}svg.tg.hov .nd.hlp .bx{stroke-width:2.6}svg.tg.hov .eg.hlp{opacity:1}
 .nd.nomatch{opacity:.18}
@@ -190,3 +197,5 @@ details.tk>summary .num{min-width:46px}
 .tk .num,a.num{color:var(--ink)}
 .kind.k-internal{background:#eef1f5;color:#64748b}
 .msrow{grid-template-columns:260px minmax(200px,1fr) 62px minmax(320px,auto) 230px}
+
+.tk-val{display:flex;flex-direction:column;align-items:flex-end;line-height:1.15}.tk-val small{font-size:.72rem}
