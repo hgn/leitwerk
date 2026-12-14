@@ -3705,9 +3705,22 @@ def test_run_reviewer_files_followups_only_when_approved(
     assert filed == ["7"] * expected_filed
 
 
-@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize(
+    ("review_status", "has_blocker", "spec_ok"),
+    [
+        ("ok", False, False),
+        ("changes_requested", True, False),
+        ("ok", True, False),
+        ("ok", True, True),
+    ],
+)
 def test_run_reviewer_refreshes_status_on_open_ticket_pr(
-    monkeypatch: pytest.MonkeyPatch, remote_project: Path, tmp_path: Path, approved: bool
+    monkeypatch: pytest.MonkeyPatch,
+    remote_project: Path,
+    tmp_path: Path,
+    review_status: str,
+    has_blocker: bool,
+    spec_ok: bool,
 ) -> None:
     branch = "ticket/gh-7"
     _git(remote_project, "checkout", "-b", branch)
@@ -3741,10 +3754,13 @@ def test_run_reviewer_refreshes_status_on_open_ticket_pr(
         assert (role, _kw["skill"], _kw["issue"]) == ("reviewer", "review-pr", "7")
         assert "issue #7" in prompt
         assert [(sha, state) for sha, state, _ in gate.statuses()] == [(reviewed, "pending")]
-        if approved:
-            return {**REVIEW_REJECTED, "status": "ok", "findings": []}, [], UsageMetrics()
-        findings = [_finding("F1", "implementation/a.py:3")]
-        return {**REVIEW_REJECTED, "findings": findings}, [], UsageMetrics()
+        payload: dict[str, object] = {
+            "status": review_status,
+            "stage1_spec_ok": spec_ok,
+            "stage2_quality_ok": True,
+            "findings": [_finding("F1", "implementation/a.py:3")] if has_blocker else [],
+        }
+        return payload, [], UsageMetrics(input_tokens=42)
 
     monkeypatch.setattr("leitwerk.mergegate._run_gh", fake_gh)
     monkeypatch.setattr("leitwerk.inlinereview._run_gh", inline)
@@ -3759,8 +3775,16 @@ def test_run_reviewer_refreshes_status_on_open_ticket_pr(
     assert ["pr", "diff", url] in [args for args, _ in inline.calls]
     assert [(sha, state) for sha, state, _ in gate.statuses()] == [
         (reviewed, "pending"),
-        (reviewed, "success" if approved else "failure"),
+        (reviewed, "failure" if has_blocker else "success"),
     ]
+    result = json.loads(res.stdout)["result"]
+    assert result["status"] == ("changes_requested" if has_blocker else "ok")
+    assert result["stage1_spec_ok"] is (spec_ok or not has_blocker)
+    assert result["stage2_quality_ok"] is True
+    (metric,) = load_ticket_metrics(checkout)
+    assert metric.issue_title == "reviewer/review-pr"
+    assert metric.input_tokens == 42
+    assert not metrics_file_for_repo(tmp_path / "worktree").exists()
     assert _head(checkout) == main
     assert _git_out(checkout, "worktree", "list", "--porcelain").count("worktree ") == 1
 

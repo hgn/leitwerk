@@ -1585,8 +1585,9 @@ def _record_role_run(
     elapsed: float,
     usage: UsageMetrics,
     decision: str = "",
+    metrics_root: Path | None = None,
 ) -> None:
-    """Metric line for one role run that is not part of a ticket loop."""
+    """Record a standalone role run using its checkout's model configuration."""
     role_cfg = load_roles_config(root).roles.get(role)
     step = StepMetric(
         role=role,
@@ -1602,7 +1603,7 @@ def _record_role_run(
         ended_at=utc_stamp(),
     )
     record_ticket_metric(
-        root,
+        metrics_root or root,
         build_ticket_metric(
             issue_number=issue or f"run:{role}",
             issue_title=label,
@@ -1661,6 +1662,7 @@ def run(
                         quiet,
                         review_pr=pr["url"],
                         review_branch=branch,
+                        metrics_root=root,
                     )
                 return
         except (OSError, ValueError, WorktreeError) as exc:
@@ -1698,6 +1700,7 @@ def _run_in(
     review_pr: str | None = None,
     review_branch: str | None = None,
     publish_status: bool = True,
+    metrics_root: Path | None = None,
 ) -> None:
     roles_cfg = load_roles_config(root)
     role_cfg = roles_cfg.roles.get(role)
@@ -1768,6 +1771,7 @@ def _run_in(
         status=run_status,
         elapsed=time.monotonic() - started,
         usage=usage,
+        metrics_root=metrics_root,
     )
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
 
