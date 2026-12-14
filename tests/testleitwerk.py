@@ -7229,13 +7229,20 @@ def test_bwrap_binds_host_rustup_toolchains(
     cargo_home = tmp_path / "cargo"
     (cargo_home / "bin").mkdir(parents=True)
     (cargo_home / "bin" / "rustup").write_text("", encoding="utf-8")
+    (cargo_home / "registry").mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
     monkeypatch.setenv("RUSTUP_HOME", str(rustup_home))
     monkeypatch.setenv("CARGO_HOME", str(cargo_home))
     card = load_role_cards(demo_project)["implementer"]
     staged = stage_workspace(demo_project, card)
-    cmd = build_bwrap_command(card, staged, ["true"])
+    cmd = build_bwrap_command(card, staged, ["true"], cargo_target=target)
     joined = " ".join(cmd)
     assert f"--ro-bind {rustup_home} /leitwerk-rustup" in joined
+    assert f"--bind {cargo_home / 'registry'} /home/agent/.cargo/registry" in joined
+    assert "/home/agent/.cargo/git" not in joined
+    assert f"--bind {target} /leitwerk-cargo-target" in joined
+    assert "--setenv CARGO_TARGET_DIR /leitwerk-cargo-target" in joined
     assert f"--ro-bind {cargo_home / 'bin'} /leitwerk-cargo-bin" in joined
     assert "--setenv RUSTUP_HOME /leitwerk-rustup" in joined
     path_value = cmd[cmd.index("PATH") + 1]

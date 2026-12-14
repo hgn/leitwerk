@@ -10,6 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from leitwerk.cache import cargo_target_dir
 from leitwerk.config import factory_state_dir, load_budgets_config
 from leitwerk.models import RoleCard, RuntimeBackend
 from leitwerk.podman import (
@@ -137,6 +138,7 @@ def prepare_unboxed_workspace(staged: StagedWorkspace) -> Path:
 
 BWRAP_RUSTUP_HOME = "/leitwerk-rustup"
 BWRAP_CARGO_BIN = "/leitwerk-cargo-bin"
+BWRAP_CARGO_TARGET = "/leitwerk-cargo-target"
 
 
 def _host_rustup_mounts() -> tuple[Path, Path] | None:
@@ -159,6 +161,7 @@ def build_bwrap_command(
     inner_cmd: list[str],
     *,
     extra_env: dict[str, str] | None = None,
+    cargo_target: Path | None = None,
 ) -> list[str]:
     """Build a Linux Bubblewrap kernel-sandboxed command (no OCI image build required)."""
     _validate_extra_env(extra_env)
@@ -207,6 +210,15 @@ def build_bwrap_command(
         cmd.extend(["--ro-bind", str(cargo_bin), BWRAP_CARGO_BIN])
         cmd.extend(["--setenv", "RUSTUP_HOME", BWRAP_RUSTUP_HOME])
         path_parts.insert(1, BWRAP_CARGO_BIN)
+        # Reuse the host crate cache and a persistent target dir: a cold build of a large
+        # crate graph takes long enough that agent CLIs move it into the background and stop.
+        cargo_home = cargo_bin.parent
+        for sub in ("registry", "git"):
+            if (cargo_home / sub).is_dir():
+                cmd.extend(["--bind", str(cargo_home / sub), f"/home/agent/.cargo/{sub}"])
+        if cargo_target is not None:
+            cmd.extend(["--bind", str(cargo_target), BWRAP_CARGO_TARGET])
+            cmd.extend(["--setenv", "CARGO_TARGET_DIR", BWRAP_CARGO_TARGET])
     if staged.cli_binary is not None:
         host_bin, container_bin = staged.cli_binary
         bin_name = Path(container_bin).name
@@ -300,7 +312,11 @@ def build_runtime_plan(
         )
         return RuntimePlan(backend="podman", argv=argv, persist_auth=True)
     if chosen == "bwrap":
-        argv = build_bwrap_command(card, staged, inner_cmd, extra_env=extra_env)
+        cargo_target = cargo_target_dir(repo_root) / "bwrap"
+        cargo_target.mkdir(mode=0o700, exist_ok=True)
+        argv = build_bwrap_command(
+            card, staged, inner_cmd, extra_env=extra_env, cargo_target=cargo_target
+        )
         return RuntimePlan(backend="bwrap", argv=argv, persist_auth=True)
     return build_unboxed_plan(staged, inner_cmd, extra_env=extra_env)
 
