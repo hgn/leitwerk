@@ -13,6 +13,7 @@ from pathlib import Path
 from leitwerk import __version__
 from leitwerk.dashbase import esc
 from leitwerk.dashlinks import SYMBOLS, Links
+from leitwerk.dashlogo import favicon_link
 from leitwerk.dashmile import milestones, ticket_flow
 from leitwerk.dashmodel import milestone_groups, ticket_flows
 from leitwerk.dashover import mode_banner, overview, project
@@ -71,12 +72,14 @@ def render_dashboard_html(snap: ProjectSnapshot, *, now: datetime | None = None)
     live = f"generated {generated}" + (f", newest run {newest}" if newest else ", no runs")
     css = (ASSETS / "dashboard.css").read_text(encoding="utf-8")
     js = (ASSETS / "dashboard.js").read_text(encoding="utf-8")
+    logo = snap.logo_svg or '<span class="logo"></span>'
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>{esc(snap.repo_name)}: Project Status</title><style>{css}</style>"
+        f"<title>{esc(snap.repo_name)}: Project Status</title>{favicon_link(snap.logo_svg)}"
+        f"<style>{css}</style>"
         f"<noscript><style>.panel{{display:block}}</style></noscript></head><body>{SYMBOLS}"
-        f'<header class="top"><div class="top-in"><div class="brand"><span class="logo"></span>'
+        f'<header class="top"><div class="top-in"><div class="brand">{logo}'
         f'<div><h1>{esc(snap.repo_name)}</h1><div class="sub">Project status &middot; Leitwerk '
         f"{esc(__version__)} &middot; "
         f"baseline {esc(snap.baseline_name or 'not frozen')}</div></div>"

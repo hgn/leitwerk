@@ -7,7 +7,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.84em;bac
 .muted{color:var(--muted)}.tiny{font-size:.8rem}.grow{flex:1}.right{text-align:right}.pad{padding:8px 4px}
 header.top{background:var(--surface);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}
 .top-in{max-width:1680px;margin:0 auto;padding:16px 32px 0;display:flex;justify-content:space-between;align-items:center;gap:24px}
-.brand{display:flex;gap:14px;align-items:center}.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#2f5bd8,#7c3aed)}
+.brand{display:flex;gap:14px;align-items:center}.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#2f5bd8,#7c3aed)}.logo-svg{height:38px;width:auto;max-width:150px;display:block;flex:none}
 h1{margin:0;font-size:1.45rem;letter-spacing:-.02em}.sub{color:var(--muted);font-size:.85rem}
 .meta{display:flex;gap:8px;flex-wrap:wrap}.pill{font-size:.78rem;padding:4px 11px;border-radius:99px;background:#eff2f7;color:#37465c;font-weight:500}
 .pill.live{background:var(--done-t);color:#116b34;display:flex;align-items:center;gap:7px}.pill.live i{width:7px;height:7px;border-radius:50%;background:var(--done)}
