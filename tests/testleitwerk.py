@@ -38,6 +38,7 @@ from leitwerk.cli import app as cli_app
 from leitwerk.config import (
     USAGE_TABLE,
     load_budgets_config,
+    load_fitness_config,
     load_implementation_profile,
     load_role_cards,
     load_roles_config,
@@ -1591,6 +1592,71 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
     assert 'forge = "github"' in (proj_tty / ".leitwerk/version.toml").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("", (400, 400, 2500)),
+        ("max_file_lines = 600", (400, 600, 2500)),
+        ("max_file_lines = 200", (200, 200, 2500)),
+    ],
+)
+def test_fitness_size_defaults_and_legacy_configs(
+    tmp_path: Path, config: str, expected: tuple[int, int, int]
+) -> None:
+    config_dir = tmp_path / ".leitwerk/config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "fitness.toml").write_text(f"[size_limits]\n{config}\n", encoding="utf-8")
+    limits = load_fitness_config(tmp_path).size_limits
+    assert (
+        limits.target_file_lines,
+        limits.max_file_lines,
+        limits.pilot_max_file_lines,
+    ) == expected
+
+
+@pytest.mark.parametrize("override", ["target_file_lines = 401", "pilot_max_file_lines = 399"])
+def test_fitness_rejects_misordered_limits(demo_project: Path, override: str) -> None:
+    (demo_project / ".leitwerk/config/fitness.toml").write_text(
+        f"[size_limits]\n{override}\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="target_file_lines <= max_file_lines"):
+        load_fitness_config(demo_project)
+
+
+@pytest.mark.parametrize(
+    ("phase", "lines", "cap", "warning"),
+    [
+        ("pilot", 400, 2500, False),
+        ("pilot", 401, 2500, True),
+        ("pilot", 2500, 2500, True),
+        ("pilot", 2501, 2500, False),
+        ("maintain", 400, 400, False),
+        ("maintain", 401, 400, False),
+    ],
+)
+def test_fitness_phase_caps_and_advisory_warnings(
+    demo_project: Path, phase: str, lines: int, cap: int, warning: bool
+) -> None:
+    _set_budget_phase(demo_project, phase)
+    path = demo_project / "implementation/sized.py"
+    path.write_text("# line\n" * lines, encoding="utf-8")
+    args = ["fitness", "--no-commands", "--repo-root", str(demo_project)]
+    runner = CliRunner()
+    result = runner.invoke(cli_app, args)
+    assert result.exit_code == int(lines > cap), result.output
+    assert ("WARNING: [size:file-lines-target]" in result.stderr) is warning
+    if lines > cap:
+        assert "VIOLATION: [size:max-file-lines] implementation/sized.py" in result.stderr
+        assert f"{phase} cap: {cap}" in result.stderr
+    result = runner.invoke(cli_app, [*args, "--json"])
+    assert result.exit_code == int(lines > cap), result.output
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is (lines <= cap)
+    assert len(payload["warnings"]) == int(warning)
+    if warning:
+        assert "Aim to keep implementation files under 400 lines" in payload["warnings"][0]
+
+
 def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     demo_project: Path,
 ) -> None:
@@ -1630,6 +1696,7 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     assert json.loads(res_clean.stdout)["ok"] is True
 
     # Inject size, boundary, pattern, and secret violations
+    _set_budget_phase(demo_project, "maintain")
     (demo_project / "implementation/src/big.py").write_text("x = 1\n" * 60, encoding="utf-8")
     (demo_project / "implementation/src/core/engine.rs").write_text(
         "use crate::ui::panel;\npub fn run() { Some(1).unwrap(); }\n", encoding="utf-8"
@@ -1652,9 +1719,11 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     assert fit_path.is_file()
 
 
+@pytest.mark.parametrize("blocking", [False, True])
 def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
-    demo_project: Path, tmp_path: Path
+    demo_project: Path, tmp_path: Path, blocking: bool
 ) -> None:
+    (demo_project / "implementation/legacy.py").write_text("# line\n" * 401, encoding="utf-8")
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
         ["git", "-C", str(demo_project), "commit", "-s", "-m", "chore: seed"],
@@ -1712,14 +1781,16 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
         seen_roles.append(role)
         if role == "implementer":
             impl_attempts += 1
-            if impl_attempts == 1:
+            if blocking and impl_attempts == 1:
                 (r / "implementation/fix.py").write_text(f'BAD = "{fake_tok}"\n', encoding="utf-8")
                 return (
                     {"status": "ok", "summary": "first try"},
                     ["implementation/fix.py"],
                     UsageMetrics(),
                 )
-            assert "aws-access-key" in role_prompt
+            if blocking:
+                assert "aws-access-key" in role_prompt
+                assert "WARNING: [size:file-lines-target] implementation/legacy.py" in role_prompt
             (r / "implementation/fix.py").write_text("SAFE = True\n", encoding="utf-8")
             return (
                 {"status": "ok", "summary": "fixed secret"},
@@ -1736,8 +1807,8 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
         local_only=True,
     )
     assert res_ok.exit_code == 0, res_ok.summary
-    assert res_ok.attempts == 2
-    assert seen_roles == ["implementer", "implementer", "reviewer"]
+    assert res_ok.attempts == 1 + blocking
+    assert seen_roles == ["implementer"] * res_ok.attempts + ["reviewer"]
     assert res_ok.branch == "task/fix-parser-crash"
 
     # 3. Ratchet accepts --metrics-file cleanly
@@ -4346,7 +4417,6 @@ def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) 
 
     monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
-    monkeypatch.setattr("leitwerk.cli._pilot_exit_evidence", lambda _r: ["- fitness: OK"])
     return seen
 
 
@@ -6674,6 +6744,35 @@ def test_debt_without_markers_and_outside_git(tmp_path: Path) -> None:
     assert res.exit_code == 1
 
 
+def test_debt_and_pilot_exit_report_maintain_cap_in_pilot(
+    pilot_gh: PilotGh, demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (demo_project / "implementation/oversized.py").write_text("# line\n" * 401, encoding="utf-8")
+    (demo_project / "implementation/at_cap.py").write_text("# line\n" * 400, encoding="utf-8")
+    (demo_project / "implementation/ignored.svg").write_text("<line />\n" * 401, encoding="utf-8")
+    assert run_fitness_checks(demo_project).ok
+    expected = "[size:max-file-lines] implementation/oversized.py"
+    runner = CliRunner()
+    root_arg = ["--repo-root", str(demo_project)]
+    result = runner.invoke(cli_app, ["debt", *root_arg])
+    assert result.exit_code == 0, result.output
+    assert expected in result.stdout
+    assert "maintain cap: 400" in result.stdout
+    assert result.stdout.count("[size:max-file-lines]") == 1
+
+    def fake_run_role(
+        _root: Path, _role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        assert expected in prompt
+        return {"dry_run_command": "test reviewer"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
+    result = runner.invoke(cli_app, ["gate", "pilot-exit", "--dry-run", *root_arg])
+    assert result.exit_code == 0, result.output
+    assert expected in result.stdout
+
+
 def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:
     from leitwerk.cli import _pilot_exit_evidence
 
@@ -6682,7 +6781,8 @@ def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path)
     assert 'id="debt"' in html_doc
     assert "implementation/b.c:2" in html_doc
     assert "no-trigger" in html_doc
-    evidence = "\n".join(_pilot_exit_evidence(shortcut_repo))
+    fit = run_fitness_checks(shortcut_repo, run_commands=False, phase="maintain")
+    evidence = "\n".join(_pilot_exit_evidence(shortcut_repo, fit))
     assert "implementation/a.py:2, ceiling: reads all rows at once" in evidence
     assert "4 markers, 1 with no trigger." in evidence
 

@@ -402,7 +402,9 @@ Leitwerk enforces **project-owned, polyglot architectural fitness functions** in
 scan_roots = ["implementation", "tests/component"]
 
 [size_limits]
-max_file_lines = 600
+target_file_lines = 400     # Soft target in both phases.
+max_file_lines = 400        # Hard cap in maintain.
+pilot_max_file_lines = 2500 # Hard cap in pilot.
 exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
 
 [security]
@@ -425,6 +427,13 @@ forbid_patterns = ["\\.unwrap\\("]
 id = "native-linter"
 command = ["lint-imports"]
 ```
+
+Implementation files over the soft target emit warnings up to and including the phase's hard
+cap. Warnings have no effect on the fitness exit code or implementer retries. The hard cap
+blocks oversized files. Implementers are asked to aim for the target and split files where
+natural. Both `leitwerk debt` and `leitwerk gate pilot-exit` report files over the maintain cap
+while the project is still in pilot. Existing configs that set only `max_file_lines` keep that
+maintain cap and use the smaller of 400 and that cap as their target.
 
 Where `leitwerk fitness` runs automatically:
 - **Locally on demand:** `leitwerk fitness` (or `leitwerk fitness --json`)

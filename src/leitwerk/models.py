@@ -242,10 +242,24 @@ class BudgetsConfig(StrictModel):
 
 
 class SizeLimitsConfig(StrictModel):
-    max_file_lines: int = Field(default=600, ge=50)
+    max_file_lines: int = Field(default=400, ge=50)
+    target_file_lines: int = Field(
+        default_factory=lambda data: min(400, data.get("max_file_lines", 400)), ge=1
+    )
+    pilot_max_file_lines: int = Field(default=2500, ge=50)
     exclude_globs: list[str] = Field(
         default_factory=lambda: ["*.lock", "*.min.js", "*.svg", "*.json"]
     )
+
+    @model_validator(mode="after")
+    def _ordered_limits(self) -> SizeLimitsConfig:
+        if not self.target_file_lines <= self.max_file_lines <= self.pilot_max_file_lines:
+            msg = (
+                "Size limits must satisfy "
+                "target_file_lines <= max_file_lines <= pilot_max_file_lines"
+            )
+            raise ValueError(msg)
+        return self
 
 
 class SecurityFitnessConfig(StrictModel):
