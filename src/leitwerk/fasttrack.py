@@ -241,6 +241,7 @@ def run_fast_track_task(
     task_start = time.monotonic()
     all_changed: set[str] = set()
     feedback = ""
+    fitness_warnings = ""
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
     label_id = issue_number or "task"
@@ -290,6 +291,7 @@ def run_fast_track_task(
             "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
             f"Task:\n{task_context}"
             + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
+            + fitness_warnings
         )
         try:
             impl_payload, changed, impl_usage = execute_role_fn(
@@ -346,6 +348,7 @@ def run_fast_track_task(
 
         # Deterministic architectural fitness & secret scan before reviewer tokens
         fit_report = run_fitness_checks(repo_root)
+        fitness_warnings = fit_report.format_warnings()
         if not fit_report.ok:
             feedback = "Deterministic fitness/security violations:\n" + fit_report.format_feedback()
             if attempt >= budgets.max_iterations:

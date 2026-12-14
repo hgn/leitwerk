@@ -40,7 +40,7 @@ from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.decisions import decisions_block, record_decisions
 from leitwerk.fasttrack import run_fast_track_task
-from leitwerk.fitness import run_fitness_checks
+from leitwerk.fitness import FitnessReport, implementer_fitness_prompt, run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
@@ -697,14 +697,18 @@ def validate(
 def debt(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """List the shortcut ledger: every `shortcut: <limit>, <upgrade trigger>` code comment."""
+    """List shortcut markers and implementation files over the maintain line cap."""
+    root = _root(repo_root)
     try:
-        rows = format_ledger(collect_shortcuts(_root(repo_root)))
-    except RuntimeError as exc:
+        rows = format_ledger(collect_shortcuts(root))
+        fit = run_fitness_checks(root, run_commands=False, phase="maintain")
+    except (RuntimeError, ValueError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
     for row in rows:
         typer.echo(row)
+    for violation in fit.size_violations:
+        typer.echo(f"DEBT: {violation.format_line()}")
 
 
 def _run_path_guard(role: str, base: str, head: str, repo_root: Path | None) -> None:
@@ -885,7 +889,10 @@ def gate_pilot_exit(
         raise typer.Exit(code=1)
 
     try:
-        prompt = review_prompt(acceptance_criteria_block(root), _pilot_exit_evidence(root))
+        fit = run_fitness_checks(root, phase="maintain")
+        for violation in fit.size_violations:
+            typer.echo(f"DEBT: {violation.format_line()}")
+        prompt = review_prompt(acceptance_criteria_block(root), _pilot_exit_evidence(root, fit))
         payload, _changed, _usage = _run_role(
             root, "reviewer", prompt, skill="review-pilot-exit", dry_run=dry_run
         )
@@ -926,7 +933,7 @@ def gate_pilot_exit(
     typer.echo("Gate passed. A human can now run `leitwerk phase maintain`.")
 
 
-def _pilot_exit_evidence(root: Path) -> list[str]:
+def _pilot_exit_evidence(root: Path, fit: FitnessReport) -> list[str]:
     """Host-run check and fitness results the sandboxed reviewer cannot produce itself."""
     lines: list[str] = []
     try:
@@ -939,9 +946,10 @@ def _pilot_exit_evidence(root: Path) -> list[str]:
         for step in checks.steps:
             verdict = "PASS" if step.returncode == 0 else f"FAIL({step.returncode})"
             lines.append(f"- [{verdict}] {step.stage}: {' '.join(step.argv)}")
-    fit = run_fitness_checks(root)
     lines.append(f"- fitness: {'OK' if fit.ok else f'{len(fit.violations)} violation(s)'}")
-    lines.extend(f"  {v.format_line()}" for v in fit.violations[:50])
+    lines.extend(f"  {v.format_line()}" for v in fit.size_violations)
+    other_violations = [v for v in fit.violations if v.category != "size"]
+    lines.extend(f"  {v.format_line()}" for v in other_violations[:50])
     lines.extend(_shortcut_ledger(root))
     return lines
 
@@ -1420,6 +1428,8 @@ def _run_role_once(
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
     full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
+    if role == "implementer" and budgets_cfg.phase.current == "pilot":
+        full_prompt += f"\n\n{implementer_fitness_prompt(root)}"
     effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
     needs_holdout = any(
         p == "holdout" or p.startswith("holdout/") for p in (*card.mount_ro, *card.mount_rw)
@@ -2208,6 +2218,7 @@ def _ticket_steps(
             raise typer.Exit(code=2)
 
     feedback = json.dumps(fix_blockers) if fix_blockers is not None else ""
+    fitness_warnings = ""
 
     for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
         elapsed_total = time.monotonic() - ticket_start
@@ -2236,6 +2247,7 @@ def _ticket_steps(
             )
             + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
             + f"\n\n{implementer_phase_prompt(phase_cfg)}"
+            + fitness_warnings
         )
         max_it = loop_budget.max_iterations_per_ticket
         impl_goal = (
@@ -2440,6 +2452,7 @@ def _ticket_steps(
         # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
         progress.info("Running deterministic `leitwerk fitness` and secret scan...")
         fit_report = run_fitness_checks(root)
+        fitness_warnings = fit_report.format_warnings()
         if not fit_report.ok:
             fit_feedback = fit_report.format_feedback()
             strikes, should_halt = tracker.record(issue, f"fitness:{fit_feedback}")
@@ -2970,10 +2983,14 @@ def fitness(
             "fitness_violations": len(report.violations),
             "violations": [v.format_line() for v in report.violations],
         }
+        if report.phase == "pilot":
+            payload["warnings"] = [w.format_line() for w in report.warnings]
         typer.echo(json.dumps(payload, indent=2))
     else:
         for v in report.violations:
             typer.echo(f"VIOLATION: {v.format_line()}", err=True)
+        for warning in report.warnings:
+            typer.echo(f"WARNING: {warning.format_line()}", err=True)
         if report.ok:
             typer.echo(
                 f"OK: fitness checks passed ({report.checked_files} files checked, "

@@ -4,7 +4,7 @@ import datetime as dt
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 FEATURE_SLICE_PREFIX = "[FEATURE SLICE]"
 # Issues created before the rename keep the short prefix, so both must stay recognised.
@@ -243,9 +243,22 @@ class BudgetsConfig(StrictModel):
 
 class SizeLimitsConfig(StrictModel):
     max_file_lines: int = Field(default=600, ge=50)
+    pilot_target_file_lines: int = Field(
+        default=2000,
+        ge=1,
+        validation_alias=AliasChoices("pilot_target_file_lines", "target_file_lines"),
+    )
+    pilot_max_file_lines: int = Field(default=2500, ge=50)
     exclude_globs: list[str] = Field(
         default_factory=lambda: ["*.lock", "*.min.js", "*.svg", "*.json"]
     )
+
+    @model_validator(mode="after")
+    def _ordered_limits(self) -> SizeLimitsConfig:
+        if self.pilot_max_file_lines < self.pilot_target_file_lines:
+            msg = "Size limits must satisfy pilot_max_file_lines >= pilot_target_file_lines"
+            raise ValueError(msg)
+        return self
 
 
 class SecurityFitnessConfig(StrictModel):

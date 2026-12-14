@@ -30,10 +30,15 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
 - `leitwerk run reviewer ...`: independent review of a PR.
 - `leitwerk review-status --show`: show the `leitwerk/review` status of the PR head.
   `--approve --reason "..."` is a human override. Use it only when the human says so.
-- `leitwerk fitness`: architecture, size and secret checks.
+- `leitwerk fitness`: architecture, size and secret checks. In pilot, implementation files
+  over `pilot_target_file_lines` (2000 by default) warn, and files over `pilot_max_file_lines`
+  (2500 by default) fail. Agents receive the pilot target as guidance. In maintain, files
+  over `max_file_lines` (600 by default) fail. Configure the limits in
+  `.leitwerk/config/fitness.toml`, with the pilot cap at or above the pilot target.
 - `leitwerk validate`: check files, line caps, prose rules, specs and registries.
 - `leitwerk implementation-check --in-container`: run the project build, lint and tests.
-- `leitwerk debt`: list every `shortcut: <limit>, <upgrade trigger>` code comment. The pilot exit review checks them.
+- `leitwerk debt`: list shortcut markers and files over the maintain cap. The pilot exit
+  review checks both.
 - `leitwerk dashboard --open`: HTML report with progress, board and traceability.
 - `leitwerk status`: where the project stands now.
 - `leitwerk protect`: set branch protection that requires the review gate. Use `--dry-run` first.
