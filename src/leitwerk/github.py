@@ -1109,3 +1109,124 @@ def enable_pr_auto_merge(repo_root: Path, pr_url: str) -> tuple[bool, str]:
         return True, "enabled"
     detail = (res.stderr or res.stdout).strip() or "gh pr merge --auto exited non-zero"
     return False, detail.splitlines()[0][:160]
+
+
+# Complete reads for the dashboard: every page, state all, checked against totals.
+PER_PAGE = 100
+MAX_PAGES = 2000  # a runaway loop is an error, never a silent cut
+
+_TOTALS_QUERY = (
+    "query($owner:String!,$name:String!){repository(owner:$owner,name:$name)"
+    "{issues{totalCount} pullRequests{totalCount}}}"
+)
+
+
+class DataError(RuntimeError):
+    """A data source could not be read completely; `source` names it."""
+
+    def __init__(self, source: str, message: str) -> None:
+        super().__init__(f"{source}: {message}")
+        self.source = source
+
+
+def run_gh(args: list[str], cwd: Path) -> str:
+    """Stdout of a `gh` call; a failure raises DataError naming the command."""
+    command = "gh " + " ".join(args[:3])
+    try:
+        res = _run_gh(args, cwd=cwd)
+    except OSError as exc:
+        raise DataError("GitHub", f"cannot run gh ({exc})") from exc
+    if not res.ok:
+        detail = (res.stderr or res.stdout).strip().splitlines()
+        raise DataError("GitHub", f"`{command}` failed: {detail[-1] if detail else 'no output'}")
+    return res.stdout
+
+
+def _json(source: str, text: str) -> Any:
+    try:
+        return json.loads(text or "null")
+    except json.JSONDecodeError as exc:
+        raise DataError(source, f"answer is not valid JSON ({exc.msg})") from exc
+
+
+def fetch_pages(source: str, repo_root: Path, endpoint: str) -> tuple[list[dict[str, Any]], int]:
+    """All items of a list endpoint, page by page until a short page; also the page count."""
+    joiner = "&" if "?" in endpoint else "?"
+    items: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        text = run_gh(["api", f"{endpoint}{joiner}per_page={PER_PAGE}&page={page}"], repo_root)
+        batch = _json(source, text)
+        if not isinstance(batch, list) or not all(isinstance(b, dict) for b in batch):
+            raise DataError(source, f"page {page} is not a list of objects")
+        items.extend(batch)
+        if len(batch) < PER_PAGE:
+            return items, page
+    raise DataError(source, f"more than {MAX_PAGES} pages, refusing to continue")
+
+
+def fetch_totals(repo_root: Path) -> tuple[int, int]:
+    """Repository totals of issues and pull requests, as GitHub counts them."""
+    text = run_gh(
+        [
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-f",
+            f"query={_TOTALS_QUERY}",
+        ],
+        repo_root,
+    )
+    data = _json("GitHub totals", text)
+    try:
+        repo = data["data"]["repository"]
+        return int(repo["issues"]["totalCount"]), int(repo["pullRequests"]["totalCount"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DataError("GitHub totals", "answer has no issue and pull request totals") from exc
+
+
+@dataclass(frozen=True)
+class GithubData:
+    issues: list[dict[str, Any]]  # REST issue objects, pull requests removed
+    pulls: list[dict[str, Any]]
+    milestones: list[dict[str, Any]]
+    expected_issues: int
+    expected_pulls: int
+    issue_pages: int
+    pull_pages: int
+    milestone_pages: int
+
+
+def fetch_github(repo_root: Path) -> GithubData:
+    """Issues, pull requests and milestones, state all, verified against the totals."""
+    expected_issues, expected_pulls = fetch_totals(repo_root)
+    mixed, issue_pages = fetch_pages(
+        "GitHub issues", repo_root, "repos/{owner}/{repo}/issues?state=all"
+    )
+    issues = [i for i in mixed if "pull_request" not in i]
+    pulls, pull_pages = fetch_pages(
+        "GitHub pull requests", repo_root, "repos/{owner}/{repo}/pulls?state=all"
+    )
+    milestones, milestone_pages = fetch_pages(
+        "GitHub milestones", repo_root, "repos/{owner}/{repo}/milestones?state=all"
+    )
+    if len(issues) != expected_issues:
+        raise DataError(
+            "GitHub issues", f"fetched {len(issues)} but GitHub reports {expected_issues}"
+        )
+    if len(pulls) != expected_pulls:
+        raise DataError(
+            "GitHub pull requests", f"fetched {len(pulls)} but GitHub reports {expected_pulls}"
+        )
+    return GithubData(
+        issues,
+        pulls,
+        milestones,
+        expected_issues,
+        expected_pulls,
+        issue_pages,
+        pull_pages,
+        milestone_pages,
+    )

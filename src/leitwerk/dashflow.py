@@ -10,13 +10,14 @@ import math
 import statistics
 from collections import Counter
 from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
 
 from leitwerk.dashbase import PROVIDER_STYLE, esc, provider_of, truncate
 from leitwerk.flowdata import Run, count_transitions, halts_by_role, pauses_by_role
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
 from leitwerk.status import RoleInfo
 
-BOX_W, BOX_H = 172, 136
+BOX_W, BOX_H = 172, 150
 COL_GAPS = (48, 48, 48, 140, 48)  # the wide one holds the implementer and reviewer loop
 MARGIN, TOP = 14, 30
 PILL_W, PILL_H = 132, 42
@@ -114,6 +115,7 @@ class RoleStats:
     median_seconds: float = 0.0
     halts: int = 0
     models: tuple[tuple[str, str, int], ...] = ()  # (adapter, model, runs), most runs first
+    last: datetime | None = None  # end of the newest run, so a stale tile is visible
 
     def provider_runs(self) -> dict[str, int]:
         """Runs per provider that actually ran in the window, most runs first."""
@@ -177,6 +179,7 @@ def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
                     key=lambda kv: (-kv[1], kv[0]),
                 )
             ),
+            max(r.end for r in items),
         )
         for role, items in by_role.items()
     }
@@ -232,7 +235,9 @@ def _ran_text(stats: RoleStats) -> str:
     return ", ".join(f"{model or adapter} {count}" for adapter, model, count in stats.models)
 
 
-def _role_box(name: str, box: Box, info: RoleInfo | None, stats: RoleStats) -> str:
+def _role_box(
+    name: str, box: Box, info: RoleInfo | None, stats: RoleStats, tz: tzinfo = UTC
+) -> str:
     """Colour follows the providers that ran in the window; the profile only colours idle roles."""
     shares = stats.provider_runs()
     active = provider_of(info.adapter if info else "")
@@ -275,6 +280,12 @@ def _role_box(name: str, box: Box, info: RoleInfo | None, stats: RoleStats) -> s
             lines.append(
                 f'<text x="{x + pad}" y="{y + 92 + i * 14}" font-size="10.5" fill="{INK}">'
                 f"{esc(row)}</text>"
+            )
+        if stats.last is not None:
+            lines.append(
+                f'<text x="{x + pad}" y="{y + 134}" font-size="10.5" font-weight="600" '
+                f'fill="#16a34a">last run {stats.last.astimezone(tz).strftime("%m-%d %H:%M")}'
+                "</text>"
             )
     if len(shares) > 1:  # stacked bar: run share per provider
         cursor, total = x + pad, sum(shares.values())
@@ -501,7 +512,12 @@ def legend(providers: list[str]) -> str:
     return f'<div class="legend">{items}</div><div class="legend">{kinds}</div>'
 
 
-def agent_flow(roles: tuple[RoleInfo, ...], records: list[TicketRunMetric], runs: list[Run]) -> str:
+def agent_flow(
+    roles: tuple[RoleInfo, ...],
+    records: list[TicketRunMetric],
+    runs: list[Run],
+    tz: tzinfo = UTC,
+) -> str:
     """The SVG for the role map, from the records and runs inside the usage window."""
     if not roles:
         return '<p class="muted">The project has no role cards in .agents/roles yet.</p>'
@@ -544,7 +560,7 @@ def agent_flow(roles: tuple[RoleInfo, ...], records: list[TicketRunMetric], runs
         if name == MERGE:
             boxes.append(_merge_box(box, approved, deferred))
         else:
-            boxes.append(_role_box(name, box, info[name], stats.get(name, RoleStats())))
+            boxes.append(_role_box(name, box, info[name], stats.get(name, RoleStats()), tz))
     pills = [
         _pill("quota", layout.pills["quota"], sum(pauses.values()), "paused, resumes later"),
         _pill("halt", layout.pills["halt"], sum(halts.values()), "needs a human"),

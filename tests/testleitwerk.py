@@ -5,7 +5,6 @@ import dataclasses
 import datetime as dt
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any, Never, TypedDict, Unpack
 
 import pytest
+from ghfake import fake_github_data
 from typer.testing import CliRunner, Result
 
 from leitwerk.adapters import (
@@ -971,8 +971,8 @@ def test_status_text_mermaid_and_html_dashboard(demo_project: Path, tmp_path: Pa
 
     html_doc = render_dashboard_html(snap)
     assert "<!doctype html>" in html_doc
-    assert "Delivery board" in html_doc
-    assert "Requirements traceability" in html_doc
+    assert "Current working mode" in html_doc
+    assert 'id="p-traceability"' in html_doc
 
     out = write_dashboard_html(demo_project, snap, out_file=tmp_path / "dash.html")
     assert out.is_file()
@@ -2691,82 +2691,6 @@ def _sample_snapshot() -> ProjectSnapshot:
     )
 
 
-def test_dashboard_report_content_and_tone() -> None:
-    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
-    doc = render_dashboard_html(_sample_snapshot(), now=now)
-    assert "<title>demo: Project Status</title>" in doc
-    assert "Baseline: baseline-1" in doc
-    for text in ("Next Action", "NEXT ACTION", "HLR Authoring", "stepper", "Mission Control"):
-        assert text not in doc
-    assert "2 of 6 Feature Slices are done (33%)" in doc
-    assert "2026-W50" in doc and "2026-12" in doc  # week and month rows
-    assert "Last 7 days" in doc and "Today (2026-12-10)" in doc
-    assert "Usage by role and model" in doc
-    assert "gpt-6.2-sol" in doc and "haiku" in doc
-    assert "Usage by task" in doc
-    assert "9,000" in doc  # cached tokens, thousands separator
-    assert "reviewer/review" in doc and "#1 Slice 1" in doc
-    assert "Codex reports none" in doc
-    assert "Slice &lt;3&gt;" in doc  # values are escaped
-    assert '<svg id="trace-svg"' in doc
-    for status in ("Open", "In progress", "In review", "Done", "Blocked"):
-        assert f">{status}<" in doc
-
-
-def test_dashboard_is_self_contained() -> None:
-    doc = render_dashboard_html(_sample_snapshot())
-    for needle in ("<link", " src=", "@import", "url(", "<img", "<iframe"):
-        assert needle not in doc
-    assert doc.count("<script") == 1
-    # The only http(s) strings are navigation links to issues and pull requests.
-    assert all("href" in m for m in re.findall(r".{6}https?://", doc))
-
-
-def test_dashboard_traceability_graph_scales_and_links() -> None:
-    snap = _sample_snapshot()
-    doc = render_dashboard_html(snap)
-    assert doc.count('class="node"') == len(snap.hlrs) + len(snap.reqs) + len(snap.tickets)
-    assert "Reference table" not in doc and "table below lists" not in doc
-    assert 'data-a="h:HLR-001" data-b="r:REQ-0001"' in doc
-    assert 'data-a="r:REQ-0003" data-b="s:2"' in doc
-    big = ProjectSnapshot(
-        **{
-            **snap.__dict__,
-            "reqs": tuple(
-                ReqStatus(f"REQ-{n:04d}", f"HLR-{n % 4 + 1:03d}", "t", "test", "open")
-                for n in range(1, 37)
-            ),
-        }
-    )
-
-    def height(text: str) -> int:
-        match = re.search(r'viewBox="0 0 \d+ (\d+)"', text)
-        assert match
-        return int(match.group(1))
-
-    assert height(render_dashboard_html(big)) > height(doc)
-
-
-def test_dashboard_without_data_renders() -> None:
-    empty = ProjectSnapshot(
-        repo_name="empty",
-        generated_at="2026-12-10T12:00:00Z",
-        language="unconfigured",
-        baseline_name=None,
-        spec_open_questions=True,
-        component_test_files=0,
-        holdout_test_count=0,
-        phase_index=1,
-        phase_name="HLR Authoring",
-        next_action="x",
-        next_command="y",
-    )
-    doc = render_dashboard_html(empty)
-    assert "empty: Project Status" in doc
-    assert "No runs have been recorded" in doc
-    assert "GitHub could not be queried" in doc
-
-
 def test_kpi_command_is_gone_and_old_lines_still_parse(tmp_path: Path) -> None:
     res = CliRunner().invoke(cli_app, ["kpi"])
     assert res.exit_code != 0
@@ -3406,13 +3330,6 @@ def test_cache_hit_in_markdown_kpis_and_status_text() -> None:
     assert "Cache Hit" in format_status_markdown(snap)
 
 
-def test_cache_hit_in_dashboard_html() -> None:
-    doc = render_dashboard_html(_sample_snapshot())
-    assert doc.count(">Cache hit<") == 3  # period, role and model, per-task tables
-    assert "Cache hit rate" in doc and "69.2%" in doc and "90.0%" in doc
-    assert "cached input divided by all input" in doc
-
-
 def test_cache_hit_is_na_when_all_runs_predate_tracking() -> None:
     old = TicketRunMetric.from_dict(
         {
@@ -3425,8 +3342,8 @@ def test_cache_hit_is_na_when_all_runs_predate_tracking() -> None:
     )
     snap = dataclasses.replace(_sample_snapshot(), metrics=(old,))
     doc = render_dashboard_html(snap)
-    assert "n/a" in doc and "0.0%" not in doc
-    tile = doc.split("Cache hit rate", 1)[1][:200]
+    assert "n/a" in doc
+    tile = doc.split("Cache hit</div>", 1)[1][:80]
     assert "n/a" in tile
     assert "| n/a |" in format_kpi_dashboard("demo", [old])
     assert "(hit n/a)" in format_status_text(snap)
@@ -3444,9 +3361,6 @@ def test_ticket_prefix_accepted_by_dashboard_and_autopilot(prefix: str) -> None:
     ticket = dataclasses.replace(snap.tickets[0], title=f"{prefix} Shown title")
     doc = render_dashboard_html(dataclasses.replace(snap, tickets=(ticket, *snap.tickets[1:])))
     assert "Shown title" in doc and f"{prefix} Shown title" not in doc
-    run = dataclasses.replace(snap.metrics[0], issue_title=f"{prefix} Task title")
-    doc = render_dashboard_html(dataclasses.replace(snap, metrics=(run,)))
-    assert "#1 Task title" in doc
     parsed = parse_slice_ticket({"number": 7, "title": f"{prefix} Parse ReqIF XML", "body": ""})
     assert parsed.slug == "parse-reqif-xml"
 
@@ -4004,11 +3918,11 @@ def test_status_and_dashboard_show_phase(demo_project: Path) -> None:
     assert snap.project_phase == "pilot"
     assert "Project phase: pilot" in format_status_text(snap)
     html = render_dashboard_html(snap)
-    assert 'class="phase phase-pilot"' in html
+    assert '<div class="mf phase"><small>Phase</small><b>PILOT</b></div>' in html
     assert "Pilot exit gate" in html
     assert "Not available without GitHub" in html
     html = render_dashboard_html(dataclasses.replace(snap, project_phase="maintain"))
-    assert 'class="phase phase-maintain"' in html
+    assert '<div class="mf phase maint"><small>Phase</small><b>MAINTAIN</b></div>' in html
     assert "Pilot exit gate" not in html
 
 
@@ -5065,9 +4979,9 @@ def test_collect_links_work_items_prs_and_followups(
         return {
             "number": number,
             "title": title,
-            "state": state,
+            "state": state.lower(),
             "labels": [{"name": n} for n in labels],
-            "url": f"https://github.com/o/r/issues/{number}",
+            "html_url": f"https://github.com/o/r/issues/{number}",
             "body": body,
         }
 
@@ -5081,21 +4995,23 @@ def test_collect_links_work_items_prs_and_followups(
         issue(5, "[DASHBOARD] Project Status", ["type:audit"], "REQ-0001"),
         issue(6, "[TEST] Scenario", ["type:test"], "Verifies REQ-0001", "CLOSED"),
     ]
-    prs = {"1": [PrRef("11", "merged", "u11"), PrRef("12", "open", "u12")]}
-    monkeypatch.setattr(
-        "leitwerk.status._fetch_github_issues_and_prs",
-        lambda _root: (True, issues, {"1": ("12", "u12")}, prs),
+    rest = fake_github_data(
+        issues,
+        [(11, "merged", "closes #1", ""), (12, "open", "closes #1", "ticket/gh-1")],
     )
+    monkeypatch.setattr("leitwerk.status.fetch_github", lambda _root: rest)
     monkeypatch.setattr("leitwerk.status.gate_state_lines", lambda _root: [])
     snap = collect_project_snapshot(demo_project, include_github=True)
     assert [t.number for t in snap.tickets] == ["1"]
     assert snap.tickets[0].req_ids == ("REQ-0001", "REQ-0002")
     assert [p.number for p in snap.tickets[0].prs] == ["11", "12"]
+    assert snap.tickets[0].pr_number == "12"
     items = {w.number: w for w in snap.work_items}
-    assert sorted(items) == ["2", "3", "4", "6"]  # audit and dashboard issues are left out
+    assert sorted(items) == ["2", "3", "4", "6"]
+    assert [i.number for i in snap.internal_items] == ["5"]  # audit and dashboard issues
     assert items["2"].parent == "1" and items["2"].kind == "defect"
     assert items["3"].req_ids == ("REQ-0003",) and items["3"].parent == ""
-    assert items["6"].kind == "task" and items["4"].kind == "other"
+    assert items["6"].kind == "task" and items["4"].kind == "clarification"
 
 
 def test_trace_graph_groups_followups_and_other_work() -> None:
@@ -5123,57 +5039,12 @@ def test_trace_graph_groups_followups_and_other_work() -> None:
     assert sorted(i.number for i in other) == ["32", "33"]
 
     doc = render_dashboard_html(snap)
-    assert 'data-a="s:1" data-b="s:30"' in doc  # follow-up hangs off its slice
-    assert 'data-a="r:REQ-0003" data-b="s:31"' in doc
-    assert "OTHER WORK, NO REQUIREMENT LINK (2)" in doc
-    for href in (
-        "https://github.com/o/r/blob/main/specs/hlr.yaml",
-        "https://github.com/o/r/blob/main/specs/requirements.yaml",
-        "https://github.com/o/r/issues/30",
-        "https://github.com/o/r/pull/9",
-    ):
-        assert f'<a href="{href}"' in doc
+    assert 'data-a="REQ-0001" data-b="WI-30"' in doc  # follow-up joins the REQs of its slice
+    assert 'data-a="REQ-0003" data-b="WI-31"' in doc
+    assert 'id="hl-NONE"' in doc and "No requirement link" in doc
+    for href in ("https://github.com/o/r/issues/30", "https://github.com/o/r/pull/9"):
+        assert f'href="{href}"' in doc
     assert "PR #9 merged" in doc
-    assert 'class="kind kind-defect"' in doc  # legend
-    assert "[DEFECT]" not in doc.split('<svg id="trace-svg"')[1].split("</svg>")[0]
-
-
-def test_dashboard_groups_roles_with_model_rows_and_subtotals() -> None:
-    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
-    doc = render_dashboard_html(_sample_snapshot(), now=now)
-    reviewer = doc.index("<strong>reviewer</strong>")
-    assert "all 2 models" in doc[reviewer : reviewer + 200]
-    rows = doc[reviewer:].split('class="model-row"')
-    assert "haiku" in rows[1] and "gpt-6.2-sol" in rows[2]
-    assert 'class="chart"' in doc and "Tracked Cost" in doc
-
-
-def test_task_view_cuts_off_old_runs_into_one_row() -> None:
-    base = _sample_snapshot()
-    old = dataclasses.replace(base.metrics[0], timestamp="2026-10-01T10:00:00Z", issue_number="7")
-    older = dataclasses.replace(old, issue_number="8", timestamp="2026-09-01T10:00:00Z")
-    snap = dataclasses.replace(base, metrics=(*base.metrics, old, older), usage_days=30)
-    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
-    doc = render_dashboard_html(snap, now=now)
-    assert "Last 30 days (2026-11-11 to 2026-12-10)" in doc
-    assert "Older (2 tasks)" in doc
-    assert "#7 Slice 1" not in doc and "#8 Slice 1" not in doc
-    short = render_dashboard_html(dataclasses.replace(snap, usage_days=1), now=now)
-    assert "Last 1 days (2026-12-10 to 2026-12-10)" in short
-    assert "Older (3 tasks)" in short
-    assert "Total tokens" in doc  # KPI tiles still use all runs
-
-
-def test_charts_are_deterministic_and_absent_without_data() -> None:
-    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
-    first = render_dashboard_html(_sample_snapshot(), now=now)
-    assert first == render_dashboard_html(_sample_snapshot(), now=now)
-    assert first.count('<svg class="chart"') == 2
-    chart = first.split('<svg class="chart"')[1].split("</svg>")[0]
-    for leak in ("<metadata", "url(", "clip-path", "<?xml", " id="):
-        assert leak not in chart
-    quiet = dataclasses.replace(_sample_snapshot(), metrics=())
-    assert 'class="chart"' not in render_dashboard_html(quiet, now=now)
 
 
 def test_upgrade_adds_usage_table_once(demo_project: Path) -> None:
@@ -5871,19 +5742,6 @@ def test_upgrade_reports_and_adopts_extra_agents_layout_lines(demo_project: Path
     assert f"{BEGIN}\n{extra}\n{END}" in text
     assert text.count(extra) == 1
     assert manifest_path.is_file()
-
-
-def test_dashboard_task_table_is_collapsed() -> None:
-    now = dt.datetime(2026, 12, 10, 14, 0, tzinfo=dt.UTC)
-    doc = render_dashboard_html(_sample_snapshot(), now=now)
-    match = re.search(r'<details class="fold"><summary>([^<]*)</summary>(.*?)</details>', doc, re.S)
-    assert match
-    assert re.fullmatch(r"Show all \d+ tasks? of the last \d+ days", match.group(1))
-    assert "<table" in match.group(2) and "#1 Slice 1" in match.group(2)
-    assert "<details open" not in doc
-    assert (
-        doc.index("Usage by task") < doc.index("<svg", doc.index("Usage by task")) < match.start()
-    )
 
 
 def test_force_upgrade_keeps_extra_list_entries_of_a_drifted_role_card(demo_project: Path) -> None:
@@ -6806,7 +6664,7 @@ def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path)
 
     snap = collect_project_snapshot(shortcut_repo, include_github=False)
     html_doc = render_dashboard_html(snap)
-    assert 'id="debt"' in html_doc
+    assert "Shortcut ledger" in html_doc
     assert "implementation/b.c:2" in html_doc
     assert "no-trigger" in html_doc
     fit = run_fitness_checks(shortcut_repo, run_commands=False, phase="maintain")

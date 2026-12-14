@@ -44,6 +44,7 @@ from leitwerk.fitness import FitnessReport, implementer_fitness_prompt, run_fitn
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
+    DataError,
     JournalStep,
     commit_and_open_ticket_pr,
     commit_ticket_branch,
@@ -2953,7 +2954,11 @@ def dashboard(
 ) -> None:
     """Generate a self-contained single-file HTML project status dashboard outside Git."""
     root = _root(repo_root)
-    snap = collect_project_snapshot(root, include_github=not offline)
+    try:
+        snap = collect_project_snapshot(root, include_github=not offline, strict=True)
+    except DataError as exc:
+        typer.echo(f"ERROR: dashboard not written, {exc}", err=True)
+        raise typer.Exit(code=1) from None
     target = write_dashboard_html(root, snap, out_file=out_file)
     typer.echo(f"Dashboard written to: {target}")
     if open_browser:
