@@ -85,6 +85,7 @@ from leitwerk.mergegate import (
     forge_is_github,
     head_sha,
     mark_review_not_required,
+    open_review_pr,
     protection_payload,
     protection_report,
     required_checks,
@@ -175,7 +176,7 @@ from leitwerk.status import (
 )
 from leitwerk.validate import validate_git_diff, validate_repo
 from leitwerk.workmode import get_work_mode, set_work_mode
-from leitwerk.worktree import WorktreeError, ticket_worktree
+from leitwerk.worktree import WorktreeError, review_worktree, ticket_worktree
 
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
 GATE_DECISION_EXIT_CODE = 5
@@ -1304,6 +1305,8 @@ def _execute_role(
     dry_run: bool = False,
     runtime_override: RuntimeBackend | None = None,
     review_pr: str | None = None,
+    review_branch: str | None = None,
+    no_github: bool = False,
 ) -> tuple[dict[str, object], list[str], UsageMetrics]:
     """Run one role; reviewer runs also publish the leitwerk/review commit status."""
     if role != "reviewer" or dry_run:
@@ -1319,7 +1322,7 @@ def _execute_role(
         )
     reviewer_cfg = load_roles_config(root).roles.get("reviewer")
     model = f"{reviewer_cfg.adapter}/{reviewer_cfg.model}" if reviewer_cfg else "unknown"
-    gate = ReviewGate.start(root, model)
+    gate = None if no_github else ReviewGate.start(root, model, branch=review_branch)
     try:
         payload, changed, usage = _run_role(
             root,
@@ -1331,14 +1334,16 @@ def _execute_role(
             dry_run=dry_run,
             runtime_override=runtime_override,
         )
-        if review_pr and payload.get("status") in {"ok", "changes_requested"}:
+        if gate and review_pr and payload.get("status") in {"ok", "changes_requested"}:
             payload = publish_review(root, review_pr, payload, gate.sha or "")
         if skill == "review-pr":
             payload = approve_without_blockers(payload)
     except Exception as exc:
-        gate.fail(str(exc) or type(exc).__name__)
+        if gate:
+            gate.fail(str(exc) or type(exc).__name__)
         raise
-    gate.finish(payload)
+    if gate:
+        gate.finish(payload)
     return payload, changed, usage
 
 
@@ -1580,8 +1585,9 @@ def _record_role_run(
     elapsed: float,
     usage: UsageMetrics,
     decision: str = "",
+    metrics_root: Path | None = None,
 ) -> None:
-    """Metric line for one role run that is not part of a ticket loop."""
+    """Record a standalone role run using its checkout's model configuration."""
     role_cfg = load_roles_config(root).roles.get(role)
     step = StepMetric(
         role=role,
@@ -1597,7 +1603,7 @@ def _record_role_run(
         ended_at=utc_stamp(),
     )
     record_ticket_metric(
-        root,
+        metrics_root or root,
         build_ticket_metric(
             issue_number=issue or f"run:{role}",
             issue_title=label,
@@ -1616,13 +1622,13 @@ def _record_role_run(
 @app.command()
 def run(
     role: Annotated[str, typer.Argument(help="Role name from .agents/roles/")],
-    prompt: Annotated[str, typer.Option("--prompt", help="Task prompt text")],
+    prompt: Annotated[str | None, typer.Option("--prompt", help="Task prompt text")] = None,
     skill: Annotated[str | None, typer.Option("--skill", help="Optional active skill name")] = None,
     issue: Annotated[str | None, typer.Option("--issue")] = None,
     holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     no_github: Annotated[
-        bool, typer.Option("--no-github", help="Skip the review follow-up issue on GitHub")
+        bool, typer.Option("--no-github", help="Skip publishing the review and its follow-ups")
     ] = False,
     quiet: Annotated[
         bool, typer.Option("--quiet", "-q", help="Suppress live progress lines on stderr")
@@ -1630,6 +1636,72 @@ def run(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
+    ticket_review = role == "reviewer" and skill == "review-pr" and bool(issue)
+    if prompt is None:
+        if not ticket_review:
+            raise typer.BadParameter(
+                "Required unless reviewing a ticket PR.", param_hint="--prompt"
+            )
+        prompt = f"Review the changes for issue #{issue} against its acceptance criteria."
+
+    if ticket_review and not no_github and not dry_run:
+        branch = f"ticket/gh-{issue}"
+        try:
+            pr = open_review_pr(root, branch)
+            if pr:
+                with review_worktree(root, branch, pr["headRefOid"]) as work_root:
+                    _run_in(
+                        work_root,
+                        role,
+                        prompt,
+                        skill,
+                        issue,
+                        holdout_root,
+                        dry_run,
+                        no_github,
+                        quiet,
+                        review_pr=pr["url"],
+                        review_branch=branch,
+                        metrics_root=root,
+                    )
+                return
+        except (OSError, ValueError, WorktreeError) as exc:
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        typer.echo(
+            f"WARNING: no open PR found for {branch}; reviewing the current checkout.", err=True
+        )
+
+    _run_in(
+        root,
+        role,
+        prompt,
+        skill,
+        issue,
+        holdout_root,
+        dry_run,
+        no_github,
+        quiet,
+        publish_status=not no_github and not ticket_review,
+    )
+
+
+def _run_in(
+    root: Path,
+    role: str,
+    prompt: str,
+    skill: str | None,
+    issue: str | None,
+    holdout_root: Path | None,
+    dry_run: bool,
+    no_github: bool,
+    quiet: bool,
+    *,
+    review_pr: str | None = None,
+    review_branch: str | None = None,
+    publish_status: bool = True,
+    metrics_root: Path | None = None,
+) -> None:
     roles_cfg = load_roles_config(root)
     role_cfg = roles_cfg.roles.get(role)
     budgets = load_budgets_config(root)
@@ -1654,6 +1726,9 @@ def run(
                 issue=issue,
                 holdout_root=holdout_root,
                 dry_run=dry_run,
+                review_pr=review_pr,
+                review_branch=review_branch,
+                no_github=not publish_status,
             )
         except AuthExpiredError as exc:
             adapter_name = role_cfg.adapter if role_cfg else "agy"
@@ -1687,7 +1762,7 @@ def run(
             next_step="Check `leitwerk status` or `leitwerk dashboard --open` for project state.",
         )
     if role == "reviewer" and issue and run_status == "ok" and not no_github:
-        _file_followups(root, issue, payload)
+        _file_followups(root, issue, payload, review_pr or "")
     _record_role_run(
         root,
         role,
@@ -1696,6 +1771,7 @@ def run(
         status=run_status,
         elapsed=time.monotonic() - started,
         usage=usage,
+        metrics_root=metrics_root,
     )
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
 

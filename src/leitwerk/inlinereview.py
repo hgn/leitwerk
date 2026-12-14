@@ -88,14 +88,14 @@ def split_findings(
 
 
 def approve_without_blockers(payload: dict[str, object]) -> dict[str, object]:
-    """Approve a changes-requested verdict once all remaining findings are non-blocking."""
-    if payload.get("status") != "changes_requested":
+    """Approve a review only when no blocker remains."""
+    if payload.get("status") not in ("ok", "changes_requested"):
         return payload
     findings = payload.get("findings")
     if isinstance(findings, list) and any(
         isinstance(f, dict) and f.get("severity") == "blocker" for f in findings
     ):
-        return payload
+        return {**payload, "status": "changes_requested"}
     return {**payload, "status": "ok", "stage1_spec_ok": True, "stage2_quality_ok": True}
 
 
