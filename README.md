@@ -442,7 +442,10 @@ If a check fails, the implementer gets up to about 4 KB of error context and log
 [local_verify]
 enabled = true
 max_fix_rounds = 2
+timeout_minutes = 30
 ```
+
+Each container run has a 30-minute wall-clock limit by default. On timeout, Leitwerk kills the container and sends the current stage and last output to the implementer as a failed check.
 
 ---
 

@@ -105,6 +105,7 @@ def test_gate_green_runs_check_once_in_container(tmp_path: Path) -> None:
     assert result.status == "passed"
     assert fixes == []
     assert calls[0]["in_container"] is True
+    assert calls[0]["timeout_seconds"] == 30 * 60
 
 
 def test_gate_fixes_then_passes(tmp_path: Path) -> None:

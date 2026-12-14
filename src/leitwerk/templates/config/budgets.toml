@@ -20,6 +20,8 @@ pids_limit = 256
 # Skipped with a notice when no container runtime or no implementation commands exist.
 enabled = true
 max_fix_rounds = 2
+# Wall-clock limit per container run, including startup.
+timeout_minutes = 30
 
 [line_limits]
 agents_md = 80

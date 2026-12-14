@@ -5,7 +5,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +59,7 @@ class ImplementationCheckReport:
     steps: list[CommandStepResult] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     output: str = ""  # combined stdout and stderr, only filled with capture_output
+    timed_out: bool = False
 
 
 class ContainerRuntimeUnavailableError(RuntimeError):
@@ -182,8 +185,11 @@ def build_implementation_check_container_cmd(
     steps: list[tuple[str, list[str]]],
     allow_network: bool,
     cargo_target: Path | None = None,
+    container_name: str | None = None,
 ) -> list[str]:
     cmd: list[str] = [runtime, "run", "--rm"]
+    if container_name is not None:
+        cmd.extend(["--name", container_name])
     if runtime == "podman":
         cmd.append("--userns=keep-id")
     elif hasattr(os, "getuid") and hasattr(os, "getgid"):
@@ -211,6 +217,36 @@ def build_implementation_check_container_cmd(
     return cmd
 
 
+def _kill_verify_container(runtime: str, name: str) -> None:
+    try:
+        killed = subprocess.run(
+            [runtime, "kill", name], capture_output=True, check=False, timeout=5
+        )
+        if killed.returncode == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    # A timeout during startup can leave a named container that is not running yet.
+    try:
+        removed = subprocess.run(
+            [runtime, "rm", "--force", name],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=5,
+        )
+        if removed.returncode == 0:
+            return
+        detail = removed.stderr.strip() or f"exit code {removed.returncode}"
+        if "no such container" in detail.lower():
+            return
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = str(exc)
+    print(f"WARNING: could not clean up verify container {name}: {detail}", file=sys.stderr)
+
+
 def run_implementation_checks(
     repo_root: Path,
     *,
@@ -220,10 +256,12 @@ def run_implementation_checks(
     runtime: str = "auto",
     capture_output: bool = False,
     cache_cargo: bool = False,
+    timeout_seconds: float | None = None,
 ) -> ImplementationCheckReport:
     """Run the polyglot commands from implementation.toml locally or in the verify container.
 
     In container mode, `capture_output` collects logs and `cache_cargo` persists Cargo's target.
+    `timeout_seconds` limits the container run, including startup.
     """
     steps = collect_implementation_steps(repo_root, stages)
     mode = "container" if in_container else "host"
@@ -262,6 +300,7 @@ def run_implementation_checks(
 
     budgets = load_budgets_config(repo_root)
     allow_network = any(stage == "setup" for stage, _ in steps)
+    name = f"leitwerk-verify-{uuid.uuid4().hex}" if timeout_seconds is not None else None
     cmd = build_implementation_check_container_cmd(
         repo_root,
         runtime=rt,
@@ -269,36 +308,46 @@ def run_implementation_checks(
         steps=steps,
         allow_network=allow_network,
         cargo_target=cargo_target_dir(repo_root) if cache_cargo else None,
+        container_name=name,
     )
     t0 = time.monotonic()
-    if capture_output:
+    timed_out = False
+    try:
         cproc = subprocess.run(
             cmd,
             cwd=str(repo_root),
             check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.PIPE if capture_output else None,
+            stderr=subprocess.STDOUT if capture_output else None,
             text=True,
             errors="replace",
+            timeout=timeout_seconds,
         )
-    else:
-        cproc = subprocess.run(cmd, cwd=str(repo_root), check=False, text=True)
+        returncode = cproc.returncode
+        output = cproc.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        returncode = 124
+        output = (exc.output or b"").decode(errors="replace")
+        if name is not None:
+            _kill_verify_container(rt, name)
     dur = time.monotonic() - t0
     step_res = [
         CommandStepResult(
             stage=",".join(dict.fromkeys(s for s, _ in steps)),
             argv=[rt, "run", budgets.container.image_verify],
-            returncode=cproc.returncode,
+            returncode=returncode,
             duration_seconds=dur,
         )
     ]
     return ImplementationCheckReport(
-        ok=cproc.returncode == 0,
+        ok=returncode == 0,
         skipped=False,
         mode=f"container:{rt}",
         steps=step_res,
         notes=notes,
-        output=cproc.stdout or "" if capture_output else "",
+        output=output,
+        timed_out=timed_out,
     )
 
 

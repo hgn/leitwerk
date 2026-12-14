@@ -213,10 +213,14 @@ class GithubConfig(StrictModel):
     )
 
 
+DEFAULT_LOCAL_VERIFY_TIMEOUT_MINUTES = 30
+
+
 class LocalVerifyConfig(StrictModel):
     # Run the CI container checks on the host after the implementer and before any push.
     enabled: bool = True
     max_fix_rounds: int = Field(default=2, ge=0, le=5)
+    timeout_minutes: int = Field(default=DEFAULT_LOCAL_VERIFY_TIMEOUT_MINUTES, ge=1)
 
 
 class UsageConfig(StrictModel):

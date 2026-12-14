@@ -69,7 +69,8 @@ from leitwerk.implementation import (
     run_format_stage,
     run_implementation_checks,
 )
-from leitwerk.localverify import LocalVerifyResult
+from leitwerk.localverify import LocalVerifyResult, run_local_verify
+from leitwerk.logexcerpt import MAX_EXCERPT_CHARS
 from leitwerk.loop import StrikeTracker, TicketNode, select_next_ticket
 from leitwerk.mergegate import (
     ReviewGate,
@@ -3616,6 +3617,11 @@ def test_ticket_halts_before_push_and_review_when_local_verify_stays_red(
         return "https://github.com/hgn/demo/pull/42"
 
     monkeypatch.setattr("leitwerk.cli.commit_and_open_ticket_pr", fake_pr)
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    budgets.write_text(
+        budgets.read_text(encoding="utf-8").replace("timeout_minutes = 30", "timeout_minutes = 7"),
+        encoding="utf-8",
+    )
 
     def fake_execute(
         _root: Path, role: str, _prompt: str, **_kw: object
@@ -3623,7 +3629,10 @@ def test_ticket_halts_before_push_and_review_when_local_verify_stays_red(
         roles_run.append(role)
         return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
 
-    def red_gate(_root: Path, *, request_fix: Any, **_kw: object) -> LocalVerifyResult:
+    def red_gate(
+        _root: Path, *, request_fix: Any, timeout_minutes: int, **_kw: object
+    ) -> LocalVerifyResult:
+        assert timeout_minutes == 7
         request_fix("error[E0432]: boom", "build", 1)
         request_fix("error[E0432]: boom", "build", 2)
         return LocalVerifyResult("failed", "failed at stage 'build'", "build", "error[E0432]", 2)
@@ -5912,6 +5921,75 @@ def test_ticket_commit_stages_only_allowed_changes(remote_project: Path) -> None
         "implementation/old.rs",
     }
     assert _git_out(root, "diff", "--cached", "--name-only") == "outside.txt"
+
+
+@pytest.mark.parametrize(
+    ("runtime", "output", "stage", "last_output"),
+    [
+        (
+            "podman",
+            b"==> [lint] lint\n==> [unit_test] cargo test\n"
+            + (b"test output " * 20 + b"\n") * 45
+            + b"\x1b[31mtest gui_launch ...\x1b[0m\n\n",
+            "unit_test",
+            "test gui_launch ...",
+        ),
+        ("docker", None, "startup", "no output"),
+    ],
+)
+def test_local_verify_timeout_kills_named_container_and_requests_fix(
+    demo_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    output: bytes | None,
+    stage: str,
+    last_output: str,
+) -> None:
+    (demo_project / ".leitwerk/config/implementation.toml").write_text(
+        '[implementation]\nname = "demo"\n[commands]\nunit_test = ["cargo", "test"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("leitwerk.implementation.resolve_container_runtime", lambda _rt: runtime)
+    monkeypatch.setattr("leitwerk.implementation.cargo_target_dir", lambda root: root / "target")
+    calls: list[list[str]] = []
+    fixes: list[tuple[str, str, int]] = []
+
+    def run(argv: list[str], *, timeout: float, **_kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv[1] == "run":
+            assert timeout == 7 * 60
+            raise subprocess.TimeoutExpired(argv, timeout, output=output)
+        assert timeout == 5
+        if argv[1] == "kill" and stage == "startup":
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("leitwerk.implementation.subprocess.run", run)
+    result = run_local_verify(
+        demo_project,
+        max_fix_rounds=1,
+        timeout_minutes=7,
+        request_fix=lambda excerpt, stage, n: fixes.append((excerpt, stage, n)),
+    )
+
+    summary = f"local verify timed out after 7 min in stage {stage} (last output: {last_output})"
+    assert result.status == "failed"
+    assert result.stage == stage
+    assert result.excerpt.splitlines()[0] == summary
+    assert len(result.excerpt) <= MAX_EXCERPT_CHARS
+    assert len(fixes) == 1
+    assert fixes[0] == (result.excerpt, stage, 1)
+    commands_per_attempt = 3 if stage == "startup" else 2
+    assert len(calls) == 2 * commands_per_attempt
+    names = []
+    for offset in (0, commands_per_attempt):
+        argv = calls[offset]
+        name = argv[argv.index("--name") + 1]
+        names.append(name)
+        assert calls[offset + 1] == [runtime, "kill", name]
+        if stage == "startup":
+            assert calls[offset + 2] == [runtime, "rm", "--force", name]
+    assert names[0] != names[1]
 
 
 def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
