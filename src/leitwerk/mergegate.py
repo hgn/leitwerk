@@ -13,7 +13,7 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from leitwerk.config import factory_state_dir, load_budgets_config, load_role_cards
 from leitwerk.github import GhResult, _run_gh, update_pr_body
@@ -62,15 +62,20 @@ def set_commit_status(root: Path, sha: str, state: str, description: str) -> GhR
     )
 
 
-def _open_pr_for_branch(root: Path, branch: str) -> dict[str, Any] | None:
+class OpenReviewPR(TypedDict):
+    url: str
+    headRefOid: str
+
+
+def open_review_pr(root: Path, branch: str) -> OpenReviewPR | None:
     res = _run_gh(
-        ["pr", "list", "--head", branch, "--state", "open", "--json", "number,headRefOid"],
+        ["pr", "list", "--head", branch, "--state", "open", "--json", "url,headRefOid"],
         cwd=root,
     )
     if not res.ok:
         _warn(f"gh pr list failed: {res.stderr.strip()}")
         return None
-    prs: list[dict[str, Any]] = json.loads(res.stdout or "[]")
+    prs: list[OpenReviewPR] = json.loads(res.stdout or "[]")
     return prs[0] if prs else None
 
 
@@ -90,8 +95,9 @@ class ReviewGate:
         self.branch = branch
 
     @classmethod
-    def start(cls, root: Path, model: str) -> ReviewGate:
-        gate = cls(root, model, head_sha(root), _git(root, ["rev-parse", "--abbrev-ref", "HEAD"]))
+    def start(cls, root: Path, model: str, *, branch: str | None = None) -> ReviewGate:
+        branch = branch or _git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        gate = cls(root, model, head_sha(root), branch)
         try:
             gate._start()
         except (OSError, ValueError) as exc:
@@ -112,7 +118,7 @@ class ReviewGate:
             self.sha = None
             _warn(f"{REVIEW_CONTEXT} not set: working tree has uncommitted changes")
             return
-        if _open_pr_for_branch(self.root, self.branch) is None:
+        if open_review_pr(self.root, self.branch) is None:
             _warn(f"{REVIEW_CONTEXT} pending not set: no open pull request for {self.branch}")
             return
         _post(self.root, self.sha, "pending", "Agent review running")
@@ -142,7 +148,7 @@ class ReviewGate:
             now = head_sha(self.root)
             if now != self.sha:
                 _warn(f"HEAD moved during the review; status goes to reviewed {self.sha[:12]}")
-            if _open_pr_for_branch(self.root, self.branch) is None:
+            if open_review_pr(self.root, self.branch) is None:
                 _warn(f"{REVIEW_CONTEXT}={state} not set: no open pull request for {self.branch}")
                 return
             _post(self.root, self.sha, state, description)

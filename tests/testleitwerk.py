@@ -2790,7 +2790,11 @@ class FakeGh:
                 text=True,
                 check=True,
             ).stdout.strip()
-            prs = [{"number": 7, "headRefOid": head}] if self.pr_open else []
+            prs = (
+                [{"url": "https://github.com/o/r/pull/7", "headRefOid": head}]
+                if self.pr_open
+                else []
+            )
             return GhResult(ok=True, stdout=json.dumps(prs), stderr="")
         if args[:2] == ["pr", "view"]:
             data = {
@@ -3701,6 +3705,66 @@ def test_run_reviewer_files_followups_only_when_approved(
     assert filed == ["7"] * expected_filed
 
 
+@pytest.mark.parametrize("approved", [True, False])
+def test_run_reviewer_refreshes_status_on_open_ticket_pr(
+    monkeypatch: pytest.MonkeyPatch, remote_project: Path, tmp_path: Path, approved: bool
+) -> None:
+    branch = "ticket/gh-7"
+    _git(remote_project, "checkout", "-b", branch)
+    reviewed = _commit_file(remote_project, "implementation/a.py")
+    _git(remote_project, "push", "origin", branch)
+    _git(remote_project, "checkout", "main")
+    main = _commit_file(remote_project, "main-only.txt")
+    _git(remote_project, "push", "origin", "main")
+    checkout = tmp_path / "operator"
+    origin = _git_out(remote_project, "remote", "get-url", "origin")
+    _git(remote_project, "clone", "--no-local", "--single-branch", origin, str(checkout))
+    gate = FakeGh(remote_project)
+    inline = ReviewGh()
+    url = "https://github.com/o/r/pull/7"
+
+    def fake_gh(args: list[str], cwd: Path, **_kw: object) -> GhResult:
+        if args[:2] == ["pr", "list"]:
+            assert args[2:6] == ["--head", branch, "--state", "open"]
+            return GhResult(
+                ok=True, stdout=json.dumps([{"url": url, "headRefOid": reviewed}]), stderr=""
+            )
+        return gate(args, cwd)
+
+    def fake_run_role(
+        root: Path, role: str, prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        assert root != checkout
+        assert _head(root) == reviewed
+        assert (root / "implementation/a.py").is_file()
+        assert not (root / "main-only.txt").exists()
+        assert (role, _kw["skill"], _kw["issue"]) == ("reviewer", "review-pr", "7")
+        assert "issue #7" in prompt
+        assert [(sha, state) for sha, state, _ in gate.statuses()] == [(reviewed, "pending")]
+        if approved:
+            return {**REVIEW_REJECTED, "status": "ok", "findings": []}, [], UsageMetrics()
+        findings = [_finding("F1", "implementation/a.py:3")]
+        return {**REVIEW_REJECTED, "findings": findings}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake_gh)
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", inline)
+    monkeypatch.setattr("leitwerk.decisions._run_gh", DecisionsGh())
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
+    res = CliRunner().invoke(
+        cli_app,
+        ["run", "reviewer", "--skill", "review-pr", "--issue", "7", "--repo-root", str(checkout)],
+    )
+    assert res.exit_code == 0, res.output
+    assert ["pr", "diff", url] in [args for args, _ in inline.calls]
+    assert [(sha, state) for sha, state, _ in gate.statuses()] == [
+        (reviewed, "pending"),
+        (reviewed, "success" if approved else "failure"),
+    ]
+    assert _head(checkout) == main
+    assert _git_out(checkout, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
 def _set_budget_phase(project: Path, phase: str | None = None) -> Path:
     path = project / ".leitwerk/config/budgets.toml"
     if phase is not None:
@@ -4606,7 +4670,7 @@ def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
     assert "still requests changes" in res.output
 
 
-@pytest.mark.parametrize("new_finding", [False, True])
+@pytest.mark.parametrize("verdict", ["approved", "empty_rejection", "outside_blocker"])
 @pytest.mark.parametrize("phase", ["pilot", "maintain"])
 @pytest.mark.parametrize("action", ["fix", "defer"])
 def test_decide_confirms_empty_gate(
@@ -4614,7 +4678,7 @@ def test_decide_confirms_empty_gate(
     decide_env: DecideEnv,
     phase: str,
     action: str,
-    new_finding: bool,
+    verdict: str,
 ) -> None:
     gh, branches, project = decide_env
     gh.pr_comments.append({"authorAssociation": "OWNER", "body": github_marker("5", [])})
@@ -4632,21 +4696,27 @@ def test_decide_confirms_empty_gate(
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         assert role == "reviewer"
         prompts.append(prompt)
-        findings = [_finding("F1", "implementation/a.py:10")] if new_finding else []
-        return {**REVIEW_REJECTED, "findings": findings}, [], UsageMetrics()
+        findings = (
+            [_finding("F1", "implementation/a.py:10")] if verdict == "outside_blocker" else []
+        )
+        status = "ok" if verdict == "approved" else "changes_requested"
+        return {**REVIEW_REJECTED, "status": status, "findings": findings}, [], UsageMetrics()
 
     monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     res = _decide(project, action)
     assert res.exit_code == 0, res.output
     assert branches == ["5"]
-    assert [state for _, state, _ in gate.statuses()] == ["pending", "success"]
+    assert [(sha, state) for sha, state, _ in gate.statuses()] == [
+        (_head(project), "pending"),
+        (_head(project), "success"),
+    ]
     assert ["pr", "diff", "https://x/pull/9"] in [args for args, _ in inline.calls]
     (prompt,) = prompts
     assert "Confirmation review for issue #5" in prompt
     assert "no remaining blockers" in prompt
     created = gh.called("issue", "create")
-    assert len(created) == int(new_finding)
-    if new_finding:
+    assert len(created) == int(verdict == "outside_blocker")
+    if verdict == "outside_blocker":
         (create,) = created
         assert "### F1:" in create[create.index("--body") + 1]
     assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
@@ -4682,22 +4752,28 @@ def test_decide_fix_runs_one_iteration_with_only_the_listed_blockers(
 ) -> None:
     gh, _branches, project = decide_env
     _patch_ticket_github(monkeypatch, project.parent / "t")
+    _git(project, "add", "--all")
+    _git(project, "commit", "-qm", "Set up demo")
+    gate = FakeGh(project)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", gate)
+    monkeypatch.setattr("leitwerk.inlinereview._run_gh", ReviewGh())
     roles: list[str] = []
     prompts: dict[str, str] = {}
 
-    def fake_execute(
+    def fake_run_role(
         _r: Path, role: str, prompt: str, **_kw: object
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles.append(role)
         prompts[role] = prompt
         if role == "reviewer":
-            return {"status": "ok", "summary": "good", "findings": []}, [], UsageMetrics()
+            return {**REVIEW_REJECTED, "status": "ok", "findings": []}, [], UsageMetrics()
         return {"status": "ok", "summary": "done"}, ["implementation/app.py"], UsageMetrics()
 
-    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     res = _decide(project, "fix")
     assert res.exit_code == 0, res.output
     assert roles == ["implementer", "reviewer"]
+    assert [state for _, state, _ in gate.statuses()] == ["pending", "success"]
     assert "Approved plan" not in prompts["implementer"]
     assert "crashes on empty input" in prompts["implementer"]
     assert "Project phase: pilot" in prompts["implementer"]
