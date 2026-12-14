@@ -42,6 +42,7 @@ class FitnessReport:
     violations: list[FitnessViolation] = field(default_factory=list)
     command_results: list[tuple[str, int]] = field(default_factory=list)
     warnings: list[FitnessViolation] = field(default_factory=list)
+    phase: ProjectPhase = "maintain"
 
     @property
     def ok(self) -> bool:
@@ -63,7 +64,7 @@ def _file_lines_guidance(target: int) -> str:
 
 
 def implementer_fitness_prompt(repo_root: Path) -> str:
-    return _file_lines_guidance(load_fitness_config(repo_root).size_limits.target_file_lines)
+    return _file_lines_guidance(load_fitness_config(repo_root).size_limits.pilot_target_file_lines)
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -153,7 +154,9 @@ def run_fitness_checks(
             phase = PhaseConfig().current
     limits = cfg.size_limits
     max_lines = limits.pilot_max_file_lines if phase == "pilot" else limits.max_file_lines
-    report = FitnessReport()
+    warning_threshold = limits.pilot_target_file_lines if phase == "pilot" else max_lines
+    cap_label = "pilot cap" if phase == "pilot" else "limit"
+    report = FitnessReport(phase=phase)
 
     compiled_boundaries: list[tuple[str, str, list[str], list[str], list[re.Pattern[str]]]] = [
         (
@@ -190,7 +193,7 @@ def run_fitness_checks(
         # 1. File size limit (prevents agent-generated god files)
         if (
             rel.startswith("implementation/")
-            and line_count > limits.target_file_lines
+            and line_count > warning_threshold
             and not _matches_any_glob(rel, limits.exclude_globs)
         ):
             if line_count > max_lines:
@@ -201,7 +204,7 @@ def run_fitness_checks(
                         path=rel,
                         line=None,
                         message=(
-                            f"File has {line_count} lines ({phase} cap: {max_lines}). "
+                            f"File has {line_count} lines ({cap_label}: {max_lines}). "
                             "Split into focused modules."
                         ),
                     )
@@ -214,7 +217,7 @@ def run_fitness_checks(
                         path=rel,
                         line=None,
                         message=f"File has {line_count} lines. "
-                        + _file_lines_guidance(limits.target_file_lines),
+                        + _file_lines_guidance(limits.pilot_target_file_lines),
                     )
                 )
 

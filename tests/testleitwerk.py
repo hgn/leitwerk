@@ -1595,9 +1595,11 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
-        ("", (400, 400, 2500)),
-        ("max_file_lines = 600", (400, 600, 2500)),
-        ("max_file_lines = 200", (200, 200, 2500)),
+        ("", (600, 2000, 2500)),
+        ("max_file_lines = 200", (200, 2000, 2500)),
+        ("max_file_lines = 3000", (3000, 2000, 2500)),
+        ("target_file_lines = 400", (600, 400, 2500)),
+        ("pilot_target_file_lines = 500\npilot_max_file_lines = 500", (600, 500, 500)),
     ],
 )
 def test_fitness_size_defaults_and_legacy_configs(
@@ -1608,30 +1610,33 @@ def test_fitness_size_defaults_and_legacy_configs(
     (config_dir / "fitness.toml").write_text(f"[size_limits]\n{config}\n", encoding="utf-8")
     limits = load_fitness_config(tmp_path).size_limits
     assert (
-        limits.target_file_lines,
         limits.max_file_lines,
+        limits.pilot_target_file_lines,
         limits.pilot_max_file_lines,
     ) == expected
 
 
-@pytest.mark.parametrize("override", ["target_file_lines = 401", "pilot_max_file_lines = 399"])
+@pytest.mark.parametrize(
+    "override", ["pilot_target_file_lines = 2501", "pilot_max_file_lines = 1999"]
+)
 def test_fitness_rejects_misordered_limits(demo_project: Path, override: str) -> None:
     (demo_project / ".leitwerk/config/fitness.toml").write_text(
         f"[size_limits]\n{override}\n", encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="target_file_lines <= max_file_lines"):
+    with pytest.raises(ValueError, match="pilot_max_file_lines >= pilot_target_file_lines"):
         load_fitness_config(demo_project)
 
 
 @pytest.mark.parametrize(
     ("phase", "lines", "cap", "warning"),
     [
-        ("pilot", 400, 2500, False),
-        ("pilot", 401, 2500, True),
+        ("pilot", 2000, 2500, False),
+        ("pilot", 2001, 2500, True),
         ("pilot", 2500, 2500, True),
         ("pilot", 2501, 2500, False),
-        ("maintain", 400, 400, False),
-        ("maintain", 401, 400, False),
+        ("maintain", 600, 600, False),
+        ("maintain", 601, 600, False),
+        ("maintain", 2001, 600, False),
     ],
 )
 def test_fitness_phase_caps_and_advisory_warnings(
@@ -1647,14 +1652,34 @@ def test_fitness_phase_caps_and_advisory_warnings(
     assert ("WARNING: [size:file-lines-target]" in result.stderr) is warning
     if lines > cap:
         assert "VIOLATION: [size:max-file-lines] implementation/sized.py" in result.stderr
-        assert f"{phase} cap: {cap}" in result.stderr
+        cap_label = "pilot cap" if phase == "pilot" else "limit"
+        assert f"({cap_label}: {cap})" in result.stderr
     result = runner.invoke(cli_app, [*args, "--json"])
     assert result.exit_code == int(lines > cap), result.output
     payload = json.loads(result.stdout)
     assert payload["ok"] is (lines <= cap)
-    assert len(payload["warnings"]) == int(warning)
+    if phase == "maintain":
+        assert "warnings" not in payload
+    else:
+        assert len(payload["warnings"]) == int(warning)
     if warning:
-        assert "Aim to keep implementation files under 400 lines" in payload["warnings"][0]
+        assert "Aim to keep implementation files under 2000 lines" in payload["warnings"][0]
+
+
+@pytest.mark.parametrize("phase", ["pilot", "maintain"])
+def test_implementer_receives_file_lines_guidance_only_in_pilot(
+    demo_project: Path, phase: str
+) -> None:
+    _set_budget_phase(demo_project, phase)
+    (demo_project / ".leitwerk/config/fitness.toml").write_text(
+        "[size_limits]\npilot_target_file_lines = 1800\n", encoding="utf-8"
+    )
+    args = ["run", "implementer", "--prompt", "Implement.", "--dry-run"]
+    result = CliRunner().invoke(cli_app, [*args, "--repo-root", str(demo_project)])
+    assert result.exit_code == 0, result.output
+    assert ("Aim to keep implementation files under" in result.stdout) is (phase == "pilot")
+    if phase == "pilot":
+        assert "Aim to keep implementation files under 1800 lines" in result.stdout
 
 
 def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
@@ -1723,7 +1748,7 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
 def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
     demo_project: Path, tmp_path: Path, blocking: bool
 ) -> None:
-    (demo_project / "implementation/legacy.py").write_text("# line\n" * 401, encoding="utf-8")
+    (demo_project / "implementation/legacy.py").write_text("# line\n" * 2001, encoding="utf-8")
     subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True, capture_output=True)
     subprocess.run(
         ["git", "-C", str(demo_project), "commit", "-s", "-m", "chore: seed"],
@@ -6747,9 +6772,12 @@ def test_debt_without_markers_and_outside_git(tmp_path: Path) -> None:
 def test_debt_and_pilot_exit_report_maintain_cap_in_pilot(
     pilot_gh: PilotGh, demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (demo_project / "implementation/oversized.py").write_text("# line\n" * 401, encoding="utf-8")
-    (demo_project / "implementation/at_cap.py").write_text("# line\n" * 400, encoding="utf-8")
-    (demo_project / "implementation/ignored.svg").write_text("<line />\n" * 401, encoding="utf-8")
+    (demo_project / ".leitwerk/config/fitness.toml").write_text(
+        "[size_limits]\nmax_file_lines = 650\n", encoding="utf-8"
+    )
+    (demo_project / "implementation/oversized.py").write_text("# line\n" * 651, encoding="utf-8")
+    (demo_project / "implementation/at_cap.py").write_text("# line\n" * 650, encoding="utf-8")
+    (demo_project / "implementation/ignored.svg").write_text("<line />\n" * 651, encoding="utf-8")
     assert run_fitness_checks(demo_project).ok
     expected = "[size:max-file-lines] implementation/oversized.py"
     runner = CliRunner()
@@ -6757,7 +6785,7 @@ def test_debt_and_pilot_exit_report_maintain_cap_in_pilot(
     result = runner.invoke(cli_app, ["debt", *root_arg])
     assert result.exit_code == 0, result.output
     assert expected in result.stdout
-    assert "maintain cap: 400" in result.stdout
+    assert "limit: 650" in result.stdout
     assert result.stdout.count("[size:max-file-lines]") == 1
 
     def fake_run_role(

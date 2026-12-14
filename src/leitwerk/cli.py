@@ -1428,7 +1428,7 @@ def _run_role_once(
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
     full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
-    if role == "implementer":
+    if role == "implementer" and budgets_cfg.phase.current == "pilot":
         full_prompt += f"\n\n{implementer_fitness_prompt(root)}"
     effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
     needs_holdout = any(
@@ -2982,8 +2982,9 @@ def fitness(
             "max_observed_lines": report.max_observed_lines,
             "fitness_violations": len(report.violations),
             "violations": [v.format_line() for v in report.violations],
-            "warnings": [w.format_line() for w in report.warnings],
         }
+        if report.phase == "pilot":
+            payload["warnings"] = [w.format_line() for w in report.warnings]
         typer.echo(json.dumps(payload, indent=2))
     else:
         for v in report.violations:
