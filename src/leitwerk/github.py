@@ -379,6 +379,8 @@ class JournalStep:
     elapsed_seconds: float
     detail: str
     effort: str = ""
+    sha: str = ""  # commit the step pushed, when known
+    url: str = ""  # most specific GitHub URL of the step, for example a review
     usage: str = "-"
     input_tokens: int = 0
     output_tokens: int = 0

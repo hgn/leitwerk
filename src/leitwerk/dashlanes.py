@@ -7,6 +7,7 @@ marked with the real idle time.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 
@@ -117,17 +118,43 @@ def _clock(moment: datetime, tz: tzinfo, with_date: bool) -> str:
     return local.strftime("%m-%d %H:%M" if with_date else "%H:%M")
 
 
-def _tooltip(run: Run, tz: tzinfo) -> str:
+def _pr_number(url: str) -> str:
+    match = re.search(r"/pull/(\d+)", url)
+    return match.group(1) if match else ""
+
+
+def run_target(run: Run, repo_url: str) -> tuple[str, str]:
+    """(url, what it opens) for a bar, most specific first; ('', '') when nothing is known.
+
+    A recorded URL (a review), then the pushed commit, then the run's pull request, then the
+    ticket issue. Old records have no URL or commit, so they land on the PR or the issue.
+    """
+    pr = _pr_number(run.pr_url)
+    if run.url:
+        number = _pr_number(run.url) or pr
+        kind = "review" if "pullrequestreview" in run.url else "comment"
+        return run.url, f"PR #{number} {kind}" if number else "link"
+    if run.sha and repo_url:
+        return f"{repo_url}/commit/{run.sha}", f"commit {run.sha[:7]}"
+    if run.pr_url:
+        return run.pr_url, f"PR #{pr}" if pr else "pull request"
+    if run.stream != PROJECT_STREAM and repo_url:
+        return f"{repo_url}/issues/{run.stream}", f"issue #{run.stream}"
+    return "", ""
+
+
+def _tooltip(run: Run, tz: tzinfo, opens: str = "") -> str:
     where = f" round {run.round}" if run.role in {"implementer", "reviewer"} else ""
     stamp = ("about " if run.estimated else "") + _clock(run.start, tz, True)
     return (
         f"{run.role}{where} | {run.spec} | {format_duration(run.seconds)} "
         f"| in {run.input_tokens:,} out {run.output_tokens:,} | {run.status} | {stamp}"
         + (" | time estimated, step times were not recorded" if run.estimated else "")
+        + (f" | opens {opens}" if opens else "")
     )
 
 
-def _bar(placed: Placed, y: float, tz: tzinfo) -> str:
+def _bar(placed: Placed, y: float, tz: tzinfo, repo_url: str = "") -> str:
     run = placed.run
     border = role_color(run.role)
     stripes = ""
@@ -149,11 +176,18 @@ def _bar(placed: Placed, y: float, tz: tzinfo) -> str:
             f'text-anchor="middle" font-size="10.5" font-weight="700" fill="{INK}" '
             f'stroke="#FFFFFF" stroke-width="3" paint-order="stroke">{run.round}</text>'
         )
-    return (
+    url, opens = run_target(run, repo_url)
+    bar = (
         f'<g class="bar" data-role="{esc(run.role)}" data-status="{esc(run.status)}">'
-        f"<title>{esc(_tooltip(run, tz))}</title>"
+        f"<title>{esc(_tooltip(run, tz, opens))}</title>"
         f'<rect x="{placed.x:.1f}" y="{y:.1f}" width="{placed.w:.1f}" height="{BAR_H}" rx="3" '
         f"{paint}{opacity}/>{label}</g>"
+    )
+    if not url:
+        return bar
+    return (
+        f'<a class="barlink" href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
+        f'aria-label="{esc(f"{run.role}: opens {opens}")}">{bar}</a>'
     )
 
 
@@ -220,7 +254,7 @@ def _time_marks(axis: Axis, y: float, tz: tzinfo) -> str:
     return "".join(out)
 
 
-def ticket_svg(runs: list[Run], tz: tzinfo) -> str:
+def ticket_svg(runs: list[Run], tz: tzinfo, repo_url: str = "") -> str:
     axis = layout_axis(runs, origin=LABEL_W)
     roles = _lane_roles(runs)
     height = TOP + len(roles) * LANE_H + AXIS_H
@@ -239,7 +273,7 @@ def ticket_svg(runs: list[Run], tz: tzinfo) -> str:
             f'<text class="lane-spec" x="10" y="{y + 29}" font-size="9" fill="{MUTED}">'
             f"{esc(_lane_spec(runs, role))}</text>"
         )
-    bars = "".join(_bar(p, centers[p.run.role] - BAR_H / 2, tz) for p in axis.placed)
+    bars = "".join(_bar(p, centers[p.run.role] - BAR_H / 2, tz, repo_url) for p in axis.placed)
     axis_y = TOP + len(roles) * LANE_H
     cuts = "".join(
         f'<rect x="{a:.1f}" y="{TOP}" width="{b - a:.1f}" height="{len(roles) * LANE_H}" '

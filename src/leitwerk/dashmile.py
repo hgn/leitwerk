@@ -293,7 +293,7 @@ def _tk_row(ctx: Ctx, item: TicketStatus, flow: TicketFlow) -> str:
         if estimated
         else ""
     )
-    lanes = ticket_svg(list(flow.runs), ctx.tz) if flow.runs else ""
+    lanes = ticket_svg(list(flow.runs), ctx.tz, ctx.snap.repo_url) if flow.runs else ""
     return (
         f'<details class="tk">{head}<div class="tkbody">{_handoff_strip(flow)}'
         f'<div class="sub">Lanes <span class="muted">(idle gaps cut)</span></div>{lanes}{note}'
@@ -384,7 +384,7 @@ def _orphan_row(ctx: Ctx, stream: str) -> str:
 
 
 def _outside_block(ctx: Ctx, flow: TicketFlow) -> str:
-    lanes = ticket_svg(list(flow.runs), ctx.tz)
+    lanes = ticket_svg(list(flow.runs), ctx.tz, ctx.snap.repo_url)
     return (
         f'<details class="ms"><summary>{chev()}<span class="msn">Role runs outside any ticket'
         '</span><span class="tag">slicing, test authoring, audits</span>'

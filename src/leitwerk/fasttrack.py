@@ -254,6 +254,8 @@ def run_fast_track_task(
                     adapter=s.adapter,
                     model=s.model,
                     effort=s.effort,
+                    sha=s.sha,
+                    url=s.url,
                     status=s.status,
                     elapsed_seconds=s.elapsed_seconds,
                     input_tokens=s.input_tokens,

@@ -8,7 +8,7 @@ import sys
 import time
 import webbrowser
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -688,6 +688,14 @@ def _echo_model_profile(root: Path) -> None:
     typer.echo(f"{'role':<24} model (maker:model@effort/harness)")
     for role, cfg in load_roles_config(root).roles.items():
         typer.echo(f"{role:<24} {cfg.spec}")
+
+
+def _stamp_step_sha(steps: list[JournalStep], role: str, sha: str) -> None:
+    """Record the commit a role's newest step led to, once the commit exists."""
+    for index in range(len(steps) - 1, -1, -1):
+        if steps[index].role == role:
+            steps[index] = replace(steps[index], sha=sha)
+            return
 
 
 @app.command()
@@ -2023,6 +2031,8 @@ def _ticket_steps(
                 adapter=s.adapter,
                 model=s.model,
                 effort=s.effort,
+                sha=s.sha,
+                url=s.url,
                 status=s.status,
                 elapsed_seconds=s.elapsed_seconds,
                 input_tokens=s.input_tokens,
@@ -2369,6 +2379,7 @@ def _ticket_steps(
             prog.step = "commit"
             commit_ticket_branch(root, issue_number=issue, issue_title=issue_title)
             prog.commit_sha = head_sha(root)
+            _stamp_step_sha(journal_steps, "implementer", prog.commit_sha or "")
         if verify_cfg.enabled:
             prog.step = "verify"
             progress.info("Running the CI container checks locally before pushing...")
@@ -2630,6 +2641,7 @@ def _ticket_steps(
                 cached_input_tokens=rev_usage.cached_input_tokens or 0,
                 cache_creation_tokens=rev_usage.cache_creation_tokens or 0,
                 cost_usd=rev_usage.cost_usd or 0.0,
+                url=str(rev_payload.get("review_url", "")),
             )
         )
         if rev_payload.get("status") == "ok":

@@ -199,3 +199,5 @@ details.tk>summary .num{min-width:46px}
 .msrow{grid-template-columns:260px minmax(200px,1fr) 62px minmax(320px,auto) 230px}
 
 .tk-val{display:flex;flex-direction:column;align-items:flex-end;line-height:1.15}.tk-val small{font-size:.72rem}
+
+.barlink{cursor:pointer;outline:none}.barlink rect{transition:stroke .1s}.barlink:hover rect,.barlink:focus-visible rect{stroke:#16202e;stroke-width:2}
