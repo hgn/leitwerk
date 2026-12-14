@@ -20,7 +20,6 @@ from leitwerk.config import (
     load_roles_config,
     project_name,
 )
-from leitwerk.dashlogo import load_logo
 from leitwerk.debt import Shortcut, collect_shortcuts
 from leitwerk.gates import has_open_questions
 from leitwerk.github import DataError, GithubData, fetch_github
@@ -200,7 +199,6 @@ class ProjectSnapshot:
     work_items: tuple[TicketStatus, ...] = ()  # every non-slice issue except audit/dashboard
     repo_url: str = ""  # https://github.com/<owner>/<repo>, empty when no GitHub remote
     usage_days: int = 30
-    logo_svg: str = ""  # sanitized inline SVG of [dashboard] logo, empty for the default
     metrics: tuple[TicketRunMetric, ...] = field(default_factory=tuple)
     github_connected: bool = False
     runtime_backend: str = "podman"
@@ -574,7 +572,6 @@ def collect_project_snapshot(
     flight_parallel = 1
     project_phase = "pilot"
     usage_days = 30
-    logo_path = ""
     auto_merge = False
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
         b_cfg = load_budgets_config(repo_root)
@@ -583,7 +580,6 @@ def collect_project_snapshot(
         flight_parallel = b_cfg.flight.max_parallel
         project_phase = b_cfg.phase.current
         usage_days = b_cfg.usage.days
-        logo_path = b_cfg.dashboard.logo
         auto_merge = b_cfg.flight.auto_merge
 
     comp_dir = repo_root / "tests/component"
@@ -750,7 +746,6 @@ def collect_project_snapshot(
         work_items=tuple(work_items),
         repo_url=repo_url,
         usage_days=usage_days,
-        logo_svg=load_logo(repo_root, logo_path),
         metrics=metrics,
         github_connected=gh_connected,
         runtime_backend=runtime_backend,
