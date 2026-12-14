@@ -33,6 +33,11 @@ def _clip(line: str) -> str:
     return line[: _MAX_LINE_CHARS - 3] + "..."
 
 
+def last_output_line(log: str) -> str:
+    lines = _ANSI.sub("", log).splitlines()
+    return next((_clip(line.strip()) for line in reversed(lines) if line.strip()), "")
+
+
 def build_excerpt(log: str, *, deny_warnings: bool = False) -> str:
     """Error lines with context, deduplicated, then the last lines, capped at about 4 KB.
 

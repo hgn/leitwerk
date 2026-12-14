@@ -2407,6 +2407,7 @@ def _ticket_steps(
             verify = run_local_verify(
                 root,
                 max_fix_rounds=verify_cfg.max_fix_rounds,
+                timeout_minutes=verify_cfg.timeout_minutes,
                 request_fix=request_fix,
                 checkout=lambda: committed_worktree(
                     root, prog.commit_sha or "HEAD", prefix="leitwerk-verify-"

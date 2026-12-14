@@ -16,7 +16,8 @@ from leitwerk.implementation import (
     collect_implementation_steps,
     run_implementation_checks,
 )
-from leitwerk.logexcerpt import build_excerpt, failing_stage
+from leitwerk.logexcerpt import MAX_EXCERPT_CHARS, build_excerpt, failing_stage, last_output_line
+from leitwerk.models import DEFAULT_LOCAL_VERIFY_TIMEOUT_MINUTES
 
 CheckRunner = Callable[..., ImplementationCheckReport]
 
@@ -56,6 +57,7 @@ def run_local_verify(
     *,
     max_fix_rounds: int,
     request_fix: Callable[[str, str, int], None],
+    timeout_minutes: int = DEFAULT_LOCAL_VERIFY_TIMEOUT_MINUTES,
     check: CheckRunner = run_implementation_checks,
     checkout: Callable[[], AbstractContextManager[Path]] | None = None,
 ) -> LocalVerifyResult:
@@ -81,6 +83,7 @@ def run_local_verify(
                     capture_output=True,
                     build_image=build_now,
                     cache_cargo=True,
+                    timeout_seconds=timeout_minutes * 60,
                 )
         except ContainerRuntimeUnavailableError as exc:
             return _unavailable(f"container checks unavailable: {exc}", rounds)
@@ -96,6 +99,8 @@ def run_local_verify(
 
         stage = failing_stage(report.output)
         code = report.steps[0].returncode if report.steps else 1
+        if report.timed_out:
+            stage = stage or "startup"
         if not stage:
             # The container never ran the project commands, so the code is not to blame.
             if not build_tried and _MISSING_IMAGE.search(report.output):
@@ -106,6 +111,17 @@ def run_local_verify(
             reason = lines[-1][:160] if lines else f"exit code {code}"
             return _infrastructure_error(f"container did not run the checks: {reason}", rounds)
         excerpt = build_excerpt(report.output, deny_warnings=_denies_warnings(root))
+        if report.timed_out:
+            last_output = last_output_line(report.output) or "no output"
+            summary = (
+                f"local verify timed out after {timeout_minutes} min in stage {stage} "
+                f"(last output: {last_output})"
+            )
+            if excerpt:
+                room = MAX_EXCERPT_CHARS - len(summary) - 2
+                excerpt = f"{summary}\n\n{excerpt[-room:]}"
+            else:
+                excerpt = summary
         if rounds >= max_fix_rounds:
             detail = f"failed at stage '{stage}' after {rounds} fix round(s)"
             return LocalVerifyResult("failed", detail, stage, excerpt, rounds)
