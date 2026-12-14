@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from leitwerk.cache import cargo_target_dir
 from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES
 from leitwerk.validate import validate_changed_paths
@@ -58,6 +59,10 @@ class ImplementationCheckReport:
     output: str = ""  # combined stdout and stderr, only filled with capture_output
 
 
+class ContainerRuntimeUnavailableError(RuntimeError):
+    """No requested container runtime is available."""
+
+
 def resolve_container_runtime(preferred: str = "auto") -> str | None:
     candidates = ("podman", "docker") if preferred == "auto" else (preferred,)
     for tool in candidates:
@@ -98,7 +103,7 @@ def build_layered_images(
     rt = resolve_container_runtime(runtime)
     if rt is None:
         msg = f"Container runtime '{runtime}' is not available (checked podman/docker)."
-        raise RuntimeError(msg)
+        raise ContainerRuntimeUnavailableError(msg)
 
     state_dir = factory_state_dir(repo_root)
     containers_dir = state_dir / "containers"
@@ -176,6 +181,7 @@ def build_implementation_check_container_cmd(
     verify_image: str,
     steps: list[tuple[str, list[str]]],
     allow_network: bool,
+    cargo_target: Path | None = None,
 ) -> list[str]:
     cmd: list[str] = [runtime, "run", "--rm"]
     if runtime == "podman":
@@ -184,6 +190,9 @@ def build_implementation_check_container_cmd(
         cmd.extend(["-u", f"{os.getuid()}:{os.getgid()}"])
     if not allow_network:
         cmd.append("--network=none")
+    if cargo_target is not None:
+        cmd.extend(["-v", f"{cargo_target}:/leitwerk-cargo-target:rw"])
+        cmd.extend(["-e", "CARGO_TARGET_DIR=/leitwerk-cargo-target"])
     cmd.extend(
         [
             "--cap-drop=ALL",
@@ -210,10 +219,11 @@ def run_implementation_checks(
     build_image: bool = False,
     runtime: str = "auto",
     capture_output: bool = False,
+    cache_cargo: bool = False,
 ) -> ImplementationCheckReport:
     """Run the polyglot commands from implementation.toml locally or in the verify container.
 
-    `capture_output` (container mode only) collects the log in the report instead of streaming it.
+    In container mode, `capture_output` collects logs and `cache_cargo` persists Cargo's target.
     """
     steps = collect_implementation_steps(repo_root, stages)
     mode = "container" if in_container else "host"
@@ -244,7 +254,7 @@ def run_implementation_checks(
             f"Container runtime '{runtime}' is not available "
             "for --in-container implementation checks."
         )
-        raise RuntimeError(msg)
+        raise ContainerRuntimeUnavailableError(msg)
 
     notes: list[str] = []
     if build_image:
@@ -258,6 +268,7 @@ def run_implementation_checks(
         verify_image=budgets.container.image_verify,
         steps=steps,
         allow_network=allow_network,
+        cargo_target=cargo_target_dir(repo_root) if cache_cargo else None,
     )
     t0 = time.monotonic()
     if capture_output:

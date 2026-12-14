@@ -176,7 +176,7 @@ from leitwerk.status import (
 )
 from leitwerk.validate import validate_git_diff, validate_repo
 from leitwerk.workmode import get_work_mode, set_work_mode
-from leitwerk.worktree import WorktreeError, review_worktree, ticket_worktree
+from leitwerk.worktree import WorktreeError, committed_worktree, review_worktree, ticket_worktree
 
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
 GATE_DECISION_EXIT_CODE = 5
@@ -1815,6 +1815,8 @@ class _TicketProgress:
     step: str = "planner"
     reason: str = ""
     title: str = ""
+    commit_sha: str | None = None
+    verify_infrastructure_error: bool = False
     steps: list[JournalStep] = field(default_factory=list)
     files: set[str] = field(default_factory=set)
 
@@ -1885,7 +1887,11 @@ def _run_ticket_in(
         )
     except Exception as exc:
         # typer.Exit is a RuntimeError too; exit code 0 is a normal end.
-        if not dry_run and getattr(exc, "exit_code", 1) != 0:
+        if (
+            not dry_run
+            and not prog.verify_infrastructure_error
+            and getattr(exc, "exit_code", 1) != 0
+        ):
             _preserve_ticket_work(
                 _root(repo_root), issue, prog, no_github=no_github, fallback_reason=str(exc)
             )
@@ -1908,7 +1914,6 @@ def _preserve_ticket_work(
                 root,
                 issue_number=issue,
                 issue_title=prog.title or f"{FEATURE_SLICE_PREFIX} Issue #{issue}",
-                changed_files=sorted(prog.files),
                 wip_note=note,
             )
         else:
@@ -1925,7 +1930,6 @@ def _preserve_ticket_work(
                 root,
                 issue_number=issue,
                 issue_title=prog.title or f"{FEATURE_SLICE_PREFIX} Issue #{issue}",
-                changed_files=sorted(prog.files),
                 journal_md=journal_md,
                 wip_note=note,
             )
@@ -2327,6 +2331,10 @@ def _ticket_steps(
             raise typer.Exit(code=2)
 
         verify_cfg = budgets_cfg.local_verify
+        if verify_cfg.enabled or not no_github:
+            prog.step = "commit"
+            commit_ticket_branch(root, issue_number=issue, issue_title=issue_title)
+            prog.commit_sha = head_sha(root)
         if verify_cfg.enabled:
             prog.step = "verify"
             progress.info("Running the CI container checks locally before pushing...")
@@ -2334,7 +2342,6 @@ def _ticket_steps(
             def request_fix(
                 excerpt: str, stage: str, round_no: int, attempt: int = attempt
             ) -> None:
-                nonlocal changed
                 t_fix = time.monotonic()
                 fix_prompt = (
                     f"Implement {issue_context}\n\nThe local container checks (same as CI) "
@@ -2357,7 +2364,6 @@ def _ticket_steps(
                     raise typer.Exit(code=3) from None
                 except (RuntimeError, ValueError, PermissionError) as exc:
                     halt_on_step_error("implementer", t_fix, attempt, exc)
-                changed = sorted({*changed, *fix_changed})
                 all_changed.update(fix_changed)
                 journal_steps.append(
                     JournalStep(
@@ -2395,17 +2401,24 @@ def _ticket_steps(
                     record_kpi("halt", attempt)
                     typer.echo(f"HALT in implementer: {halt_reason}", err=True)
                     raise typer.Exit(code=2)
+                commit_ticket_branch(root, issue_number=issue, issue_title=issue_title)
+                prog.commit_sha = head_sha(root)
 
             verify = run_local_verify(
-                root, max_fix_rounds=verify_cfg.max_fix_rounds, request_fix=request_fix
+                root,
+                max_fix_rounds=verify_cfg.max_fix_rounds,
+                request_fix=request_fix,
+                checkout=lambda: committed_worktree(
+                    root, prog.commit_sha or "HEAD", prefix="leitwerk-verify-"
+                ),
             )
             verify_note = verify.detail
             tracked_files = sorted(all_changed)
-            if verify.status == "failed":
-                reason = (
-                    f"local verify failed at stage '{verify.stage}' ({verify.detail}):\n"
-                    f"{verify.excerpt}"
-                )
+            if verify.status in {"failed", "error"}:
+                prog.verify_infrastructure_error = verify.status == "error"
+                reason = verify.detail
+                if verify.stage:
+                    reason = f"stage '{verify.stage}' ({reason}):\n{verify.excerpt}"
                 prog.reason = reason
                 if not no_github:
                     journal_md = format_execution_journal(
@@ -2419,7 +2432,7 @@ def _ticket_steps(
                     )
                     mark_issue_halt(root, issue, "verify", reason, journal_md=journal_md)
                 record_kpi("halt", attempt)
-                typer.echo(f"HALT in local verify (stage {verify.stage}): {reason}", err=True)
+                typer.echo(f"HALT in local verify: {reason}", err=True)
                 raise typer.Exit(code=2)
 
         prog.step = "fitness"
@@ -2474,8 +2487,8 @@ def _ticket_steps(
                 root,
                 issue_number=issue,
                 issue_title=issue_title,
-                changed_files=changed,
                 journal_md=journal_md,
+                commit_sha=prog.commit_sha or branch,
             )
 
         t_rev = time.monotonic()
@@ -2796,7 +2809,7 @@ def _decide_in(
         except RuntimeError as exc:
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
-        _run_ticket(
+        _run_ticket_in(
             issue,
             dry_run=False,
             no_github=False,

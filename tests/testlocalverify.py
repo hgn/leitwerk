@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from leitwerk.implementation import CommandStepResult, ImplementationCheckReport
+from leitwerk.implementation import (
+    CommandStepResult,
+    ContainerRuntimeUnavailableError,
+    ImplementationCheckReport,
+)
 from leitwerk.localverify import LocalVerifyResult, run_local_verify
 from leitwerk.logexcerpt import MAX_EXCERPT_CHARS, build_excerpt, failing_stage
 
@@ -125,7 +129,7 @@ def test_gate_skips_when_runtime_is_missing(
 ) -> None:
     def check(_root: Path, **_kw: object) -> ImplementationCheckReport:
         msg = "Container runtime 'auto' is not available"
-        raise RuntimeError(msg)
+        raise ContainerRuntimeUnavailableError(msg)
 
     result = run_local_verify(tmp_path, max_fix_rounds=2, request_fix=lambda *_a: None, check=check)
     assert result.status == "skipped"
@@ -139,7 +143,9 @@ def test_gate_skips_when_runtime_is_missing(
         (1, "some podman noise without any stage marker"),
     ],
 )
-def test_gate_treats_launch_failures_as_unavailable(tmp_path: Path, code: int, output: str) -> None:
+def test_gate_treats_launch_failures_as_infrastructure_errors(
+    tmp_path: Path, code: int, output: str
+) -> None:
     report = ImplementationCheckReport(
         ok=False,
         skipped=False,
@@ -148,7 +154,8 @@ def test_gate_treats_launch_failures_as_unavailable(tmp_path: Path, code: int, o
         output=output,
     )
     result, fixes, _ = _gate(tmp_path, [report])
-    assert result.status == "skipped"
+    assert result.status == "error"
+    assert "infrastructure error" in result.detail
     assert fixes == []
 
 
@@ -175,7 +182,7 @@ def test_gate_gives_up_when_image_build_does_not_help(tmp_path: Path) -> None:
         output="Error: image not known",
     )
     result, _, calls = _gate(tmp_path, [missing])
-    assert result.status == "skipped"
+    assert result.status == "error"
     assert len(calls) == 2
 
 
@@ -209,9 +216,10 @@ def test_image_is_rebuilt_only_once_across_fix_rounds(tmp_path: Path) -> None:
     assert [c["build_image"] for c in calls] == [False, True, False, False]
 
 
-def test_missing_containerfile_is_unavailable(tmp_path: Path) -> None:
+def test_missing_containerfile_is_an_infrastructure_error(tmp_path: Path) -> None:
     def check(_root: Path, **_kw: object) -> ImplementationCheckReport:
         raise FileNotFoundError("Containerfile.verify")
 
     result = run_local_verify(tmp_path, max_fix_rounds=2, request_fix=lambda *_a: None, check=check)
-    assert result.status == "skipped"
+    assert result.status == "error"
+    assert "Containerfile.verify" in result.detail

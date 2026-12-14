@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -9,11 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from leitwerk.config import factory_state_dir
+from leitwerk.config import factory_state_dir, load_role_cards
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens, utc_stamp
 from leitwerk.models import FEATURE_SLICE_PREFIX, strip_ticket_prefix
 from leitwerk.phase import format_blocker
+from leitwerk.validate import is_path_allowed_for_role
 
 STATUS_ISSUE_TITLE = "[DASHBOARD] Project Status"
 _LEGACY_DASHBOARD_TITLES: frozenset[str] = frozenset(
@@ -669,16 +671,16 @@ def commit_ticket_branch(
     *,
     issue_number: str,
     issue_title: str,
-    changed_files: list[str],
+    changed_files: list[str] | None = None,
     wip_note: str = "",
 ) -> str:
     """Switch to ticket/gh-<nr> and commit with -s; returns the branch name.
 
-    With `wip_note` (a stopped run) everything in the tree is committed and the note goes into
-    the commit message.
+    By default, discover changes in the implementer's writable paths, including untracked
+    files. A caller may supply explicit paths. A stopped run adds its note to the message.
     """
     branch = f"ticket/gh-{issue_number}"
-    git = ["git", "-C", str(repo_root)]
+    git = ["git", "--literal-pathspecs", "-C", str(repo_root)]
     current = subprocess.run(
         [*git, "branch", "--show-current"], check=True, capture_output=True, text=True
     ).stdout.strip()
@@ -687,27 +689,37 @@ def commit_ticket_branch(
             [branch] if _branch_ref_exists(repo_root, f"refs/heads/{branch}") else ["-B", branch]
         )
         subprocess.run([*git, "checkout", *checkout], check=True, capture_output=True, text=True)
-    # A stopped run may leave files the adapter did not report, and losing any is the worse error.
-    for paths in [["-A"]] if wip_note else [["--", rel] for rel in changed_files]:
-        subprocess.run(
-            ["git", "-C", str(repo_root), "add", *paths],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
     status = subprocess.run(
-        ["git", "-C", str(repo_root), "status", "--porcelain"],
+        [*git, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
         check=True,
         capture_output=True,
-        text=True,
     )
-    if status.stdout.strip():
+    candidates = [os.fsdecode(entry[3:]) for entry in status.stdout.split(b"\0") if entry]
+    if changed_files is None:
+        allowed = load_role_cards(repo_root)["implementer"].mount_rw
+        paths = [path for path in candidates if is_path_allowed_for_role(path, allowed)]
+    else:
+        paths = sorted(set(candidates).intersection(changed_files))
+    if paths:
+        # Stage deletions as well as additions. Commit only these paths so an unrelated
+        # staged edit cannot enter the ticket commit.
+        subprocess.run(
+            [*git, "add", "-A", "--", *paths], check=True, capture_output=True, text=True
+        )
+        staged = subprocess.run(
+            [*git, "diff", "--cached", "--name-only", "--no-renames", "-z", "--", *paths],
+            check=True,
+            capture_output=True,
+        )
+        paths = [os.fsdecode(path) for path in staged.stdout.split(b"\0") if path]
+    if paths:
         clean_title = strip_ticket_prefix(issue_title)
         subject = f"implementation: {clean_title.lower()}"[:72].rstrip(".")
         git_commit(
             repo_root,
             ["-s", "-m", subject, "-m", f"Closes #{issue_number}"]
-            + (["-m", f"Work in progress: {wip_note}"] if wip_note else []),
+            + (["-m", f"Work in progress: {wip_note}"] if wip_note else [])
+            + ["--only", "--", *(f":(literal){path}" for path in paths)],
             off_hours=off_hours_enabled(repo_root),
         )
     return branch
@@ -718,23 +730,29 @@ def commit_and_open_ticket_pr(
     *,
     issue_number: str,
     issue_title: str,
-    changed_files: list[str],
     journal_md: str,
+    changed_files: list[str] | None = None,
     wip_note: str = "",
+    commit_sha: str | None = None,
 ) -> str:
-    """Commit on ticket/gh-<nr>, push, and open or update its PR.
+    """Push the supplied commit or save pending changes, then open or update the ticket PR.
 
     With `wip_note` the PR is a draft that says it is not ready for review.
     """
-    branch = commit_ticket_branch(
-        repo_root,
-        issue_number=issue_number,
-        issue_title=issue_title,
-        changed_files=changed_files,
-        wip_note=wip_note,
-    )
+    if commit_sha is None:
+        branch = commit_ticket_branch(
+            repo_root,
+            issue_number=issue_number,
+            issue_title=issue_title,
+            changed_files=changed_files,
+            wip_note=wip_note,
+        )
+        push_args = ["-u", "origin", branch]
+    else:
+        branch = f"ticket/gh-{issue_number}"
+        push_args = ["origin", f"{commit_sha}:refs/heads/{branch}"]
     subprocess.run(
-        ["git", "-C", str(repo_root), "push", "-u", "origin", branch],
+        ["git", "-C", str(repo_root), "push", *push_args],
         check=True,
         capture_output=True,
         text=True,

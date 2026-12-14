@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from leitwerk.cache import worktree_base_dir
 from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.gitcommit import commit_env, git_commit, off_hours_enabled, unsaved_work
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
@@ -527,22 +528,67 @@ def _ref_exists(repo_root: Path, ref: str) -> bool:
     return proc.returncode == 0
 
 
+def is_leitwerk_ticket_worktree(path: Path, issue_number: str) -> bool:
+    path = path.resolve()
+    return path.parent == worktree_base_dir().resolve() and path.name.startswith(
+        f"leitwerk-ticket-{issue_number}-"
+    )
+
+
+def _existing_ticket_worktree(repo_root: Path, issue_number: str) -> Path | None:
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "list", "--porcelain", "-z"],
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=True,
+    )
+    branch = f"branch refs/heads/ticket/gh-{issue_number}"
+    for entry in result.stdout.split("\0\0"):
+        first, *fields = entry.split("\0")
+        if first.startswith("worktree ") and branch in fields:
+            path = Path(first.removeprefix("worktree "))
+            if is_leitwerk_ticket_worktree(path, issue_number) and (path / ".git").is_file():
+                return path
+    return None
+
+
+@contextmanager
+def ticket_checkout_lock(repo_root: Path, issue_number: str) -> Iterator[None]:
+    # All checkouts of the repository share the lock, including explicit resumes.
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    common_dir = Path(result.stdout.removesuffix("\n"))
+    lock_name = f"gh-{issue_number.replace('/', '%2F')}.lock"
+    with file_lock(common_dir / "leitwerk-locks" / lock_name):
+        yield
+
+
 def checkout_ticket_worktree(
     repo_root: Path,
     issue_number: str,
     *,
     base_ref: str = "HEAD",
 ) -> Path:
-    """Create an isolated git worktree so parallel fleet tickets never collide.
+    """Reuse a ticket checkout or create an isolated git worktree.
 
     A fresh ticket gets a detached worktree on base_ref. When the ticket branch already exists
     (locally or on origin), for example after a halted run, the worktree continues from that
     branch and merges base_ref into it, so earlier work is never started over.
     """
+    existing = _existing_ticket_worktree(repo_root, issue_number)
+    if existing is not None:
+        return existing
     branch = f"ticket/gh-{issue_number}"
     git = ["git", "-C", str(repo_root)]
     subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
-    wt_dir = Path(tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-"))
+    wt_dir = Path(
+        tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-", dir=worktree_base_dir())
+    )
     if _ref_exists(repo_root, f"refs/heads/{branch}"):
         add = ["worktree", "add", str(wt_dir), branch]
     elif _ref_exists(repo_root, f"refs/remotes/origin/{branch}"):
@@ -613,11 +659,30 @@ def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path, *, force: bool = Fals
             file=sys.stderr,
         )
         return False
-    subprocess.run(
+    result = subprocess.run(
         ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
         capture_output=True,
         text=True,
         check=False,
     )
-    shutil.rmtree(wt_dir, ignore_errors=True)
+    if result.returncode:
+        print(
+            f"WARNING: could not remove worktree {wt_dir}: {result.stderr.strip()}", file=sys.stderr
+        )
+        return False
     return True
+
+
+def finish_ticket_worktree(repo_root: Path, wt_dir: Path, *, succeeded: bool) -> None:
+    if not succeeded:
+        print(f"Keeping worktree {wt_dir}. Resume the ticket from this checkout.", file=sys.stderr)
+        return
+    git = ["git", "-C", str(wt_dir)]
+    branch = subprocess.run(
+        [*git, "symbolic-ref", "--quiet", "HEAD"], capture_output=True, check=False
+    )
+    status = subprocess.run(
+        [*git, "status", "--porcelain", "--untracked-files=all"], capture_output=True, check=False
+    )
+    clean_branch = branch.returncode == status.returncode == 0 and not status.stdout
+    cleanup_ticket_worktree(repo_root, wt_dir, force=clean_branch)
