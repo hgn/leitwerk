@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from leitwerk import modelspec
+
 FEATURE_SLICE_PREFIX = "[FEATURE SLICE]"
 # Issues created before the rename keep the short prefix, so both must stay recognised.
 _TICKET_TITLE_PREFIXES = (FEATURE_SLICE_PREFIX, "[SLICE]")
@@ -105,10 +107,44 @@ class RoleCard(StrictModel):
 
 
 class RoleModelConfig(StrictModel):
-    adapter: Literal["agy", "claude", "codex"] = "agy"
+    """One role's model. Parts are stored split; `spec` is the canonical string form.
+
+    Input is either `spec = "maker:model@effort/harness"` or the older adapter, model and
+    effort keys (aliases and Gemini effort suffixes are converted).
+    """
+
+    adapter: str = "agy"
     model: str = Field(min_length=2)
-    effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    effort: str = "high"
     timeout_seconds: int = Field(ge=30, le=7200)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _expand_spec(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        try:
+            if "spec" in data:
+                spec = modelspec.parse(str(data.pop("spec")))
+            elif "model" in data:
+                spec = modelspec.from_legacy(
+                    str(data.get("adapter", "agy")),
+                    str(data["model"]),
+                    str(data.get("effort", "high")),
+                )
+            else:
+                return data
+        except modelspec.ModelSpecError as exc:
+            raise ValueError(str(exc)) from None
+        data.update(adapter=spec.harness, model=spec.model, effort=spec.effort)
+        return data
+
+    @property
+    def spec(self) -> modelspec.ModelSpec:
+        return modelspec.ModelSpec(
+            modelspec.MAKER_OF_HARNESS[self.adapter], self.model, self.effort, self.adapter
+        )
 
 
 class RolesConfig(StrictModel):
@@ -124,13 +160,9 @@ class RolesConfig(StrictModel):
                 continue
             a_cfg = self.roles[author]
             v_cfg = self.roles[verifier]
-            if (a_cfg.adapter, a_cfg.model.strip().lower()) == (
-                v_cfg.adapter,
-                v_cfg.model.strip().lower(),
-            ):
+            if a_cfg.spec.pair == v_cfg.spec.pair:
                 errors.append(
-                    f"Model independence violated: {author} and {verifier} "
-                    f"both use {a_cfg.adapter}/{a_cfg.model}"
+                    f"Model independence violated: {author} and {verifier} both use {a_cfg.spec}"
                 )
         return errors
 

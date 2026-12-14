@@ -7,11 +7,24 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from leitwerk import modelspec
+
 FACTORY_METRICS_DIR = Path.home() / ".local/share/leitwerk"
 
 
 def utc_stamp() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _step_model(item: dict[str, Any]) -> tuple[str, str, str]:
+    """(harness, model, effort) of a stored step, in canonical form.
+
+    Lines written before 0.19 carry `adapter`, an alias or suffixed model name and no effort.
+    """
+    harness = str(item.get("harness") or item.get("adapter") or "")
+    return modelspec.normalize_record(
+        harness, str(item.get("model", "")), str(item.get("effort", ""))
+    )
 
 
 @dataclass(frozen=True)
@@ -30,6 +43,19 @@ class StepMetric:
     cache_tracked: bool = True
     # UTC end of the step; the start is this minus elapsed_seconds. Empty for older lines.
     ended_at: str = ""
+    # Empty when unknown: lines written before 0.19 did not store the effort.
+    effort: str = ""
+
+    def __post_init__(self) -> None:
+        """Map aliases and Gemini effort suffixes, so old and new steps group together."""
+        _, model, effort = modelspec.normalize_record(self.adapter, self.model, self.effort)
+        object.__setattr__(self, "model", model)
+        object.__setattr__(self, "effort", effort)
+
+    @property
+    def spec(self) -> str:
+        """Canonical model spec; an unknown effort shows as `?`."""
+        return modelspec.legacy_label(self.adapter, self.model, self.effort)
 
     @property
     def total_tokens(self) -> int:
@@ -88,8 +114,11 @@ class TicketRunMetric:
             "steps": [
                 {
                     "role": s.role,
-                    "adapter": s.adapter,
+                    "spec": s.spec,
+                    "maker": modelspec.MAKER_OF_HARNESS.get(s.adapter, ""),
+                    "harness": s.adapter,
                     "model": s.model,
+                    "effort": s.effort,
                     "status": s.status,
                     "elapsed_seconds": round(s.elapsed_seconds, 2),
                     "input_tokens": s.input_tokens,
@@ -109,8 +138,9 @@ class TicketRunMetric:
         steps = tuple(
             StepMetric(
                 role=str(item.get("role", "")),
-                adapter=str(item.get("adapter", "")),
-                model=str(item.get("model", "")),
+                adapter=_step_model(item)[0],
+                model=_step_model(item)[1],
+                effort=_step_model(item)[2],
                 status=str(item.get("status", "")),
                 elapsed_seconds=float(item.get("elapsed_seconds", 0.0)),
                 input_tokens=int(item.get("input_tokens", 0)),
@@ -432,10 +462,18 @@ class RoleModelUsage:
     first_used: datetime | None
     last_used: datetime | None
     cache_hit_rate: float | None = None
+    effort: str = ""  # effort of the latest step that recorded one; empty when none did
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.cached_input_tokens + self.output_tokens
+
+    @property
+    def spec(self) -> str:
+        """Canonical model spec of the group; empty for the all-models subtotal of a role."""
+        if not self.adapter and not self.model:
+            return ""
+        return modelspec.legacy_label(self.adapter, self.model, self.effort)
 
 
 def _usage_row(
@@ -459,7 +497,12 @@ def _usage_row(
         first_used=min(times) if times else None,
         last_used=max(times) if times else None,
         cache_hit_rate=aggregate_cache_hit_rate(steps),
+        effort=next((s.effort for s in reversed(steps) if s.effort), ""),
     )
+
+
+def _latest_effort(steps: list[StepMetric]) -> str:
+    return next((s.effort for s in reversed(steps) if s.effort), "")
 
 
 def _timed_steps(
@@ -573,7 +616,8 @@ def format_kpi_dashboard(
         ),
     )
     role_rows = "\n".join(
-        f"| `{role}` | `{model}` ({adapter}) | {len(items)} "
+        f"| `{role}` | `{modelspec.legacy_label(adapter, model, _latest_effort(items))}` "
+        f"| {len(items)} "
         f"| {format_duration(sum(s.elapsed_seconds for s in items))} "
         f"| {format_tokens(sum(s.input_tokens for s in items))} / "
         f"{format_tokens(sum(s.output_tokens for s in items))} "
@@ -629,7 +673,7 @@ def format_kpi_dashboard(
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"{period_rows}\n\n"
         "## Breakdown by Role and Model\n\n"
-        "| Role | Model (Adapter) | Calls | Total Time | Tokens (in / out) | Cached "
+        "| Role | Model | Calls | Total Time | Tokens (in / out) | Cached "
         "| Cache Hit | Total Tokens | Tracked Cost |\n"
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
         f"{role_rows or '| - | - | 0 | 0s | 0 / 0 | 0 | n/a | 0 | - |'}\n\n"
@@ -639,3 +683,14 @@ def format_kpi_dashboard(
         "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |\n"
         f"{recent_rows}\n"
     )
+
+
+def latest_efforts(records: Iterable[TicketRunMetric]) -> dict[tuple[str, str], str]:
+    """Newest recorded effort per (harness, model). Older records carry none, so a model that
+    ran before and after 0.19 shows as one spec with the effort of its newest run."""
+    found: dict[tuple[str, str], str] = {}
+    for record in records:
+        for step in record.steps:
+            if step.effort:
+                found[step.adapter, step.model] = step.effort
+    return found

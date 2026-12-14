@@ -1,95 +1,97 @@
 # Select a complete worker profile with leitwerk model-profile <name>.
-# Each row sets the adapter, model and reasoning effort for one role.
+# Each row is one model spec for one role: maker:model@effort/harness,
+# for example anthropic:claude-opus-5-5@high/claude. The model is the exact vendor ID.
+# Harness is claude, codex or agy. Effort is checked per harness.
 # Keep the author and verifier models distinct. Quota exhaustion pauses work.
 # Timeouts and model independence rules live in roles.toml.
 
 [profiles.balanced-claude-openai]
-specifier = { adapter = "claude", model = "opus", effort = "high" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-planner = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-implementer = { adapter = "claude", model = "sonnet", effort = "high" }
-reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-defect-analyst = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-role-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+specifier = "anthropic:claude-opus-5-5@high/claude"
+spec-auditor = "openai:gpt-6.2-astra@high/codex"
+ticket-slicer = "openai:gpt-6.2-sol@high/codex"
+planner = "openai:gpt-6.2-sol@high/codex"
+implementer = "anthropic:claude-sonnet-5-5@high/claude"
+reviewer = "openai:gpt-6.2-sol@medium/codex"
+component-test-author = "openai:gpt-6.2-sol@high/codex"
+holdout-test-author = "openai:gpt-6.2-astra@high/codex"
+defect-analyst = "openai:gpt-6.2-astra@medium/codex"
+role-auditor = "openai:gpt-6.2-astra@medium/codex"
+exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 
 [profiles.balanced-openai-gemini]
-specifier = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-spec-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
-ticket-slicer = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
-planner = { adapter = "agy", model = "gemini-4-neon-medium", effort = "medium" }
-implementer = { adapter = "agy", model = "gemini-4-hydrogen-medium", effort = "medium" }
-reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "low" }
-component-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
-holdout-test-author = { adapter = "codex", model = "gpt-6-luna", effort = "medium" }
-defect-analyst = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
-role-auditor = { adapter = "codex", model = "gpt-6-luna", effort = "low" }
-exploratory-qa = { adapter = "agy", model = "gemini-4-hydrogen-low", effort = "low" }
+specifier = "openai:gpt-6.2-astra@high/codex"
+spec-auditor = "openai:gpt-6-luna@medium/codex"
+ticket-slicer = "openai:gpt-6-luna@low/codex"
+planner = "google:gemini-4-neon@medium/agy"
+implementer = "google:gemini-4-hydrogen@medium/agy"
+reviewer = "openai:gpt-6.2-sol@low/codex"
+component-test-author = "openai:gpt-6-luna@medium/codex"
+holdout-test-author = "openai:gpt-6-luna@medium/codex"
+defect-analyst = "openai:gpt-6-luna@low/codex"
+role-auditor = "openai:gpt-6-luna@low/codex"
+exploratory-qa = "google:gemini-4-hydrogen@low/agy"
 
 [profiles.openai-heavy]
-specifier = { adapter = "claude", model = "opus", effort = "high" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-ticket-slicer = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-planner = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-implementer = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-reviewer = { adapter = "claude", model = "sonnet", effort = "medium" }
-component-test-author = { adapter = "claude", model = "sonnet", effort = "high" }
-holdout-test-author = { adapter = "claude", model = "sonnet", effort = "high" }
-defect-analyst = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-role-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+specifier = "anthropic:claude-opus-5-5@high/claude"
+spec-auditor = "openai:gpt-6.2-astra@high/codex"
+ticket-slicer = "openai:gpt-6.2-sol@high/codex"
+planner = "openai:gpt-6.2-sol@high/codex"
+implementer = "openai:gpt-6.2-sol@high/codex"
+reviewer = "anthropic:claude-sonnet-5-5@medium/claude"
+component-test-author = "anthropic:claude-sonnet-5-5@high/claude"
+holdout-test-author = "anthropic:claude-sonnet-5-5@high/claude"
+defect-analyst = "openai:gpt-6.2-astra@medium/codex"
+role-auditor = "openai:gpt-6.2-astra@medium/codex"
+exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 
 [profiles.claude-heavy]
-specifier = { adapter = "claude", model = "opus", effort = "high" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-ticket-slicer = { adapter = "claude", model = "sonnet", effort = "high" }
-planner = { adapter = "claude", model = "opus", effort = "high" }
-implementer = { adapter = "claude", model = "sonnet", effort = "high" }
-reviewer = { adapter = "codex", model = "gpt-6.2-sol", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-defect-analyst = { adapter = "claude", model = "sonnet", effort = "medium" }
-role-auditor = { adapter = "claude", model = "sonnet", effort = "medium" }
-exploratory-qa = { adapter = "claude", model = "sonnet", effort = "medium" }
+specifier = "anthropic:claude-opus-5-5@high/claude"
+spec-auditor = "openai:gpt-6.2-astra@high/codex"
+ticket-slicer = "anthropic:claude-sonnet-5-5@high/claude"
+planner = "anthropic:claude-opus-5-5@high/claude"
+implementer = "anthropic:claude-sonnet-5-5@high/claude"
+reviewer = "openai:gpt-6.2-sol@medium/codex"
+component-test-author = "openai:gpt-6.2-sol@high/codex"
+holdout-test-author = "openai:gpt-6.2-astra@high/codex"
+defect-analyst = "anthropic:claude-sonnet-5-5@medium/claude"
+role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
+exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
 
 [profiles.claude-only]
-specifier = { adapter = "claude", model = "opus", effort = "high" }
-spec-auditor = { adapter = "claude", model = "sonnet", effort = "high" }
-ticket-slicer = { adapter = "claude", model = "sonnet", effort = "high" }
-planner = { adapter = "claude", model = "opus", effort = "high" }
-implementer = { adapter = "claude", model = "sonnet", effort = "high" }
-reviewer = { adapter = "claude", model = "opus", effort = "medium" }
-component-test-author = { adapter = "claude", model = "opus", effort = "high" }
-holdout-test-author = { adapter = "claude", model = "opus", effort = "high" }
-defect-analyst = { adapter = "claude", model = "sonnet", effort = "medium" }
-role-auditor = { adapter = "claude", model = "sonnet", effort = "medium" }
-exploratory-qa = { adapter = "claude", model = "sonnet", effort = "medium" }
+specifier = "anthropic:claude-opus-5-5@high/claude"
+spec-auditor = "anthropic:claude-sonnet-5-5@high/claude"
+ticket-slicer = "anthropic:claude-sonnet-5-5@high/claude"
+planner = "anthropic:claude-opus-5-5@high/claude"
+implementer = "anthropic:claude-sonnet-5-5@high/claude"
+reviewer = "anthropic:claude-opus-5-5@medium/claude"
+component-test-author = "anthropic:claude-opus-5-5@high/claude"
+holdout-test-author = "anthropic:claude-opus-5-5@high/claude"
+defect-analyst = "anthropic:claude-sonnet-5-5@medium/claude"
+role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
+exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
 
 [profiles.openai-only]
-specifier = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-ticket-slicer = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-planner = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-implementer = { adapter = "codex", model = "gpt-6.2-sol", effort = "high" }
-reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "high" }
-defect-analyst = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-role-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-exploratory-qa = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
+specifier = "openai:gpt-6.2-sol@high/codex"
+spec-auditor = "openai:gpt-6.2-astra@high/codex"
+ticket-slicer = "openai:gpt-6.2-astra@high/codex"
+planner = "openai:gpt-6.2-sol@high/codex"
+implementer = "openai:gpt-6.2-sol@high/codex"
+reviewer = "openai:gpt-6.2-astra@medium/codex"
+component-test-author = "openai:gpt-6.2-astra@high/codex"
+holdout-test-author = "openai:gpt-6.2-astra@high/codex"
+defect-analyst = "openai:gpt-6.2-astra@medium/codex"
+role-auditor = "openai:gpt-6.2-astra@medium/codex"
+exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 
 [profiles.cheap]
-specifier = { adapter = "claude", model = "sonnet", effort = "medium" }
-spec-auditor = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-ticket-slicer = { adapter = "claude", model = "haiku", effort = "high" }
-planner = { adapter = "claude", model = "sonnet", effort = "medium" }
-implementer = { adapter = "claude", model = "sonnet", effort = "medium" }
-reviewer = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-component-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-holdout-test-author = { adapter = "codex", model = "gpt-6.2-astra", effort = "medium" }
-defect-analyst = { adapter = "claude", model = "haiku", effort = "medium" }
-role-auditor = { adapter = "claude", model = "haiku", effort = "medium" }
-exploratory-qa = { adapter = "claude", model = "haiku", effort = "medium" }
+specifier = "anthropic:claude-sonnet-5-5@medium/claude"
+spec-auditor = "openai:gpt-6.2-astra@medium/codex"
+ticket-slicer = "anthropic:claude-haiku-5-5@high/claude"
+planner = "anthropic:claude-sonnet-5-5@medium/claude"
+implementer = "anthropic:claude-sonnet-5-5@medium/claude"
+reviewer = "openai:gpt-6.2-astra@medium/codex"
+component-test-author = "openai:gpt-6.2-astra@medium/codex"
+holdout-test-author = "openai:gpt-6.2-astra@medium/codex"
+defect-analyst = "anthropic:claude-haiku-5-5@medium/claude"
+role-auditor = "anthropic:claude-haiku-5-5@medium/claude"
+exploratory-qa = "anthropic:claude-haiku-5-5@medium/claude"

@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
 
+from leitwerk import modelspec
 from leitwerk.dashbars import bar_chart
 from leitwerk.dashbase import esc
 from leitwerk.dashflow import agent_flow, providers_in_use
@@ -17,6 +18,7 @@ from leitwerk.metrics import (
     TicketRunMetric,
     agent_calls,
     format_cache_hit,
+    latest_efforts,
     metric_local_time,
     summarize_runs,
     usage_by_role,
@@ -100,11 +102,11 @@ def _role_cards(ctx: Ctx) -> str:
         denom = sum(r.total_tokens for r in mine) or 1
         stack = "".join(
             f'<i style="width:{r.total_tokens / denom * 100:.1f}%;background:{role_color(role)};'
-            f'opacity:{max(0.12, 1 - n * 0.22):.2f}" title="{esc(r.model)}"></i>'
+            f'opacity:{max(0.12, 1 - n * 0.22):.2f}" title="{esc(r.spec)}"></i>'
             for n, r in enumerate(mine)
         )
         lines = "".join(
-            f'<div class="mline"><code>{esc(r.model)}</code><span class="grow"></span>'
+            f'<div class="mline"><code>{esc(r.spec)}</code><span class="grow"></span>'
             f"<span>{r.calls} calls</span><span>{short_time(r.seconds)}</span>"
             f"<b>{tokens(r.total_tokens)}</b><span>{r.total_tokens / denom * 100:.0f}%</span></div>"
             for r in mine
@@ -124,7 +126,7 @@ def _role_table(ctx: Ctx) -> str:
     rows = usage_by_role_model(list(ctx.snap.metrics), ctx.now.tzinfo)
     body = "".join(
         f'<tr><td><span class="rdot" style="background:{role_color(r.role)}"></span>{esc(r.role)}'
-        f"</td><td>{esc(r.adapter)}</td><td><code>{esc(r.model)}</code></td>"
+        f"</td><td><code>{esc(r.spec)}</code></td>"
         f'<td class="num">{r.calls}</td><td class="num">{short_time(r.seconds)}</td>'
         f'<td class="num">{tokens(r.input_tokens)}</td>'
         f'<td class="num">{tokens(r.cached_input_tokens)}</td>'
@@ -135,7 +137,7 @@ def _role_table(ctx: Ctx) -> str:
         for r in sorted(rows, key=lambda r: -r.total_tokens)
     )
     head = (
-        "<tr><th>Role</th><th>Adapter</th><th>Model</th>"
+        "<tr><th>Role</th><th>Model</th>"
         + "".join(
             f'<th class="num">{h}</th>'
             for h in ("Calls", "Active", "Input", "Cached", "Cache hit", "Output", "Cost")
@@ -164,15 +166,15 @@ def usage(ctx: Ctx) -> str:
             f'</div><div class="ts">{tokens(t.input_tokens + t.cached_input_tokens)} input, '
             f"{tokens(t.output_tokens)} output</div></div>",
             f'<div class="tile"><div class="tl">Cost</div><div class="tv">{money(t.cost_usd)}'
-            '</div><div class="ts">only adapters that report cost</div></div>',
+            '</div><div class="ts">only harnesses that report cost</div></div>',
             f'<div class="tile"><div class="tl">Cache hit</div><div class="tv">{hit}</div>'
             '<div class="ts">cached share of all input</div></div>',
         ]
     )
     where = icon(ctx.links.disk(c.metrics_base) if c.metrics_base else "", "metrics directory")
     note = (
-        '<div class="note">Cost is only tracked for adapters that report it. Runs of other '
-        f"adapters show n/a, so the total understates real spend. Source: {len(c.metric_files)} "
+        '<div class="note">Cost is only tracked for harnesses that report it. Runs of other '
+        f"harnesses show n/a, so the total understates real spend. Source: {len(c.metric_files)} "
         f"metric files{where}, merged from the main directory and its worktrees.</div>"
     )
     switch = "".join(
@@ -219,14 +221,14 @@ def _role_cards_agents(ctx: Ctx, records: list[TicketRunMetric]) -> str:
     cards = []
     for name in names:
         mine = [r for r in runs if r.role == name]
-        models = Counter(r.model or r.adapter for r in mine)
+        efforts = latest_efforts(records)
+        models = Counter(
+            modelspec.legacy_label(r.adapter, r.model, efforts.get((r.adapter, r.model), ""))
+            for r in mine
+        )
         last = max((r.end for r in mine), default=None)
         configured = info.get(name)
-        cfg = (
-            f"{configured.adapter}/{configured.model}"
-            if configured and configured.adapter
-            else "none"
-        )
+        cfg = configured.spec if configured and configured.adapter else "none"
         seconds = sum(r.seconds for r in mine)
         count = sum(r.input_tokens + r.output_tokens for r in mine)
         cost = sum(s.cost_usd for rec in records for s in rec.steps if s.role == name)

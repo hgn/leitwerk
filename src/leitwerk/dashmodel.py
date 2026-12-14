@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import pairwise
 
+from leitwerk import modelspec
 from leitwerk.flowdata import PROJECT_STREAM, Run, stream_of, timed_runs
-from leitwerk.metrics import TicketRunMetric
+from leitwerk.metrics import TicketRunMetric, latest_efforts
 from leitwerk.status import MilestoneInfo, ProjectSnapshot, TicketStatus
 
 STATES = ("open", "progress", "review", "done", "blocked")
@@ -154,9 +155,13 @@ def _handoffs(runs: list[Run]) -> tuple[tuple[str, int], ...]:
 def _flow(stream: str, records: list[TicketRunMetric]) -> TicketFlow:
     runs = timed_runs(records)
     by_driver: Counter[tuple[str, str]] = Counter()
+    efforts = latest_efforts(records)
     for record in records:
         for step in record.steps:
-            by_driver[step.role, step.model] += (
+            label = modelspec.legacy_label(
+                step.adapter, step.model, efforts.get((step.adapter, step.model), "")
+            )
+            by_driver[step.role, label] += (
                 step.input_tokens + step.cached_input_tokens + step.output_tokens
             )
     total = sum(by_driver.values())

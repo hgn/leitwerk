@@ -1,8 +1,10 @@
 """Model profiles: who runs which role, chosen per workstation, defined in the project.
 
-`.leitwerk/config/model-profiles.toml` (committed) holds named profiles. A profile overlays
-adapter, model and effort of roles in a complete profile. Timeouts, skills, mounts and
-independence pairs always stay in roles.toml. The selection is workstation specific:
+`.leitwerk/config/model-profiles.toml` (committed) holds named profiles. A profile row is one
+model spec (`maker:model@effort/harness`) per role; the older `{adapter, model, effort}` inline
+tables are still read and converted. A profile overlays the model of roles in a complete
+profile. Timeouts, skills, mounts and independence pairs always stay in roles.toml. The
+selection is workstation specific:
 `.leitwerk/local.toml` (not committed) holds `model_profile`.
 `LEITWERK_MODEL_PROFILE` overrides the selection for one shell.
 
@@ -19,6 +21,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from leitwerk import modelspec
 from leitwerk.models import RoleModelConfig, RolesConfig
 
 ENV_VAR = "LEITWERK_MODEL_PROFILE"
@@ -105,7 +108,7 @@ def header_tag(state_dir: Path) -> str:
     return f" [model-profile: {name}]" if name else ""
 
 
-def profile_entries(data: dict[str, Any], name: str) -> dict[str, dict[str, Any]]:
+def profile_entries(data: dict[str, Any], name: str) -> dict[str, str | dict[str, Any]]:
     """Role entries of a profile. Every profile defines its own complete role set."""
     profiles = data.get("profiles", {})
     if not isinstance(profiles, dict):
@@ -116,26 +119,34 @@ def profile_entries(data: dict[str, Any], name: str) -> dict[str, dict[str, Any]
     body = profiles[name]
     if not isinstance(body, dict):
         raise ModelProfileError(f"model profile '{name}' must be a table of role assignments.")
-    entries: dict[str, dict[str, Any]] = {}
+    entries: dict[str, str | dict[str, Any]] = {}
     for role, value in body.items():
         if role in {"inherits", "fallback"}:
             raise ModelProfileError(
                 f"model profile '{name}': `{role}` is no longer supported; define every project "
                 "role directly in this profile."
             )
-        if not isinstance(value, dict):
+        if not isinstance(value, str | dict):
             raise ModelProfileError(
                 f"model profile '{name}': `{role}` is not a role assignment. "
-                "Define every project role directly in this profile."
+                f"Write it as a model spec string ({modelspec.FORM})."
             )
         entries[role] = value
     return entries
 
 
 def _entry_role(
-    profile: str, role: str, entry: dict[str, Any], base: RoleModelConfig
+    profile: str, role: str, entry: str | dict[str, Any], base: RoleModelConfig
 ) -> RoleModelConfig:
     where = f"model profile '{profile}', role '{role}'"
+    if isinstance(entry, str):
+        try:
+            spec = modelspec.parse(entry)
+        except modelspec.ModelSpecError as exc:
+            raise ModelProfileError(f"{where}: {exc}") from None
+        return RoleModelConfig.model_validate(
+            {"spec": str(spec), "timeout_seconds": base.timeout_seconds}
+        )
     unknown = sorted(set(entry) - _ENTRY_KEYS)
     if unknown:
         raise ModelProfileError(f"{where}: unknown key {', '.join(unknown)}.")
@@ -163,6 +174,43 @@ def _entry_role(
     except ValidationError as exc:
         detail = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         raise ModelProfileError(f"{where}: {detail}") from None
+
+
+def _entry_spec(entry: str | dict[str, Any]) -> str:
+    """Canonical spec of a profile row in either form; the raw text when it is invalid."""
+    try:
+        if isinstance(entry, str):
+            return str(modelspec.parse(entry))
+        return str(
+            modelspec.from_legacy(
+                str(entry.get("adapter", "")),
+                str(entry.get("model", "")),
+                str(entry.get("effort", "")),
+            )
+        )
+    except modelspec.ModelSpecError:
+        return str(entry)
+
+
+def legacy_files(state_dir: Path) -> list[Path]:
+    """Config files of the project that still use the old adapter, model, effort form."""
+    found = []
+    for rel in ("config/model-profiles.toml", "config/roles.toml"):
+        path = state_dir / rel
+        if path.is_file() and modelspec.uses_legacy_form(path.read_text(encoding="utf-8")):
+            found.append(path)
+    return found
+
+
+def migrate_files(state_dir: Path) -> list[Path]:
+    """Rewrite old-form model-profiles.toml and roles.toml to spec strings. Returns changed."""
+    changed = []
+    for path in legacy_files(state_dir):
+        text = path.read_text(encoding="utf-8")
+        migrated = modelspec.migrate_profiles_text(modelspec.migrate_roles_text(text))
+        path.write_text(migrated, encoding="utf-8")
+        changed.append(path)
+    return changed
 
 
 def effective_roles_config(project: RolesConfig, data: dict[str, Any], name: str) -> RolesConfig:
@@ -253,10 +301,6 @@ def list_profiles(data: dict[str, Any]) -> list[tuple[str, str]]:
         except ModelProfileError as exc:
             rows.append((name, f"invalid: {exc}"))
             continue
-        counts: dict[str, int] = {}
-        for entry in entries.values():
-            adapter = str(entry.get("adapter", "?"))
-            counts[adapter] = counts.get(adapter, 0) + 1
-        mix = ", ".join(f"{adapter} {n}" for adapter, n in sorted(counts.items()))
-        rows.append((name, f"{len(entries)} roles ({mix})"))
+        specs = sorted({_entry_spec(entry) for entry in entries.values()})
+        rows.append((name, f"{len(entries)} roles\n" + "\n".join(f"      {s}" for s in specs)))
     return rows
