@@ -187,7 +187,9 @@ def _biggest(ctx: Ctx) -> str:
         f'<div class="toprow"><span class="num">#{f.stream}</span>'
         f"{issue_icon(ctx.links, items[f.stream])}"
         f'<span class="ttl">{esc(title_of(items[f.stream]))}</span>{heat(f)}'
-        f"<b>{money(f.cost)}</b></div>"
+        f'<span class="tk-val"><b>{tokens(f.tokens)} tokens</b>'
+        + (f'<small class="muted">{money(f.cost)}</small>' if f.cost else "")
+        + "</span></div>"
         for f in ranked
     )
     return rows or '<div class="nodata">No ticket has recorded runs.</div>'

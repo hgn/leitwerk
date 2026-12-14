@@ -291,6 +291,8 @@ def _count_holdout_tests(repo_root: Path) -> int:
 _PR_CLOSES_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)", re.I)
 _PR_BRANCH_RE = re.compile(r"/gh-(\d+)")
 _FOLLOWUP_RE = re.compile(r"<!--\s*leitwerk:followups\s+issue=(\d+)\s*-->")
+_FOLLOWUP_TITLE_RE = re.compile(r"\bslice\s+#(\d+)\s+follow-?ups?\b", re.I)
+_FOLLOWUP_BODY_RE = re.compile(r"\bdeferred\s+from\s+#(\d+)", re.I)
 _REMOTE_RE = re.compile(
     r"^(?:git@|ssh://git@|https?://)github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$"
 )
@@ -403,6 +405,19 @@ def _item_kind(labels: set[str], title: str) -> str:
     if "type:test" in labels or upper.startswith(("[TEST]", "[TASK]")):
         return "task"
     return "other"
+
+
+def _followup_parent(title: str, body: str) -> str:
+    """Slice number a follow-up belongs to: leitwerk's marker, the title, or `Deferred from #N`."""
+    for pattern, text in (
+        (_FOLLOWUP_RE, body),
+        (_FOLLOWUP_TITLE_RE, title),
+        (_FOLLOWUP_BODY_RE, body),
+    ):
+        match = pattern.search(text)
+        if match:
+            return match.group(1)
+    return ""
 
 
 def _is_internal_issue(labels: set[str], title: str) -> bool:
@@ -610,7 +625,7 @@ def collect_project_snapshot(
             body = str(item.get("body") or "")
             labels = set(item["labels"])
             pr_info = github.open_pr.get(num)
-            follows = _FOLLOWUP_RE.search(body)
+            follows = _followup_parent(title, body)
             internal = _is_internal_issue(labels, title)
             work = TicketStatus(
                 number=num,
@@ -623,7 +638,7 @@ def collect_project_snapshot(
                 pr_number=pr_info[0] if pr_info else None,
                 pr_url=pr_info[1] if pr_info else None,
                 kind="internal" if internal else _item_kind(labels, title),
-                parent=follows.group(1) if follows else "",
+                parent=follows,
                 prs=tuple(github.prs_by_issue.get(num, [])),
                 labels=tuple(sorted(labels)),
                 milestone=str(item.get("milestone", "")),

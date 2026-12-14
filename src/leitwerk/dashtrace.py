@@ -21,6 +21,8 @@ REQ_X, REQ_W = 400, 370
 WI_X, WI_W = 880, 360
 REQ_TOP, REQ_H, REQ_PITCH = 34, 24, 30
 WI_H, WI_PITCH = 36, 42
+WI_INDENT = 26
+PR_CHAR_W = 6.2  # generous: the icon must never touch the text
 WIDTH = 1240
 KIND_PILL = {
     "slice": "SLICE",
@@ -111,8 +113,14 @@ def _block_svg(
     hlr: HlrStatus | None,
     reqs: list[ReqStatus],
     items: list[TicketStatus],
+    kids: dict[str, list[TicketStatus]] | None = None,
 ) -> tuple[str, int, int]:
-    """The SVG of one HLR; also the REQ to work item link count and REQs without a work item."""
+    """The SVG of one HLR; also the REQ to work item link count and REQs without a work item.
+
+    `kids` are follow-ups per parent slice number. They sit indented below their slice with a
+    connector and get no requirement edges of their own.
+    """
+    kids = kids or {}
     snap, ln = ctx.snap, ctx.links
     item_reqs = {
         i.number: [r for r in _effective_reqs(snap, i) if any(r == q.req_id for q in reqs)]
@@ -121,7 +129,7 @@ def _block_svg(
     req_y = {r.req_id: REQ_TOP + n * REQ_PITCH + REQ_H / 2 for n, r in enumerate(reqs)}
     want = []
     for item in items:
-        linked = [req_y[r] for r in item_reqs[item.number]]
+        linked = [req_y[r] for r in item_reqs.get(item.number, [])]
         want.append((sum(linked) / len(linked) if linked else float(REQ_TOP), item))
     want.sort(key=lambda p: (p[0], int(p[1].number)))
     wi_y: dict[str, float] = {}
@@ -130,12 +138,15 @@ def _block_svg(
         top = max(center - WI_H / 2, cursor)
         wi_y[item.number] = top
         cursor = top + WI_PITCH
+        for kid in kids.get(item.number, []):
+            wi_y[kid.number] = cursor
+            cursor += WI_PITCH
     req_end = REQ_TOP + len(reqs) * REQ_PITCH
     height = int(max(req_end, cursor, 100) + 10)
     hlr_center: float = (REQ_TOP + req_end - (REQ_PITCH - REQ_H)) / 2 if reqs else 60.0
     ms_of: dict[str, set[str]] = {r.req_id: set() for r in reqs}
     for item in items:
-        for rid in item_reqs[item.number]:
+        for rid in item_reqs.get(item.number, []):
             ms_of[rid].add(item.milestone or "No milestone")
 
     edges: list[str] = []
@@ -171,12 +182,14 @@ def _block_svg(
                 ),
                 f'<rect class="bx" x="{HLR_X}" y="{hlr_center - 35:.0f}"'
                 f' width="{HLR_W}" height="70" rx="9"/>'
+                f'<rect class="sbar" x="{HLR_X}" y="{hlr_center - 31:.0f}" width="5" height="62"/>'
                 f'<text x="12" y="{hlr_center - 13:.0f}" class="nid">{esc(hid)}</text>'
                 f"{svg_icon(url, 12 + 8 * 8.2 + 4, hlr_center - 25, hid)}"
                 f'<text x="12" y="{hlr_center + 6:.0f}" class="nt">'
                 f"{esc(truncate(title, 226, 12.5, False))}</text>"
                 f'<text x="12" y="{hlr_center + 22:.0f}" class="nt2">{len(reqs)} requirements, '
-                f"{len(items)} work items</text>",
+                f"{len(items) + sum(len(v) for v in kids.values())} work items</text>",
+                " c-hlr",
             )
         )
     for r in reqs:
@@ -210,30 +223,48 @@ def _block_svg(
                 _info(r.req_id, r.title, r_state, ", ".join(ms), "REQ", link_list, ""),
                 f'<rect class="bx" x="{REQ_X}" y="{y:.1f}" width="{REQ_W}" height="{REQ_H}" rx="6"'
                 f"{'' if mine else ' stroke-dasharray="5 3"'}/>"
+                f'<rect class="sbar" x="{REQ_X}" y="{y + 3:.1f}" width="4" height="{REQ_H - 6}"/>'
                 f'<text x="{REQ_X + 9}" y="{y + 16:.1f}" class="nid sm">{esc(r.req_id)}</text>'
                 f"{svg_icon(url, REQ_X + 66, y + 5, r.req_id)}"
                 f'<text x="{REQ_X + 86}" y="{y + 16:.1f}" class="nt sm">'
                 f"{esc(truncate(r.title, REQ_W - 96, 11.5, False))}</text>",
-                "" if mine else " nowork",
+                " c-req" if mine else " c-req nowork",
             )
         )
+    ordered: list[tuple[TicketStatus, str]] = []
     for _, item in want:
+        ordered.append((item, ""))
+        ordered += [(kid, item.number) for kid in kids.get(item.number, [])]
+    for item, parent in ordered:
         y = wi_y[item.number]
+        wx = WI_X + (WI_INDENT if parent else 0)
+        ww = WI_W - (WI_INDENT if parent else 0)
+        if parent:
+            edges.append(
+                _edge(
+                    f"WI-{parent}",
+                    f"WI-{item.number}",
+                    f"M{WI_X + 12} {wi_y[parent] + WI_H:.1f} V{y + WI_H / 2:.1f} H{wx}",
+                )
+            )
         state = state_of(item)
         url = item.url or ln.issue(item.number)
         pill = KIND_PILL.get(item.kind, "OTHER")
         prs = item.prs[:3]
         pr_line = ""
-        px = float(WI_X + 9)
+        px = float(wx + 9)
         for p in prs:
             text = f"PR #{p.number} {p.state}"
             pr_icon = svg_icon(
-                p.url or ln.pull(p.number), px + len(text) * 5.4 + 2, y + 21, f"PR #{p.number}"
+                p.url or ln.pull(p.number),
+                px + len(text) * PR_CHAR_W + 6,
+                y + 21,
+                f"PR #{p.number}",
             )
             pr_line += (
                 f'<text x="{px:.1f}" y="{y + 30:.1f}" class="nt2">{esc(text)}</text>{pr_icon}'
             )
-            px += len(text) * 5.4 + 24
+            px += len(text) * PR_CHAR_W + 30
         if len(item.prs) > 3:
             pr_line += (
                 f'<text x="{px:.1f}" y="{y + 30:.1f}" class="nt2">+{len(item.prs) - 3}</text>'
@@ -243,13 +274,15 @@ def _block_svg(
         info_links += [
             (f"PR #{p.number} ({p.state})", p.url or ln.pull(p.number)) for p in item.prs
         ]
-        info_links += [(r, ln.file("specs/requirements.yaml", r)) for r in item_reqs[item.number]]
+        info_links += [
+            (r, ln.file("specs/requirements.yaml", r)) for r in item_reqs.get(item.number, [])
+        ]
         title = f"#{item.number} {_plain_title(item)}"
         nodes.append(
             _group(
                 f"WI-{item.number}",
                 state,
-                f"{item.number} {_plain_title(item)} {' '.join(item_reqs[item.number])}",
+                f"{item.number} {_plain_title(item)} {' '.join(item_reqs.get(item.number, []))}",
                 ms_name,
                 _info(
                     f"WI-{item.number}",
@@ -260,14 +293,16 @@ def _block_svg(
                     info_links,
                     ", ".join(f"#{p.number} {p.state}" for p in item.prs),
                 ),
-                f'<rect class="bx" x="{WI_X}" y="{y:.1f}" width="{WI_W}" height="{WI_H}" rx="7"/>'
-                f'<text x="{WI_X + 9}" y="{y + 15:.1f}" class="nid sm">#{esc(item.number)}</text>'
-                f"{svg_icon(url, WI_X + 45, y + 4, f'Issue #{item.number}')}"
+                f'<rect class="bx" x="{wx}" y="{y:.1f}" width="{ww}" height="{WI_H}" rx="7"/>'
+                f'<rect class="sbar" x="{wx}" y="{y + 3:.1f}" width="4" height="{WI_H - 6}"/>'
+                f'<text x="{wx + 9}" y="{y + 15:.1f}" class="nid sm">#{esc(item.number)}</text>'
+                f"{svg_icon(url, wx + 45, y + 4, f'Issue #{item.number}')}"
                 f'<rect class="kp k-{esc(item.kind)}"'
-                f' x="{WI_X + 64}" y="{y + 4.5:.1f}" width="42" height="15" rx="4"/>'
-                f'<text x="{WI_X + 69}" y="{y + 15.5:.1f}" class="kpt">{pill}</text>'
-                f'<text x="{WI_X + 112}" y="{y + 15:.1f}" class="nt sm">'
-                f"{esc(truncate(_plain_title(item), WI_W - 120, 11.5, False))}</text>{pr_line}",
+                f' x="{wx + 64}" y="{y + 4.5:.1f}" width="42" height="15" rx="4"/>'
+                f'<text x="{wx + 69}" y="{y + 15.5:.1f}" class="kpt">{pill}</text>'
+                f'<text x="{wx + 112}" y="{y + 15:.1f}" class="nt sm">'
+                f"{esc(truncate(_plain_title(item), ww - 120, 11.5, False))}</text>{pr_line}",
+                f" c-wi wk-{esc(item.kind)}",
             )
         )
     heads = (
@@ -356,7 +391,16 @@ def traceability(ctx: Ctx) -> str:
         return '<p class="muted">No requirements or work items exist yet.</p>' + ctx.footer(
             "nothing to show"
         )
-    items = [i for i in all_items(snap)]
+    everything = all_items(snap)
+    # Dashboard and audit issues are bookkeeping, not work: they stay in the footer count.
+    items = [i for i in everything if i.kind != "internal"]
+    slice_numbers = {i.number for i in items if i.kind == "slice"}
+    followups = [i for i in items if i.parent in slice_numbers and i.kind != "slice"]
+    followup_numbers = {i.number for i in followups}
+    items = [i for i in items if i.number not in followup_numbers]
+    kids_of: dict[str, list[TicketStatus]] = {}
+    for kid in followups:
+        kids_of.setdefault(kid.parent, []).append(kid)
     known = {r.req_id for r in snap.reqs}
     placed: set[str] = set()
     blocks: list[str] = []
@@ -372,7 +416,11 @@ def traceability(ctx: Ctx) -> str:
         ids = {r.req_id for r in reqs}
         mine = [i for i in items if set(_effective_reqs(snap, i)) & ids]
         placed.update(i.number for i in mine)
-        svg, links, without = _block_svg(ctx, hlr, reqs, mine)
+        mine_kids = {i.number: kids_of[i.number] for i in mine if i.number in kids_of}
+        shown_kids = [k for ks in mine_kids.values() for k in ks]
+        placed.update(k.number for k in shown_kids)
+        svg, links, without = _block_svg(ctx, hlr, reqs, mine, mine_kids)
+        mine = mine + shown_kids
         no_work += without
         text = (
             " ".join(f"{r.req_id} {r.title}" for r in reqs).lower()
@@ -387,7 +435,9 @@ def traceability(ctx: Ctx) -> str:
         )
     loose = [i for i in items if i.number not in placed]
     if loose:
-        svg, links, _ = _block_svg(ctx, None, [], loose)
+        loose_kids = {i.number: kids_of[i.number] for i in loose if i.number in kids_of}
+        svg, links, _ = _block_svg(ctx, None, [], loose, loose_kids)
+        loose = loose + [k for ks in loose_kids.values() for k in ks]
         text = " ".join(f"{i.number} {title_of(i)}" for i in loose).lower()
         blocks.append(
             f'<details class="hl" id="hl-NONE" data-q="{esc(text)}">'
@@ -410,7 +460,10 @@ def traceability(ctx: Ctx) -> str:
         '<span class="grow"></span><span class="seg"><button data-act="hl-open">Expand all'
         '</button><button data-act="hl-close">Collapse all</button></span></div>'
     )
-    shown = f"{len(snap.hlrs)} HLRs, {len(snap.reqs)} REQs, {len(items)} work items"
+    shown = f"{len(snap.hlrs)} HLRs, {len(snap.reqs)} REQs, {len(everything)} work items"
+    meta = len(everything) - len(items) - len(followups)
+    if meta:
+        shown += f" ({meta} dashboard or audit issues are not drawn, see the Project tab)"
     unknown = sum(1 for i in items for r in i.req_ids if r not in known)
     if unknown:
         shown += f" ({unknown} requirement ids in issues are not in requirements.yaml)"

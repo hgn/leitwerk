@@ -103,8 +103,8 @@ def heat(flow: TicketFlow | None) -> str:
     level = flow.level if flow else 0
     cells = "".join(f'<i class="on h{level}"></i>' if n < level else "<i></i>" for n in range(4))
     if not flow or not level:
-        return f'<span class="heat" title="no cost or tokens recorded">{cells}</span>'
-    tip = f"{flow.share * 100:.0f}% of the most expensive ticket. Driver: {flow.driver_text}."
+        return f'<span class="heat" title="no tokens recorded">{cells}</span>'
+    tip = f"{flow.share * 100:.0f}% of the ticket with the most tokens. Driver: {flow.driver_text}."
     return f'<span class="heat" title="{esc(tip)}">{cells}</span>'
 
 

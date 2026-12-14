@@ -5047,7 +5047,8 @@ def test_trace_graph_groups_followups_and_other_work() -> None:
     assert sorted(i.number for i in other) == ["32", "33"]
 
     doc = render_dashboard_html(snap)
-    assert 'data-a="REQ-0001" data-b="WI-30"' in doc  # follow-up joins the REQs of its slice
+    assert 'data-a="REQ-0001" data-b="WI-30"' not in doc  # follow-up has no REQ edge of its own
+    assert 'data-a="WI-1" data-b="WI-30"' in doc  # it hangs below its slice instead
     assert 'data-a="REQ-0003" data-b="WI-31"' in doc
     assert 'id="hl-NONE"' in doc and "No requirement link" in doc
     for href in ("https://github.com/o/r/issues/30", "https://github.com/o/r/pull/9"):

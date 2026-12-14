@@ -113,7 +113,7 @@ class TicketFlow:
     seconds: float
     tokens: int
     run_count: int
-    share: float = 0.0  # of the largest ticket, by tokens or cost, whichever is higher
+    share: float = 0.0  # tokens (input + output, cached reads excluded) of the largest ticket
     driver_role: str = ""
     driver_model: str = ""
     driver_share: float = 0.0
@@ -124,7 +124,7 @@ class TicketFlow:
     @property
     def level(self) -> int:
         """Heat 0 (no activity) to 4: below 10%, 10 to 35%, 35 to 70%, above 70%."""
-        if self.tokens <= 0 and not self.cost:
+        if self.tokens <= 0:
             return 0
         return 1 + (self.share >= 0.10) + (self.share >= 0.35) + (self.share >= 0.70)
 
@@ -138,8 +138,8 @@ class TicketFlow:
 
 def _tokens(record: TicketRunMetric) -> int:
     if record.steps:
-        return sum(s.input_tokens + s.cached_input_tokens + s.output_tokens for s in record.steps)
-    return record.input_tokens + record.cached_input_tokens + record.output_tokens
+        return sum(s.input_tokens + s.output_tokens for s in record.steps)
+    return record.input_tokens + record.output_tokens
 
 
 def _handoffs(runs: list[Run]) -> tuple[tuple[str, int], ...]:
@@ -197,14 +197,10 @@ def ticket_flows(records: tuple[TicketRunMetric, ...]) -> dict[str, TicketFlow]:
     flows = {stream: _flow(stream, items) for stream, items in grouped.items()}
     ticket_flows_ = [f for s, f in flows.items() if s != PROJECT_STREAM]
     max_tokens = max((f.tokens for f in ticket_flows_), default=0)
-    max_cost = max((f.cost or 0.0 for f in ticket_flows_), default=0.0)
     for stream, flow in list(flows.items()):
         if stream == PROJECT_STREAM:
             continue
-        share = max(
-            flow.tokens / max_tokens if max_tokens else 0.0,
-            (flow.cost or 0.0) / max_cost if max_cost else 0.0,
-        )
+        share = flow.tokens / max_tokens if max_tokens else 0.0
         flows[stream] = TicketFlow(**{**flow.__dict__, "share": share})
     return flows
 

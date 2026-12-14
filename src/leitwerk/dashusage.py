@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 
 from leitwerk import modelspec
@@ -13,7 +14,7 @@ from leitwerk.dashflow import agent_flow, providers_in_use
 from leitwerk.dashflow import legend as flow_legend
 from leitwerk.dashlinks import icon
 from leitwerk.dashparts import Ctx, money, role_color, short_time, tokens
-from leitwerk.flowdata import timed_runs
+from leitwerk.flowdata import Run, timed_runs
 from leitwerk.metrics import (
     TicketRunMetric,
     agent_calls,
@@ -212,46 +213,107 @@ def _in_range(ctx: Ctx, days: int | None) -> list[TicketRunMetric]:
     ]
 
 
+def _kpi(label: str, value: str, share: float, color: str, cls: str = "") -> str:
+    return (
+        f'<div class="kpi {cls}"><b>{value}</b><span class="l">{label}</span>'
+        f'<span class="rb"><i style="width:{share * 100:.0f}%;background:{color}"></i></span></div>'
+    )
+
+
+@dataclass(frozen=True)
+class _Load:
+    runs: list[Run]
+    seconds: float
+    tokens: int
+    cost: float
+    halts: int
+
+
+def _role_loads(
+    names: list[str], records: list[TicketRunMetric], runs: list[Run]
+) -> dict[str, _Load]:
+    halts = Counter(r.steps[-1].role for r in records if r.outcome in {"halt", "error"} and r.steps)
+    loads = {}
+    for name in names:
+        mine = [r for r in runs if r.role == name]
+        loads[name] = _Load(
+            mine,
+            sum(r.seconds for r in mine),
+            sum(r.input_tokens + r.output_tokens for r in mine),
+            sum(s.cost_usd for rec in records for s in rec.steps if s.role == name),
+            halts[name],
+        )
+    return loads
+
+
+def _role_card(
+    ctx: Ctx,
+    name: str,
+    load: _Load,
+    peak: tuple[int, float, int, float],
+    records: list[TicketRunMetric],
+) -> str:
+    color = role_color(name)
+    efforts = latest_efforts(records)
+    models = Counter(
+        modelspec.legacy_label(r.adapter, r.model, efforts.get((r.adapter, r.model), ""))
+        for r in load.runs
+    )
+    last = max((r.end for r in load.runs), default=None)
+    configured = next((r for r in ctx.snap.roles if r.name == name), None)
+    cfg = configured.spec if configured and configured.adapter else "none"
+    role_link = icon(ctx.links.file(f".agents/roles/{name}.md"), f"{name}.md")
+    last_text = (
+        f"last run {last.astimezone(ctx.now.tzinfo).strftime('%m-%d %H:%M')}"
+        if last
+        else "never ran"
+    )
+    chips = "".join(f"<code>{esc(m)} x{n}</code>" for m, n in models.most_common())
+    kpis = (
+        _kpi("runs", str(len(load.runs)), len(load.runs) / peak[0], color)
+        + _kpi("active", short_time(load.seconds), load.seconds / peak[1], color)
+        + _kpi("tokens", tokens(load.tokens), load.tokens / peak[2], color)
+        + _kpi("cost", money(load.cost or None), load.cost / peak[3], color)
+        + (
+            f'<div class="kpi halt {"bad" if load.halts >= 3 else "warn" if load.halts else ""}">'
+            f'<b>{load.halts}</b><span class="l">halts</span></div>'
+        )
+    )
+    return (
+        f'<div class="card-p rc{" hot" if load.halts else ""}"><div class="rc-h">'
+        f'<span class="rdot big" style="background:{color}"></span><b>{esc(name)}</b>'
+        f'{role_link}<span class="muted tiny grow right">{last_text}</span></div>'
+        f'<div class="kpis">{kpis}</div>'
+        f'<div class="muted tiny">configured: <code>{esc(cfg)}</code></div>'
+        f'<div class="rc-m">{chips}</div></div>'
+    )
+
+
 def _role_cards_agents(ctx: Ctx, records: list[TicketRunMetric]) -> str:
     runs = timed_runs(records)
     names = [r.name for r in ctx.snap.roles]
     names += sorted({r.role for r in runs} - set(names))
+    loads = _role_loads(names, records, runs)
+    ranked = sorted(names, key=lambda n: (-loads[n].tokens, -len(loads[n].runs), n))
+    active = [n for n in ranked if loads[n].runs or loads[n].halts]
+    idle = [n for n in ranked if n not in active]
+    peak = (
+        max((len(v.runs) for v in loads.values()), default=0) or 1,
+        max((v.seconds for v in loads.values()), default=0.0) or 1.0,
+        max((v.tokens for v in loads.values()), default=0) or 1,
+        max((v.cost for v in loads.values()), default=0.0) or 1.0,
+    )
+    cards = "".join(_role_card(ctx, n, loads[n], peak, records) for n in active)
     info = {r.name: r for r in ctx.snap.roles}
-    halts = Counter(r.steps[-1].role for r in records if r.outcome in {"halt", "error"} and r.steps)
-    cards = []
-    for name in names:
-        mine = [r for r in runs if r.role == name]
-        efforts = latest_efforts(records)
-        models = Counter(
-            modelspec.legacy_label(r.adapter, r.model, efforts.get((r.adapter, r.model), ""))
-            for r in mine
-        )
-        last = max((r.end for r in mine), default=None)
-        configured = info.get(name)
-        cfg = configured.spec if configured and configured.adapter else "none"
-        seconds = sum(r.seconds for r in mine)
-        count = sum(r.input_tokens + r.output_tokens for r in mine)
-        cost = sum(s.cost_usd for rec in records for s in rec.steps if s.role == name)
-        role_link = icon(ctx.links.file(f".agents/roles/{name}.md"), f"{name}.md")
-        last_text = (
-            f"last run {last.astimezone(ctx.now.tzinfo).strftime('%m-%d %H:%M')}"
-            if last
-            else "never ran"
-        )
-        chips = "".join(f"<code>{esc(m)} x{n}</code>" for m, n in models.most_common()) or (
-            '<span class="muted tiny">no runs</span>'
-        )
-        cards.append(
-            f'<div class="card-p rc"><div class="rc-h"><span class="rdot big" '
-            f'style="background:{role_color(name)}"></span><b>{esc(name)}</b>{role_link}'
-            f'<span class="muted tiny grow right">{last_text}</span></div>'
-            f'<div class="muted tiny">configured: <code>{esc(cfg)}</code></div>'
-            f'<div class="rc-m">{chips}</div><div class="rc-n"><span><b>{len(mine)}</b> runs</span>'
-            f"<span><b>{short_time(seconds)}</b></span><span><b>{tokens(count)}</b></span>"
-            f"<span><b>{money(cost if cost else None)}</b></span>"
-            f"<span><b>{halts[name]}</b> halts</span></div></div>"
-        )
-    return f'<div class="rcgrid">{"".join(cards)}</div>'
+    idle_cards = "".join(
+        f'<div class="card-p rc idle"><span class="rdot" style="background:{role_color(n)}">'
+        f'</span><b>{esc(n)}</b><span class="muted tiny grow right">never ran, '
+        f"<code>{esc(info[n].spec or 'none') if n in info else 'none'}</code></span></div>"
+        for n in idle
+    )
+    return f'<div class="rcgrid">{cards}</div>' + (
+        f'<div class="idle-row">{idle_cards}</div>' if idle_cards else ""
+    )
 
 
 def agents(ctx: Ctx) -> str:

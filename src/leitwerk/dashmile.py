@@ -189,7 +189,8 @@ def _heat_legend() -> str:
     return (
         '<div class="legend">'
         + "".join(f'<span><span class="heat">{cells(lv)}</span> {t}</span>' for t, lv in parts)
-        + "</div>"
+        + '<span class="muted">Heat: share of the ticket with the most tokens (input + output '
+        "tokens, cached reads excluded).</span></div>"
     )
 
 
@@ -354,9 +355,9 @@ def ticket_flow(ctx: Ctx) -> str:
     toolbar = (
         '<div class="toolbar"><span class="seg"><button data-act="ms-open">Expand all</button>'
         '<button data-act="ms-close">Collapse all</button></span>'
-        '<span class="muted">Sort: newest activity. Heat bar: share of the most expensive ticket '
-        "(tokens or cost, whichever is higher). The role name at the right of a row is the one "
-        "that used most tokens.</span></div>"
+        '<span class="muted">Sort: newest activity. Heat bar: share of the ticket with the most '
+        "tokens (input + output, cached reads excluded). The role name at the right of a row is "
+        "the one that used most tokens.</span></div>"
     )
     others = sum(
         1 for g in ctx.groups for i in g.items if i.kind != "slice" and i.number not in ctx.flows
