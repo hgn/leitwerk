@@ -34,8 +34,8 @@ i.s-open{background:#c0c9d6}i.s-progress{background:var(--progress)}i.s-review{b
 .cnt{font-size:.76rem;padding:2px 8px;border-radius:99px;margin-right:4px;font-weight:500;white-space:nowrap}
 .cnt.s-open{background:var(--open-t);color:#475569}.cnt.s-progress{background:var(--progress-t);color:#92500a}.cnt.s-review{background:var(--review-t);color:#5b21b6}.cnt.s-done{background:var(--done-t);color:#116b34}.cnt.s-blocked{background:var(--blocked-t);color:#b01c1c}
 .tag{font-size:.7rem;padding:2px 9px;border-radius:99px;background:#eef1f5;color:#516074;margin-left:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}.tag.cur{background:#e3ebff;color:#2447b8}.tag.fin{background:var(--done-t);color:#116b34}
-.msrow{display:grid;grid-template-columns:200px minmax(200px,1fr) 62px minmax(320px,auto) 230px;align-items:center;gap:16px;padding:11px 4px;border-bottom:1px solid var(--line2)}.msrow:last-child{border:0}
-.msrow.cur{background:linear-gradient(90deg,#f1f5ff,transparent);border-radius:10px;padding-left:12px}
+.msrow{display:grid;grid-template-columns:200px minmax(200px,1fr) 62px minmax(320px,auto) 230px;align-items:center;gap:16px;padding:11px 12px;cursor:pointer;border-bottom:1px solid var(--line2)}.msrow:last-child{border:0}
+.msrow.cur{background:linear-gradient(90deg,#f1f5ff,transparent);border-radius:10px}
 .msname a{font-weight:600;cursor:pointer;color:var(--ink);text-decoration:none}.msnum{font-size:.88rem;color:var(--muted);white-space:nowrap}.msnum b{color:var(--ink)}.msmx{font-size:.84rem;color:var(--muted);white-space:nowrap;text-align:right}.msmx.big{font-size:.92rem;color:var(--ink);font-weight:600}
 .att,.toprow{display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid var(--line2);font-size:.88rem}.att:last-child,.toprow:last-child{border:0}
 .ttl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.why{color:var(--muted);font-size:.78rem;white-space:nowrap}.mslabel{font-size:.74rem;background:#eef1f5;border-radius:6px;padding:1px 7px;color:#516074}

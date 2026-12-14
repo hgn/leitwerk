@@ -389,7 +389,7 @@ def test_adapters_build_and_parse(demo_project: Path) -> None:
         "agy",
         "--dangerously-skip-permissions",
         "--model",
-        "gemini-4-neon-high",
+        "gemini-4-neon",
     ]
     assert cmd[-2:] == ["--print", "Test"]
     res = agy.parse_output(
@@ -415,7 +415,13 @@ def test_adapters_build_and_parse(demo_project: Path) -> None:
             schema_json=review_schema_path.read_text(encoding="utf-8"),
         )
     )
-    assert claude_cmd[:5] == ["claude", "-p", "--dangerously-skip-permissions", "--model", "sonnet"]
+    assert claude_cmd[:5] == [
+        "claude",
+        "-p",
+        "--dangerously-skip-permissions",
+        "--model",
+        "claude-sonnet-5-5",
+    ]
     assert "--no-session-persistence" in claude_cmd
     schema_arg = claude_cmd[claude_cmd.index("--json-schema") + 1]
     parsed_schema = json.loads(schema_arg)
@@ -657,7 +663,7 @@ def test_execution_journal_format() -> None:
     assert "1m 46s" in md
     assert "33.4k in / 9.8k out ($0.09)" in md
     assert "`ticket/gh-7`" in md
-    assert "`sonnet`" in md
+    assert "`anthropic:claude-sonnet-5-5@?/claude`" in md
     assert "<details>" in md
 
 
@@ -2190,8 +2196,8 @@ def test_kpi_period_role_model_and_run_recording(
         "| Yesterday (2026-12-09) | 1 | 2 | 2m 0s | 20.0k / 5.0k | 0 | 0.0% | 25.0k | $0.12 |" in md
     )
     assert "| All Time | 2 | 3 | 3m 0s | 24.0k / 6.0k | 0 | 0.0% | 30.0k | $0.17 |" in md
-    assert "| `implementer` | `gemini-4-hydrogen-high` (agy) |" in md
-    assert "| `spec-auditor` | `sonnet` (claude) |" in md
+    assert "| `implementer` | `google:gemini-4-hydrogen@high/agy` |" in md
+    assert "| `spec-auditor` | `anthropic:claude-sonnet-5-5@?/claude` |" in md
     assert "| 1 | 1 | 100% | 0% | 1.0 |" in md  # standalone run does not distort ticket yield
 
     # Verify CLI 'leitwerk run' records metrics automatically.
@@ -2224,7 +2230,7 @@ def test_kpi_period_role_model_and_run_recording(
     assert after[-1].issue_title == "spec-auditor/review-hlr"
     assert after[-1].input_tokens == 1200
     assert after[-1].output_tokens == 300
-    assert after[-1].steps[0].model == "sonnet"
+    assert after[-1].steps[0].model == "claude-sonnet-5-5"
 
 
 def test_codex_adapter_jsonl_parsing_and_auth_staging(
@@ -3007,7 +3013,9 @@ def test_execute_role_reviewer_publishes_status(
 
     fake = FakeGh(pr_repo)
     monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
-    cfg = SimpleNamespace(roles={"reviewer": SimpleNamespace(adapter="claude", model="sonnet")})
+    cfg = SimpleNamespace(
+        roles={"reviewer": SimpleNamespace(spec="anthropic:claude-sonnet-5-5@high/claude")}
+    )
     monkeypatch.setattr(cli, "load_roles_config", lambda root: cfg)
     outcome: list[object] = [dict(APPROVED), RuntimeError("boom")]
 
@@ -5118,29 +5126,17 @@ def test_balanced_openai_gemini_profile_matches_builtin_definition(demo_project:
 
     profiles = load_profiles(demo_project / ".leitwerk")
     assert profiles["profiles"]["balanced-openai-gemini"] == {
-        "specifier": {"adapter": "codex", "model": "gpt-6.2-astra", "effort": "high"},
-        "spec-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "medium"},
-        "ticket-slicer": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
-        "planner": {"adapter": "agy", "model": "gemini-4-neon-medium", "effort": "medium"},
-        "implementer": {
-            "adapter": "agy",
-            "model": "gemini-4-hydrogen-medium",
-            "effort": "medium",
-        },
-        "reviewer": {"adapter": "codex", "model": "gpt-6.2-sol", "effort": "low"},
-        "component-test-author": {
-            "adapter": "codex",
-            "model": "gpt-6-luna",
-            "effort": "medium",
-        },
-        "holdout-test-author": {
-            "adapter": "codex",
-            "model": "gpt-6-luna",
-            "effort": "medium",
-        },
-        "defect-analyst": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
-        "role-auditor": {"adapter": "codex", "model": "gpt-6-luna", "effort": "low"},
-        "exploratory-qa": {"adapter": "agy", "model": "gemini-4-hydrogen-low", "effort": "low"},
+        "specifier": "openai:gpt-6.2-astra@high/codex",
+        "spec-auditor": "openai:gpt-6-luna@medium/codex",
+        "ticket-slicer": "openai:gpt-6-luna@low/codex",
+        "planner": "google:gemini-4-neon@medium/agy",
+        "implementer": "google:gemini-4-hydrogen@medium/agy",
+        "reviewer": "openai:gpt-6.2-sol@low/codex",
+        "component-test-author": "openai:gpt-6-luna@medium/codex",
+        "holdout-test-author": "openai:gpt-6-luna@medium/codex",
+        "defect-analyst": "openai:gpt-6-luna@low/codex",
+        "role-auditor": "openai:gpt-6-luna@low/codex",
+        "exploratory-qa": "google:gemini-4-hydrogen@low/agy",
     }
 
 
@@ -5224,9 +5220,9 @@ def test_env_overrides_selection(demo_project: Path, monkeypatch: pytest.MonkeyP
         ),
     )
     _select(demo_project, "a")
-    assert load_roles_config(demo_project).roles["planner"].model == "sonnet"
+    assert load_roles_config(demo_project).roles["planner"].model == "claude-sonnet-5-5"
     monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "b")
-    assert load_roles_config(demo_project).roles["planner"].model == "opus"
+    assert load_roles_config(demo_project).roles["planner"].model == "claude-opus-5-5"
     active = active_profile(demo_project / ".leitwerk")
     assert active is not None
     assert (active.name, active.source) == ("b", "env")
@@ -5266,7 +5262,7 @@ def test_same_provider_different_model_is_independent(demo_project: Path) -> Non
         ),
     )
     _select(demo_project, "p")
-    assert load_roles_config(demo_project).roles["reviewer"].model == "opus"
+    assert load_roles_config(demo_project).roles["reviewer"].model == "claude-opus-5-5"
 
 
 def test_same_model_breaks_independence_at_run_time(demo_project: Path) -> None:
@@ -5284,7 +5280,10 @@ def test_same_model_breaks_independence_at_run_time(demo_project: Path) -> None:
         ),
     )
     _select(demo_project, "same")
-    with pytest.raises(ModelProfileError, match="implementer and reviewer both use claude/sonnet"):
+    with pytest.raises(
+        ModelProfileError,
+        match="implementer and reviewer both use anthropic:claude-sonnet-5-5@high/claude",
+    ):
         load_roles_config(demo_project)
 
 
@@ -5303,7 +5302,7 @@ def test_validate_checks_every_profile_not_only_the_active_one(demo_project: Pat
     assert not _local_file(demo_project).exists()
     res = CliRunner().invoke(cli_app, ["validate", "--repo-root", str(demo_project)])
     assert res.exit_code == 1
-    assert "implementer and reviewer both use claude/sonnet" in res.output
+    assert "implementer and reviewer both use anthropic:claude-sonnet-5-5@high/claude" in res.output
 
 
 @pytest.mark.parametrize(
@@ -5368,7 +5367,7 @@ def test_cli_set_show_list_none(demo_project: Path) -> None:
 
     res = runner.invoke(cli_app, ["model-profile", *args])
     assert "Model profile: claude-only (source: file .leitwerk/local.toml)" in res.output
-    assert "reviewer                 claude   opus" in res.output
+    assert "reviewer                 anthropic:claude-opus-5-5@medium/claude" in res.output
 
     res = runner.invoke(cli_app, ["model-profile", "--list", *args])
     assert "* claude-only" in res.output
@@ -5416,7 +5415,7 @@ def test_cli_refuses_unknown_and_breaking_profiles(demo_project: Path) -> None:
     args = ["--repo-root", str(demo_project)]
     res = CliRunner().invoke(cli_app, ["model-profile", "same", *args])
     assert res.exit_code == 1
-    assert "implementer and reviewer both use claude/sonnet" in res.output
+    assert "implementer and reviewer both use anthropic:claude-sonnet-5-5@high/claude" in res.output
     res = CliRunner().invoke(cli_app, ["model-profile", "nope", *args])
     assert res.exit_code == 1
     assert "unknown model profile 'nope'" in res.output
@@ -5544,12 +5543,13 @@ def test_doctor_checks_adapters_of_the_effective_config(
 def test_upgrade_removes_legacy_family_keys(demo_project: Path) -> None:
     roles = demo_project / ".leitwerk/config/roles.toml"
     text = roles.read_text(encoding="utf-8")
-    roles.write_text(text.replace('model = "sonnet"\n', 'model = "sonnet"\nfamily = "claude"\n'))
+    legacy = 'adapter = "claude"\nmodel = "sonnet"\neffort = "high"\nfamily = "claude"\n'
+    roles.write_text(text.replace('spec = "anthropic:claude-sonnet-5-5@high/claude"\n', legacy, 1))
     assert "family" in roles.read_text(encoding="utf-8")
     report = upgrade_project(demo_project)
     assert any("family" in n for n in report.notes)
     assert "family" not in roles.read_text(encoding="utf-8")
-    assert load_roles_config(demo_project).roles["reviewer"].model == "sonnet"
+    assert load_roles_config(demo_project).roles["reviewer"].model == "claude-sonnet-5-5"
 
 
 def _commit_all(project: Path) -> None:

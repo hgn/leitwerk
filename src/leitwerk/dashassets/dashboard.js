@@ -1,11 +1,21 @@
 (function(){
 var tabs=document.querySelectorAll('.tab'),panels=document.querySelectorAll('.panel');
 function pick(){
-  var id=(location.hash||'').replace('#','')||'overview';
+  var parts=(location.hash||'').replace('#','').split('/'),id=parts[0]||'overview';
   if(!document.getElementById('p-'+id)) id='overview';
   tabs.forEach(function(t){t.classList.toggle('on',t.dataset.tab===id)});
   panels.forEach(function(p){p.classList.toggle('on',p.id==='p-'+id)});
+  var target=id==='milestones'&&parts[1]?document.getElementById('ms-'+parts[1]):null;
+  if(target){target.open=true;target.scrollIntoView({block:'start'})}
 }
+document.addEventListener('click',function(e){
+  var row=e.target.closest('.msrow[data-go]');
+  if(row&&!e.target.closest('a'))location.hash=row.dataset.go;
+});
+document.addEventListener('keydown',function(e){
+  var row=e.target.closest&&e.target.closest('.msrow[data-go]');
+  if(row&&e.key==='Enter')location.hash=row.dataset.go;
+});
 window.addEventListener('hashchange',pick);pick();
 function counts(){
   var on={};document.querySelectorAll('.chips input').forEach(function(i){on[i.dataset.kind]=i.checked});

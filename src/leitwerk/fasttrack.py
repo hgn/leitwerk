@@ -253,6 +253,7 @@ def run_fast_track_task(
                     role=s.role,
                     adapter=s.adapter,
                     model=s.model,
+                    effort=s.effort,
                     status=s.status,
                     elapsed_seconds=s.elapsed_seconds,
                     input_tokens=s.input_tokens,
@@ -311,6 +312,7 @@ def run_fast_track_task(
                 role="implementer",
                 adapter=impl_cfg.adapter,
                 model=impl_cfg.model,
+                effort=impl_cfg.effort,
                 status=str(impl_payload.get("status", "unknown")),
                 elapsed_seconds=time.monotonic() - t_impl,
                 detail=(
@@ -406,6 +408,7 @@ def run_fast_track_task(
                 role="reviewer",
                 adapter=rev_cfg.adapter,
                 model=rev_cfg.model,
+                effort=rev_cfg.effort,
                 status=rev_status,
                 elapsed_seconds=time.monotonic() - t_rev,
                 detail=f"Fast-track attempt {attempt}: {str(rev_payload.get('summary', ''))[:320]}",

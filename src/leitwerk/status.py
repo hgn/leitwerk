@@ -11,6 +11,7 @@ from typing import Any
 
 import yaml
 
+from leitwerk import modelspec
 from leitwerk.config import (
     factory_state_dir,
     load_budgets_config,
@@ -171,6 +172,12 @@ class RoleInfo:
     adapter: str = ""  # empty when roles.toml does not configure the role
     model: str = ""
     skills: tuple[str, ...] = ()
+    effort: str = ""
+
+    @property
+    def spec(self) -> str:
+        """Canonical model spec, or empty when no model is assigned."""
+        return modelspec.legacy_label(self.adapter, self.model, self.effort) if self.adapter else ""
 
 
 @dataclass(frozen=True)
@@ -504,6 +511,7 @@ def collect_roles(repo_root: Path) -> tuple[RoleInfo, ...]:
             configured[name].adapter if name in configured else "",
             configured[name].model if name in configured else "",
             tuple(card.skills),
+            configured[name].effort if name in configured else "",
         )
         for name, card in sorted(cards.items())
     )

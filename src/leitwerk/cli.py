@@ -108,6 +108,7 @@ from leitwerk.modelprofile import (
     header_tag,
     list_profiles,
     load_profiles,
+    migrate_files,
     select_profile,
 )
 from leitwerk.models import (
@@ -556,12 +557,17 @@ def doctor(
         ),
     ]
     try:
-        used_adapters = sorted({cfg.adapter for cfg in load_roles_config(root).roles.values()})
+        used_specs: dict[str, set[str]] = {}
+        for cfg in load_roles_config(root).roles.values():
+            used_specs.setdefault(cfg.adapter, set()).add(str(cfg.spec))
     except (FileNotFoundError, ValueError) as exc:
-        used_adapters = []
+        used_specs = {}
         checks.append(("role configuration", False, str(exc)))
-    for adapter_name in used_adapters:
-        checks.append((adapter_name, shutil.which(adapter_name) is not None, "role adapter CLI"))
+    for adapter_name in sorted(used_specs):
+        specs = ", ".join(sorted(used_specs[adapter_name]))
+        checks.append(
+            (adapter_name, shutil.which(adapter_name) is not None, f"harness CLI: {specs}")
+        )
         checks.append(
             (
                 f"{adapter_name} login",
@@ -616,6 +622,10 @@ def model_profile(
     name: Annotated[str | None, typer.Argument(help="Profile to select.")] = None,
     list_all: Annotated[bool, typer.Option("--list", help="List the profiles.")] = False,
     clear: Annotated[bool, typer.Option("--none", help="Use the project roles.toml.")] = False,
+    migrate: Annotated[
+        bool,
+        typer.Option("--migrate", help="Rewrite old adapter/model/effort rows to model specs."),
+    ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     """Show, list or select the model profile of this workstation.
@@ -623,13 +633,19 @@ def model_profile(
     Profiles live in .leitwerk/config/model-profiles.toml, the selection in .leitwerk/local.toml.
     Exit codes: 0 done, 1 unknown or refused profile or no project found, 2 bad arguments.
     """
-    if sum([name is not None, list_all, clear]) > 1:
-        typer.echo("ERROR: use only one of NAME, --list, --none.", err=True)
+    if sum([name is not None, list_all, clear, migrate]) > 1:
+        typer.echo("ERROR: use only one of NAME, --list, --none, --migrate.", err=True)
         raise typer.Exit(code=2)
     try:
         root = _root(repo_root)
         state = factory_state_dir(root)
-        if list_all:
+        if migrate:
+            changed = migrate_files(state)
+            for path in changed:
+                typer.echo(f"Rewrote {path.relative_to(root)} to model specs.")
+            if not changed:
+                typer.echo("Nothing to migrate: model configuration is already in spec form.")
+        elif list_all:
             _echo_profile_list(state)
         elif name is not None or clear:
             _switch_model_profile(root, name)
@@ -669,9 +685,9 @@ def _echo_model_profile(root: Path) -> None:
         )
         typer.echo(f"Model profile: {active.name} (source: {where})")
     typer.echo("")
-    typer.echo(f"{'role':<24} {'adapter':<8} {'model':<18} effort")
+    typer.echo(f"{'role':<24} model (maker:model@effort/harness)")
     for role, cfg in load_roles_config(root).roles.items():
-        typer.echo(f"{role:<24} {cfg.adapter:<8} {cfg.model:<18} {cfg.effort}")
+        typer.echo(f"{role:<24} {cfg.spec}")
 
 
 @app.command()
@@ -898,11 +914,11 @@ def gate_pilot_exit(
             root, "reviewer", prompt, skill="review-pilot-exit", dry_run=dry_run
         )
     except AuthExpiredError as exc:
-        typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<adapter>): {exc}", err=True)
+        typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True)
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        _echo_quota_action(exc.adapter)
+        _echo_quota_action(exc.label)
         raise typer.Exit(code=3) from None
     except (ValueError, RuntimeError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
@@ -1330,7 +1346,7 @@ def _execute_role(
             runtime_override=runtime_override,
         )
     reviewer_cfg = load_roles_config(root).roles.get("reviewer")
-    model = f"{reviewer_cfg.adapter}/{reviewer_cfg.model}" if reviewer_cfg else "unknown"
+    model = str(reviewer_cfg.spec) if reviewer_cfg else "unknown"
     gate = None if no_github else ReviewGate.start(root, model, branch=review_branch)
     try:
         payload, changed, usage = _run_role(
@@ -1535,7 +1551,7 @@ def _run_role_once(
             if auth_hit is not None:
                 raise AuthExpiredError(auth_hit)
             if quota_hit is not None:
-                raise QuotaExceededError(quota_hit, model_cfg.adapter)
+                raise QuotaExceededError(quota_hit, model_cfg.adapter, str(model_cfg.spec))
             raise AgentStoppedError(
                 extract_cli_error(combined) or f"exit code {proc.returncode}", applied, rejected
             )
@@ -1604,6 +1620,7 @@ def _record_role_run(
         role=role,
         adapter=role_cfg.adapter if role_cfg else "unknown",
         model=role_cfg.model if role_cfg else "unknown",
+        effort=role_cfg.effort if role_cfg else "",
         status=status,
         elapsed_seconds=elapsed,
         input_tokens=usage.input_tokens or 0,
@@ -1722,7 +1739,7 @@ def _run_in(
     if role == "reviewer" and issue and not no_github and not dry_run:
         prompt = _with_decisions(root, issue, prompt)
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
-    model_tag = f"{role_cfg.adapter}/{role_cfg.model}" if role_cfg else "unknown"
+    model_tag = str(role_cfg.spec) if role_cfg else "unknown"
     skill_part = f" ({skill})" if skill else ""
     goal_text = f"Execute role '{role}'{skill_part} inside isolated {runtime_name} workspace."
     started = time.monotonic()
@@ -1747,7 +1764,7 @@ def _run_in(
                 f"auth expired: {exc}",
                 next_step=f"Re-run `leitwerk auth-{adapter_name}` and retry.",
             )
-            typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<adapter>): {exc}", err=True)
+            typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True)
             raise typer.Exit(code=4) from None
         except QuotaExceededError as exc:
             step_ui.fail(
@@ -1755,7 +1772,7 @@ def _run_in(
                 next_step="Wait for provider quota reset or switch role model in roles.toml.",
             )
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-            _echo_quota_action(exc.adapter)
+            _echo_quota_action(exc.label)
             raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
             step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
@@ -2005,6 +2022,7 @@ def _ticket_steps(
                 role=s.role,
                 adapter=s.adapter,
                 model=s.model,
+                effort=s.effort,
                 status=s.status,
                 elapsed_seconds=s.elapsed_seconds,
                 input_tokens=s.input_tokens,
@@ -2050,6 +2068,7 @@ def _ticket_steps(
                 role=role,
                 adapter=cfg.adapter,
                 model=cfg.model,
+                effort=cfg.effort,
                 status="error",
                 elapsed_seconds=time.monotonic() - started_at,
                 detail=err_line[:240],
@@ -2103,7 +2122,7 @@ def _ticket_steps(
     if fix_blockers is None:
         t0 = time.monotonic()
         with progress.step(
-            f"[1/3] planner [{plan_cfg.adapter}/{plan_cfg.model}]",
+            f"[1/3] planner [{plan_cfg.spec}]",
             goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
         ) as plan_ui:
             try:
@@ -2135,7 +2154,7 @@ def _ticket_steps(
                     f"PAUSED (quota/rate-limit) in planner for issue #{issue}: {exc}",
                     err=True,
                 )
-                _echo_quota_action(exc.adapter)
+                _echo_quota_action(exc.label)
                 record_kpi("paused", 0, "planner")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2159,7 +2178,7 @@ def _ticket_steps(
                         str(plan_payload.get("summary", "Plan ready"))[:160],
                         usage=plan_usage.format_compact(),
                         next_step=(
-                            f"Start [2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] "
+                            f"Start [2/3] implementer [{impl_cfg.spec}] "
                             "to build and test implementation/."
                         ),
                     )
@@ -2191,6 +2210,7 @@ def _ticket_steps(
                 role="planner",
                 adapter=plan_cfg.adapter,
                 model=plan_cfg.model,
+                effort=plan_cfg.effort,
                 status=str(plan_payload.get("status", "unknown")),
                 elapsed_seconds=time.monotonic() - t0,
                 detail=str(plan_payload.get("summary", ""))[:400],
@@ -2260,7 +2280,7 @@ def _ticket_steps(
             )
         )
         with progress.step(
-            f"[2/3] implementer [{impl_cfg.adapter}/{impl_cfg.model}] (attempt {attempt})",
+            f"[2/3] implementer [{impl_cfg.spec}] (attempt {attempt})",
             goal=impl_goal,
         ) as impl_ui:
             try:
@@ -2288,7 +2308,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_action(exc.adapter)
+                _echo_quota_action(exc.label)
                 record_kpi("paused", attempt, "implementer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2315,6 +2335,7 @@ def _ticket_steps(
                 role="implementer",
                 adapter=impl_cfg.adapter,
                 model=impl_cfg.model,
+                effort=impl_cfg.effort,
                 status=str(impl_payload.get("status", "unknown")),
                 elapsed_seconds=time.monotonic() - t_impl,
                 detail=f"Attempt {attempt}: {str(impl_payload.get('summary', ''))[:360]}",
@@ -2372,7 +2393,7 @@ def _ticket_steps(
                 except QuotaExceededError as exc:
                     typer.echo(f"PAUSED (quota/rate-limit) in implementer: {exc}", err=True)
                     prog.reason = f"quota/rate-limit: {exc}"
-                    _echo_quota_action(exc.adapter)
+                    _echo_quota_action(exc.label)
                     record_kpi("paused", attempt, "implementer")
                     raise typer.Exit(code=3) from None
                 except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2383,6 +2404,7 @@ def _ticket_steps(
                         role="implementer",
                         adapter=impl_cfg.adapter,
                         model=impl_cfg.model,
+                        effort=impl_cfg.effort,
                         status=str(fix_payload.get("status", "unknown")),
                         elapsed_seconds=time.monotonic() - t_fix,
                         detail=(
@@ -2527,7 +2549,7 @@ def _ticket_steps(
         if not no_github:
             rev_prompt = _with_decisions(root, issue, rev_prompt)
         with progress.step(
-            f"[3/3] reviewer [{rev_cfg.adapter}/{rev_cfg.model}] (attempt {attempt})",
+            f"[3/3] reviewer [{rev_cfg.spec}] (attempt {attempt})",
             goal=f"Independently audit PR against specs and code quality for issue #{issue}.",
         ) as rev_ui:
             try:
@@ -2560,7 +2582,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"quota/rate-limit: {exc}"
-                _echo_quota_action(exc.adapter)
+                _echo_quota_action(exc.label)
                 record_kpi("paused", attempt, "reviewer")
                 raise typer.Exit(code=3) from None
             except (RuntimeError, ValueError, PermissionError) as exc:
@@ -2598,6 +2620,7 @@ def _ticket_steps(
                 role="reviewer",
                 adapter=rev_cfg.adapter,
                 model=rev_cfg.model,
+                effort=rev_cfg.effort,
                 status=str(rev_payload.get("status", "unknown")),
                 elapsed_seconds=time.monotonic() - t_rev,
                 detail=f"Attempt {attempt}: {str(rev_payload.get('summary', ''))[:360]}",
@@ -2883,7 +2906,7 @@ def _decide_in(
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
         typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
-        _echo_quota_action(exc.adapter)
+        _echo_quota_action(exc.label)
         raise typer.Exit(code=3) from None
     except (RuntimeError, ValueError, PermissionError) as exc:
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
@@ -3064,7 +3087,7 @@ def task(
         r: Path, role: str, role_prompt: str, issue_nr: str | None
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         cfg = roles_cfg.roles.get(role)
-        tag = f"{cfg.adapter}/{cfg.model}" if cfg else "unknown"
+        tag = str(cfg.spec) if cfg else "unknown"
         goal = (
             "Implement bounded changes and tests inside implementation/."
             if role == "implementer"

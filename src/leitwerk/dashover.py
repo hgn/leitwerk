@@ -6,7 +6,7 @@ import re
 from collections import Counter
 
 from leitwerk.dashbars import bar_chart
-from leitwerk.dashbase import esc
+from leitwerk.dashbase import esc, slug
 from leitwerk.dashlinks import icon
 from leitwerk.dashmodel import (
     STATES,
@@ -155,7 +155,8 @@ def _milestone_strip(ctx: Ctx) -> str:
         cost, seconds, count = sum_flows(g, ctx.flows)
         tag_cls = {"current": "cur", "finished": "fin"}.get(g.kind, "")
         rows.append(
-            f'<div class="msrow {"cur" if g.kind == "current" else ""}"><div class="msname">'
+            f'<div class="msrow {"cur" if g.kind == "current" else ""}" role="link" tabindex="0" '
+            f'data-go="milestones/{slug(g.title)}"><div class="msname">'
             f'<b>{esc(g.title)}</b>{link}<span class="tag {tag_cls}">{esc(g.tag)}</span></div>'
             f'{pbar(counts)}<div class="msnum"><b>{done}</b>/{len(g.items)}</div>'
             f'<div class="mspills">{count_pills(counts)}</div>'

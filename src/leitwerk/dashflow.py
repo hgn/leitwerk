@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 
+from leitwerk import modelspec
 from leitwerk.dashbase import PROVIDER_STYLE, esc, provider_of, truncate
 from leitwerk.flowdata import Run, count_transitions, halts_by_role, pauses_by_role
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
@@ -114,7 +115,7 @@ class RoleStats:
     tokens_out: int = 0
     median_seconds: float = 0.0
     halts: int = 0
-    models: tuple[tuple[str, str, int], ...] = ()  # (adapter, model, runs), most runs first
+    models: tuple[tuple[str, str, int], ...] = ()  # (adapter, spec, runs), most runs first
     last: datetime | None = None  # end of the newest run, so a stale tile is visible
 
     def provider_runs(self) -> dict[str, int]:
@@ -163,8 +164,11 @@ class Layout:
 
 def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
     by_role: dict[str, list[Run]] = {}
-    for run in runs:
+    efforts: dict[tuple[str, str], str] = {}
+    for run in sorted(runs, key=lambda r: r.end):
         by_role.setdefault(run.role, []).append(run)
+        if run.effort:
+            efforts[run.adapter, run.model] = run.effort
     stats = {
         role: RoleStats(
             len(items),
@@ -173,7 +177,7 @@ def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
             statistics.median(r.seconds for r in items),
             halts[role],
             tuple(
-                (a, m, n)
+                (a, modelspec.legacy_label(a, m, efforts.get((a, m), "")), n)
                 for (a, m), n in sorted(
                     Counter((r.adapter, r.model) for r in items).items(),
                     key=lambda kv: (-kv[1], kv[0]),
@@ -223,7 +227,7 @@ def _short(value: int) -> str:
 
 
 def _tip(role: str, info: RoleInfo | None, stats: RoleStats) -> str:
-    model = f"next {info.adapter}/{info.model}" if info and info.adapter else "no model assigned"
+    model = f"next {info.spec}" if info and info.adapter else "no model assigned"
     return (
         f"{role} | {model} | ran {_ran_text(stats) or 'nothing'} | {stats.runs} runs "
         f"| in {stats.tokens_in:,} out {stats.tokens_out:,} "
@@ -232,7 +236,7 @@ def _tip(role: str, info: RoleInfo | None, stats: RoleStats) -> str:
 
 
 def _ran_text(stats: RoleStats) -> str:
-    return ", ".join(f"{model or adapter} {count}" for adapter, model, count in stats.models)
+    return ", ".join(f"{spec} {count}" for _, spec, count in stats.models)
 
 
 def _role_box(
@@ -244,7 +248,7 @@ def _role_box(
     provider = next(iter(shares), active)
     _, border, text, tint = PROVIDER_STYLE[provider]
     idle = stats.runs == 0 and stats.halts == 0
-    nxt = f"next: {info.adapter}/{info.model}" if info and info.adapter else "next: none assigned"
+    nxt = f"next: {info.spec}" if info and info.adapter else "next: none assigned"
     skills = ", ".join(info.skills[:2]) if info and info.skills else "no skills"
     if info and len(info.skills) > 2:
         skills += f" +{len(info.skills) - 2}"
@@ -577,7 +581,7 @@ def agent_flow(
     note = (
         f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y - 14:.0f}" font-size="11" '
         f'fill="{MUTED}">Arrow width and number: how often one role ran right after another. '
-        "Box colour: provider of the models that ran.</text>"
+        "Box colour: maker of the models that ran.</text>"
         f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y + 2:.0f}" font-size="11" '
         f'fill="{MUTED}">Author and verifier should have different colours. '
         "Dashed boxes: no runs in the window.</text>"

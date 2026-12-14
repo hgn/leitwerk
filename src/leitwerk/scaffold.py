@@ -17,7 +17,7 @@ from leitwerk.github import init_github_labels
 from leitwerk.implementation import build_layered_images
 from leitwerk.journal import ensure_journal_files
 from leitwerk.mergegate import apply_protection, default_branch
-from leitwerk.modelprofile import GITIGNORE_LINE
+from leitwerk.modelprofile import GITIGNORE_LINE, legacy_files
 from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
@@ -602,6 +602,15 @@ def upgrade_project(
 
     if (factory_state_dir(root) / "config/roles.toml").is_file() and remove_family_keys(root):
         report.notes.append("Removed `family` keys from roles.toml (independence is per model).")
+
+    legacy = legacy_files(factory_state_dir(root))
+    if legacy:
+        names = ", ".join(p.name for p in legacy)
+        report.notes.append(
+            f"{names} still name models as adapter, model and effort. They keep working. "
+            "Run `leitwerk model-profile --migrate` to rewrite them to model specs "
+            "(maker:model@effort/harness); both files are project-owned and left as they are."
+        )
 
     if (factory_state_dir(root) / "config/budgets.toml").is_file():
         if migrate_legacy_phase_names(root):

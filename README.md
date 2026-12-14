@@ -318,12 +318,12 @@ through Podman and GitHub. For current models and review limits, use the project
 
 The author and verifier in each configured independence pair must use different models:
 `specifier` / `spec-auditor`, and `implementer` / `reviewer`, `component-test-author`, and
-`holdout-test-author`. Providers may match, but the adapter and model pair must differ.
+`holdout-test-author`. Makers may match, but the harness and model pair must differ.
 `leitwerk validate` checks every profile, and Leitwerk checks the effective configuration before
 execution.
 
 Commit one complete table per profile in `.leitwerk/config/model-profiles.toml`.
-Each of the eleven rows specifies `adapter`, `model` and `effort`. The
+Each of the eleven rows is one model spec string, `maker:model@effort/harness`. The
 [profile template](src/leitwerk/templates/config/model-profiles.toml) shows every assignment.
 `roles.toml` defines timeouts, independence pairs and the defaults when no profile is selected.
 Role cards in [`.agents/roles/`](src/leitwerk/templates/agents/roles) define mounts and skills.
@@ -335,10 +335,24 @@ leitwerk model-profile
 leitwerk validate
 ```
 
-In this example, Gemini 4 Neon medium plans, Hydrogen medium implements and GPT-6.2 Sol
-reviews. GPT-6.2 Astra high writes the specification. The selection stays local in
+In this example, `google:gemini-4-neon@medium/agy` plans,
+`google:gemini-4-hydrogen@medium/agy` implements and `openai:gpt-6.2-sol@low/codex` reviews.
+`openai:gpt-6.2-astra@high/codex` writes the specification. The selection stays local in
 `.leitwerk/local.toml`. An explicit `LEITWERK_MODEL_PROFILE` takes precedence.
 Use `leitwerk model-profile --none` to clear the local choice.
+
+**Model spec.** One string names a model everywhere: `maker:model@effort/harness`, for example
+`anthropic:claude-opus-5-5@high/claude`, `openai:gpt-6.2-astra@high/codex` or
+`google:gemini-4-hydrogen@medium/agy`. The maker is the vendor (`anthropic`, `openai`,
+`google`). The model is the exact versioned vendor model ID; aliases such as `opus` are rejected.
+The harness is the CLI that runs it (`claude`, `codex`, `agy`) and the effort is checked per
+harness (codex: `low` to `xhigh`; claude: `low` to `max`; agy: `none` to `max`). Gemini model IDs
+carry no effort suffix. `leitwerk model-profile`, run output, PR comments, metrics and the
+dashboard all print this string. Projects that still use `{ adapter, model, effort }` rows,
+aliases or suffixed Gemini names keep working: they are converted when read, and old metric
+lines are mapped at read time. `leitwerk model-profile --migrate` rewrites `model-profiles.toml`
+and `roles.toml` to the new form (`leitwerk upgrade` only prints a hint, because the project
+owns both files).
 
 **Upgrading an existing project.** Keep custom assignments. Expand each old table with
 the roles it previously inherited, including the effort for each role. Remove `inherits`
@@ -546,7 +560,7 @@ For multiple contributors, see [chapter 14](#14-sharing-a-project-and-handing-of
 
 ## 9. Visibility, Project Status, and KPIs
 
-A **Feature Slice** is one ticket that delivers a small feature end to end, through all layers, so it can be tested and merged on its own. See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. The cache hit rate is cached input divided by all input (uncached plus cached); runs recorded before cache tracking show n/a. Cost is only tracked for adapters that report it (Codex reports none):
+A **Feature Slice** is one ticket that delivers a small feature end to end, through all layers, so it can be tested and merged on its own. See at a glance where the project stands, what is done, and what is blocked, with zero running servers and zero log bloat in Git. Metrics are collected automatically outside Git in `~/.local/share/leitwerk/<repo>/metrics.jsonl` and shown in the HTML report. The cache hit rate is cached input divided by all input (uncached plus cached); runs recorded before cache tracking show n/a. Cost is only tracked for harnesses that report it (Codex reports none):
 
 | View | Command | What It Shows |
 | :--- | :--- | :--- |
@@ -560,7 +574,7 @@ The traceability graph shows which work implements which requirement. Each high-
 
 ![Traceability graph from HLR to REQ to work items](assets/dashboard-traceability.png)
 
-The **Agent flow** section draws one box per role card in `.agents/roles`. A box shows the adapter and model of the active model profile, the role's skills, and live numbers from the `[usage] days` window: runs, tokens in and out, median duration and halts. Box colour is the provider, so you see at a glance that author and verifier differ. Arrows follow the order of the ticket loop. Their width and label count how often one role really ran right after another, taken from the recorded steps of each ticket. The reviewer to implementer loop shows all rework rounds and the maximum for one ticket. Side branches show HALT, quota pauses and `gate:decision` with the operator's fix or defer. Roles without runs in the window are drawn dashed and muted.
+The **Agent flow** section draws one box per role card in `.agents/roles`. A box shows the model spec of the active model profile, the role's skills, and live numbers from the `[usage] days` window: runs, tokens in and out, median duration and halts. Box colour is the maker, so you see at a glance that author and verifier differ. Arrows follow the order of the ticket loop. Their width and label count how often one role really ran right after another, taken from the recorded steps of each ticket. The reviewer to implementer loop shows all rework rounds and the maximum for one ticket. Side branches show HALT, quota pauses and `gate:decision` with the operator's fix or defer. Roles without runs in the window are drawn dashed and muted.
 
 The **Ticket flow** section has one collapsed entry per ticket with runs in the window. The summary gives ticket number, title, active time and the outcome (merged, halted, deferred or open). Opened, it shows one lane per role that ran and one bar per run on a shared time axis. Idle gaps over ten minutes are cut and marked, so short bars stay readable. Bars take the provider colour. Hatched bars asked for changes, dashed red outlines mark halts and failures, and implementer and reviewer bars carry their round number. Hover a bar for model, duration, tokens and verdict. Runs recorded before v0.14.0 carry no step end times, so their bars are placed by estimate and say so.
 

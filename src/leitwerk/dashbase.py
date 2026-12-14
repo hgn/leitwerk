@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import html
+import re
+
+from leitwerk.modelspec import MAKER_OF_HARNESS
 
 # Okabe-Ito based, so the five states stay apart for the common colour-vision deficiencies.
 # Text labels always accompany the colour; blocked is additionally dashed in the graph.
@@ -33,18 +36,24 @@ def truncate(text: str, width_px: float, font_px: float, bold: bool) -> str:
 # Okabe-Ito based like the status colours. The provider tells who wrote and who verified.
 PROVIDER_STYLE: dict[str, tuple[str, str, str, str]] = {
     # provider: (label, border, text, tint)
-    "claude": ("Claude", "#C77F00", "#6B4300", "#FCEFD2"),
-    "openai": ("OpenAI", "#0072B2", "#00436A", "#DDEBF6"),
-    "other": ("Other", "#9C4F7F", "#5E2A4A", "#F4E4EE"),
+    "anthropic": ("anthropic", "#C77F00", "#6B4300", "#FCEFD2"),
+    "openai": ("openai", "#0072B2", "#00436A", "#DDEBF6"),
+    "google": ("google", "#9C4F7F", "#5E2A4A", "#F4E4EE"),
+    "other": ("other", "#6B7A3A", "#3A4220", "#EEF1DF"),
     "none": ("Not assigned", "#6B7280", "#374151", "#F0F1F3"),
 }
 
 
+def slug(text: str) -> str:
+    """Fragment-safe name of a milestone for `#milestones/<slug>` links."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "none"
+
+
 def provider_of(adapter: str) -> str:
-    """Provider key of an adapter name; empty means the role has no model assigned."""
+    """Maker key of a harness name; empty means the role has no model assigned."""
     if not adapter:
         return "none"
-    return {"claude": "claude", "codex": "openai"}.get(adapter, "other")
+    return MAKER_OF_HARNESS.get(adapter, "other")
 
 
 def hatch_path(x: float, y: float, w: float, h: float, color: str, step: float = 5.0) -> str:

@@ -10,8 +10,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 
-from leitwerk.dashbase import PROVIDER_STYLE, STATUS_STYLE, esc, hatch_path, provider_of
+from leitwerk import modelspec
+from leitwerk.dashbase import STATUS_STYLE, esc, hatch_path
 from leitwerk.dashflow import POSITIONS
+from leitwerk.dashparts import role_color
 from leitwerk.flowdata import HALT_OUTCOMES, PROJECT_STREAM, Run, stream_of
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
 from leitwerk.models import strip_ticket_prefix
@@ -19,9 +21,9 @@ from leitwerk.status import TicketStatus
 
 INK, MUTED, LINE = "#1F2933", "#52606D", "#D5DAE1"
 HALT_COLOR = "#D55E00"
-LABEL_W = 156
+LABEL_W = 236
 PLOT_W = 1020
-LANE_H, BAR_H = 30, 18
+LANE_H, BAR_H = 38, 18
 TOP, AXIS_H = 8, 56
 MIN_BAR = 3.0
 BREAK_SECONDS = 600  # idle longer than this is cut
@@ -97,6 +99,19 @@ def _lane_roles(runs: list[Run]) -> list[str]:
     return sorted({r.role for r in runs}, key=lambda role: (LANE_ORDER.get(role, 99), role))
 
 
+def _lane_spec(runs: list[Run], role: str) -> str:
+    """Canonical spec of the newest run of the role; `+n` when other models also ran."""
+    mine = sorted((r for r in runs if r.role == role), key=lambda r: r.end)
+    efforts = {(r.adapter, r.model): r.effort for r in mine if r.effort}
+    specs = list(
+        dict.fromkeys(
+            modelspec.legacy_label(r.adapter, r.model, efforts.get((r.adapter, r.model), ""))
+            for r in reversed(mine)
+        )
+    )
+    return specs[0] + (f" +{len(specs) - 1}" if len(specs) > 1 else "") if specs else ""
+
+
 def _clock(moment: datetime, tz: tzinfo, with_date: bool) -> str:
     local = moment.astimezone(tz)
     return local.strftime("%m-%d %H:%M" if with_date else "%H:%M")
@@ -106,7 +121,7 @@ def _tooltip(run: Run, tz: tzinfo) -> str:
     where = f" round {run.round}" if run.role in {"implementer", "reviewer"} else ""
     stamp = ("about " if run.estimated else "") + _clock(run.start, tz, True)
     return (
-        f"{run.role}{where} | {run.adapter}/{run.model} | {format_duration(run.seconds)} "
+        f"{run.role}{where} | {run.spec} | {format_duration(run.seconds)} "
         f"| in {run.input_tokens:,} out {run.output_tokens:,} | {run.status} | {stamp}"
         + (" | time estimated, step times were not recorded" if run.estimated else "")
     )
@@ -114,10 +129,13 @@ def _tooltip(run: Run, tz: tzinfo) -> str:
 
 def _bar(placed: Placed, y: float, tz: tzinfo) -> str:
     run = placed.run
-    _, border, _, tint = PROVIDER_STYLE[provider_of(run.adapter)]
+    border = role_color(run.role)
     stripes = ""
     if run.status in HALT_OUTCOMES:
-        paint = f'fill="{tint}" stroke="{HALT_COLOR}" stroke-width="2" stroke-dasharray="4 2"'
+        paint = (
+            f'fill="{border}" fill-opacity="0.18" stroke="{HALT_COLOR}" stroke-width="2" '
+            'stroke-dasharray="4 2"'
+        )
     elif run.status == "changes_requested":
         paint = f'fill="#FFFFFF" stroke="{border}" stroke-width="1.2"'
         stripes = hatch_path(placed.x, y, placed.w, BAR_H, border)
@@ -216,8 +234,10 @@ def ticket_svg(runs: list[Run], tz: tzinfo) -> str:
                 f'<rect x="0" y="{y}" width="{width:.0f}" height="{LANE_H}" fill="#F4F6F9"/>'
             )
         lanes.append(
-            f'<text x="10" y="{y + LANE_H / 2 + 4}" font-size="11.5" font-weight="600" '
-            f'fill="{INK}">{esc(role)}</text>'
+            f'<text x="10" y="{y + 16}" font-size="11.5" font-weight="600" '
+            f'fill="{role_color(role)}">{esc(role)}</text>'
+            f'<text class="lane-spec" x="10" y="{y + 29}" font-size="9" fill="{MUTED}">'
+            f"{esc(_lane_spec(runs, role))}</text>"
         )
     bars = "".join(_bar(p, centers[p.run.role] - BAR_H / 2, tz) for p in axis.placed)
     axis_y = TOP + len(roles) * LANE_H
@@ -239,11 +259,9 @@ def ticket_svg(runs: list[Run], tz: tzinfo) -> str:
 
 
 def legend() -> str:
-    providers = "".join(
-        f'<span class="legend-item"><span class="swatch" style="background:{b};border-color:{b}">'
-        f"</span>{esc(label)}</span>"
-        for label, b, _, _ in PROVIDER_STYLE.values()
-        if label != "Not assigned"
+    providers = (
+        '<span class="legend-item">Bar colour is the role, as in the handoff chips above; '
+        "the model spec is under the role name.</span>"
     )
     return (
         f'<div class="legend">{providers}</div><div class="legend">'

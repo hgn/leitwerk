@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from leitwerk import modelspec
 from leitwerk.metrics import TicketRunMetric, metric_local_time
 
 PROJECT_STREAM = "project"  # role runs that belong to no ticket (slicing, test authoring)
@@ -32,6 +33,11 @@ class Run:
     output_tokens: int
     round: int  # how often this role ran before in the same stream, plus one
     estimated: bool  # start and end derived from the record timestamp, not recorded
+    effort: str = ""  # empty for records written before 0.19
+
+    @property
+    def spec(self) -> str:
+        return modelspec.legacy_label(self.adapter, self.model, self.effort)
 
     @property
     def seconds(self) -> float:
@@ -79,6 +85,7 @@ def _record_runs(index: int, record: TicketRunMetric) -> list[tuple[datetime, in
                 step.output_tokens,
                 0,
                 estimated,
+                step.effort,
             ),
         )
         for number, (step, (start, end, estimated)) in enumerate(

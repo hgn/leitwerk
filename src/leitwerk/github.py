@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from leitwerk import modelspec
 from leitwerk.config import factory_state_dir, load_role_cards
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.metrics import format_cost, format_duration, format_tokens, utc_stamp
@@ -377,6 +378,7 @@ class JournalStep:
     status: str
     elapsed_seconds: float
     detail: str
+    effort: str = ""
     usage: str = "-"
     input_tokens: int = 0
     output_tokens: int = 0
@@ -385,6 +387,10 @@ class JournalStep:
     cache_creation_tokens: int = 0
     # Steps are recorded right after they end, so the creation time is the end time.
     ended_at: str = field(default_factory=utc_stamp)
+
+    @property
+    def spec(self) -> str:
+        return modelspec.legacy_label(self.adapter, self.model, self.effort)
 
 
 def fetch_issue(repo_root: Path, issue_number: str) -> TicketIssue:
@@ -615,7 +621,7 @@ def format_execution_journal(
 
     timeline_rows = "\n".join(
         f"| {idx}. {_ROLE_LABELS.get(s.role, s.role)} "
-        f"| `{s.model}` "
+        f"| `{s.spec}` "
         f"| {_STATUS_LABELS.get(s.status, s.status)} "
         f"| {format_duration(s.elapsed_seconds)} "
         f"| {_format_step_usage(s)} "
@@ -624,7 +630,7 @@ def format_execution_journal(
     )
 
     detail_items = "\n".join(
-        f"- **Step {idx} ({_ROLE_LABELS.get(s.role, s.role)} / `{s.adapter}` `{s.model}`, "
+        f"- **Step {idx} ({_ROLE_LABELS.get(s.role, s.role)} / `{s.spec}`, "
         f"{_STATUS_LABELS.get(s.status, s.status)}, {format_duration(s.elapsed_seconds)}):** "
         f"{' '.join(s.detail.split())}"
         for idx, s in enumerate(steps, start=1)

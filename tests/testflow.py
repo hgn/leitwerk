@@ -33,7 +33,7 @@ def _step(
     return StepMetric(
         role,
         adapter,
-        "sonnet" if adapter == "claude" else "gpt-6.2-sol",
+        "claude-sonnet-5-5" if adapter == "claude" else "gpt-6.2-sol",
         status,
         seconds,
         1000,
@@ -89,9 +89,9 @@ ROLES = tuple(
     RoleInfo(name, adapter, model, ("a-skill",))
     for name, adapter, model in (
         ("planner", "codex", "gpt-6.2-sol"),
-        ("implementer", "claude", "sonnet"),
+        ("implementer", "claude", "claude-sonnet-5-5"),
         ("reviewer", "codex", "gpt-6.2-sol"),
-        ("exploratory-qa", "claude", "sonnet"),
+        ("exploratory-qa", "claude", "claude-sonnet-5-5"),
     )
 )
 
@@ -321,10 +321,10 @@ def test_box_colour_follows_the_providers_that_ran_not_the_profile() -> None:
             width = rect.get("width")
             assert width is not None
             shares[provider] = float(width)
-    assert set(shares) == {"claude", "openai"}
-    assert shares["claude"] == pytest.approx(3 * shares["openai"])
-    text = "".join(box.itertext())
-    assert "next: codex/gpt-6.2-sol" in text and "ran: sonnet 3, gpt-6.2-sol 1" in text
+    assert set(shares) == {"anthropic", "openai"}
+    assert shares["anthropic"] == pytest.approx(3 * shares["openai"])
+    assert "next openai:gpt-6.2-sol@?/codex" in svg
+    assert "ran anthropic:claude-sonnet-5-5@?/claude 3, openai:gpt-6.2-sol@?/codex 1" in svg
     qa = next(g for g in root.iter("g") if g.get("data-role") == "exploratory-qa")
     qa_rect = qa.find("rect")
     assert qa_rect is not None and qa_rect.get("stroke") == claude  # idle: profile colour
@@ -338,5 +338,5 @@ def test_legend_lists_every_provider_that_appears() -> None:
     from leitwerk.dashflow import providers_in_use
 
     runs = timed_runs(_mixed_history())
-    assert providers_in_use(ROLES, runs) == ["claude", "openai"]
+    assert providers_in_use(ROLES, runs) == ["anthropic", "openai"]
     assert providers_in_use((), []) == []

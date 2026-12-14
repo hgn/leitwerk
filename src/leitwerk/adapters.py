@@ -33,13 +33,19 @@ _AUTH_EXPIRED_PATTERNS: tuple[re.Pattern[str], ...] = (
 class QuotaExceededError(RuntimeError):
     """Raised when an LLM CLI hits a provider quota or rate limit (not a ticket strike)."""
 
-    def __init__(self, message: str, adapter: str = "") -> None:
+    def __init__(self, message: str, adapter: str = "", model_spec: str = "") -> None:
         super().__init__(message)
         self.adapter = adapter
+        self.model_spec = model_spec
+
+    @property
+    def label(self) -> str:
+        """The canonical model spec when known, else the harness name."""
+        return self.model_spec or self.adapter
 
 
 class AuthExpiredError(RuntimeError):
-    """Raised when an LLM CLI OAuth session expired (re-run factory auth-<adapter>)."""
+    """Raised when an LLM CLI OAuth session expired (re-run leitwerk auth-<harness>)."""
 
 
 def detect_quota_or_rate_limit(output_text: str) -> str | None:

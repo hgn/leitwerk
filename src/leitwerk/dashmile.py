@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
-from leitwerk.dashbase import esc
+from leitwerk import modelspec
+from leitwerk.dashbase import esc, slug
 from leitwerk.dashlanes import legend as lanes_legend
 from leitwerk.dashlanes import ticket_svg
 from leitwerk.dashlinks import icon
@@ -36,7 +37,7 @@ from leitwerk.dashparts import (
     tokens,
 )
 from leitwerk.flowdata import PROJECT_STREAM
-from leitwerk.metrics import format_cache_hit, usage_by_role_model
+from leitwerk.metrics import format_cache_hit, latest_efforts, usage_by_role_model
 from leitwerk.status import TicketStatus
 
 _PR_TEXT = {"merged": "merged", "open": "open", "closed": "closed"}
@@ -164,7 +165,8 @@ def milestones(ctx: Ctx) -> str:
         end = f'<span class="msmx">{metrics_text(cost, seconds, count)}</span>'
         opened = " open" if g.kind in {"current", "open"} else ""
         blocks.append(
-            f'<details class="ms"{opened}>{_group_head(ctx, g, middle, end)}<div class="ms-body">'
+            f'<details class="ms" id="ms-{slug(g.title)}"{opened}>'
+            f'{_group_head(ctx, g, middle, end)}<div class="ms-body">'
             f'{hint}<div class="ms-sub">{len(g.items)} issues: {esc(sub)}. Cards show every issue '
             f"of the milestone.</div>{_board(ctx, g)}{_unlinked_prs(ctx, g)}</div></details>"
         )
@@ -198,10 +200,14 @@ def _handoff_strip(flow: TicketFlow) -> str:
         pills.append(f'<span class="hp" style="--c:{role_color(role)}">{text}</span>')
     strip = '<span class="arrow">&rarr;</span>'.join(pills)
     models: dict[str, list[str]] = {}
+    efforts = latest_efforts(flow.records)
     for run in flow.runs:
         names = models.setdefault(run.role, [])
-        if run.model not in names:
-            names.append(run.model)
+        label = modelspec.legacy_label(
+            run.adapter, run.model, efforts.get((run.adapter, run.model), "")
+        )
+        if label not in names:
+            names.append(label)
     who = "".join(
         f'<span class="who"><i style="background:{role_color(role)}"></i>{esc(role)} '
         + " ".join(f"<code>{esc(m)}</code>" for m in names)
@@ -220,7 +226,7 @@ def _usage_table(ctx: Ctx, flow: TicketFlow) -> str:
     total = sum(r.total_tokens for r in rows) or 1
     body = "".join(
         f'<tr><td><span class="rdot" style="background:{role_color(r.role)}"></span>{esc(r.role)}'
-        f'</td><td><code>{esc(r.model)}</code></td><td class="num">{r.calls}</td>'
+        f'</td><td><code>{esc(r.spec)}</code></td><td class="num">{r.calls}</td>'
         f'<td class="num">{short_time(r.seconds)}</td><td class="num">{tokens(r.input_tokens)}</td>'
         f'<td class="num">{tokens(r.cached_input_tokens)}</td>'
         f'<td class="num">{tokens(r.output_tokens)}</td>'
