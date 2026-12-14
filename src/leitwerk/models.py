@@ -260,6 +260,11 @@ class UsageConfig(StrictModel):
     days: int = Field(default=30, ge=1, le=3650)
 
 
+class DashboardConfig(StrictModel):
+    # Optional SVG logo, path relative to the repo root. Shown in the header and as favicon.
+    logo: str = ""
+
+
 class BudgetsConfig(StrictModel):
     loop: LoopBudget
     container: ContainerBudget
@@ -270,6 +275,7 @@ class BudgetsConfig(StrictModel):
     git: GitConfig = Field(default_factory=GitConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)
     usage: UsageConfig = Field(default_factory=UsageConfig)
+    dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     local_verify: LocalVerifyConfig = Field(default_factory=LocalVerifyConfig)
 
 

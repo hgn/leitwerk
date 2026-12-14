@@ -97,7 +97,7 @@ def _card(ctx: Ctx, item: TicketStatus, state: str) -> str:
         else ""
     )
     return (
-        f'<details class="card s-{state}" data-kind="{esc(item.kind)}" open><summary>'
+        f'<details class="card s-{state}" data-kind="{esc(item.kind)}"><summary>'
         f'<div class="card-top">{chev()}<span class="num">#{esc(item.number)}</span>'
         f"{issue_icon(ctx.links, item)}{kind_pill(item.kind)}{chip_closed}"
         f'<span class="grow"></span></div><div class="card-title">{esc(title_of(item))}</div>'
@@ -171,8 +171,8 @@ def milestones(ctx: Ctx) -> str:
             f"of the milestone.</div>{_board(ctx, g)}{_unlinked_prs(ctx, g)}</div></details>"
         )
     toolbar = (
-        '<div class="toolbar"><span class="seg"><button data-act="cards-compact">Compact cards'
-        '</button><button data-act="cards-full" class="on">Full cards</button></span>'
+        '<div class="toolbar"><span class="seg"><button data-act="cards-compact" class="on">'
+        'Compact cards</button><button data-act="cards-full">Full cards</button></span>'
         '<span class="seg"><button data-act="ms-open">Expand all</button>'
         '<button data-act="ms-close">Collapse all</button></span>'
         f'<span class="chips">{chips}</span><span class="muted" id="kind-n">{total} of {total} '
