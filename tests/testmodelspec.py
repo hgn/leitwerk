@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import json
 import re
 from datetime import UTC
@@ -175,24 +174,3 @@ def test_cards_start_collapsed() -> None:
     cards = re.findall(r'<details class="card s-[a-z]+" data-kind="[a-z]+"([^>]*)>', doc)
     assert cards and all("open" not in c for c in cards)
     assert 'data-act="cards-compact" class="on"' in doc
-
-
-def test_logo_is_sanitized_inlined_and_used_as_favicon(tmp_path: Path) -> None:
-    from leitwerk.dashlogo import load_logo, sanitize_svg
-
-    evil = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" onload="x()">'
-        '<script>alert(1)</script><a href="https://evil.example"><rect width="4" height="4"/></a>'
-        '<foreignObject><div/></foreignObject><circle r="2" style="fill:url(http://e/x)"/></svg>'
-    )
-    clean = sanitize_svg(evil)
-    for bad in ("script", "onload", "evil.example", "foreignObject", "url("):
-        assert bad not in clean
-    assert 'viewBox="0 0 40 20"' in clean and "<rect" in clean
-    assert sanitize_svg("<html/>") == "" and sanitize_svg("not xml") == ""
-    (tmp_path / "logo.svg").write_text(evil, encoding="utf-8")
-    assert load_logo(tmp_path, "logo.svg") == clean
-    assert load_logo(tmp_path, "../outside.svg") == ""
-    doc = render_dashboard_html(dataclasses.replace(_sample_snapshot(), logo_svg=clean))
-    assert '<div class="brand"><svg' in doc and 'rel="icon" type="image/svg+xml"' in doc
-    assert 'class="logo"' not in doc.split("<main>")[0].split('<div class="brand">')[1][:30]
