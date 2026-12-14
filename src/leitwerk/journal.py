@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from leitwerk.config import load_budgets_config
+from leitwerk.github import DataError
 from leitwerk.modelprofile import active_profile_name
 from leitwerk.workmode import get_work_mode
 
@@ -61,6 +62,25 @@ def read_entries(root: Path, limit: int = 3) -> list[dict[str, object]]:
         if isinstance(value, dict):
             entries.append(value)
     return entries[-limit:]
+
+
+def read_all_entries(root: Path) -> list[dict[str, object]]:
+    """Every journal entry in file order; an unreadable line is an error, not a skip."""
+    path = journal_path(root)
+    if not path.is_file():
+        return []
+    entries: list[dict[str, object]] = []
+    for number, raw in enumerate(path.read_bytes().splitlines(), start=1):
+        if not raw.strip():
+            continue
+        try:
+            value = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise DataError("Journal", f"{path}:{number} is not valid JSON") from exc
+        if not isinstance(value, dict):
+            raise DataError("Journal", f"{path}:{number} is not a JSON object")
+        entries.append(value)
+    return entries
 
 
 def append_entry(

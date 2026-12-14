@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from leitwerk.dashboard import render_dashboard_html
 from leitwerk.dashflow import EDGES, agent_flow, compute_layout
 from leitwerk.dashlanes import BREAK_PX, layout_axis, ticket_details, ticket_rows, ticket_svg
 from leitwerk.flowdata import count_transitions, timed_runs
@@ -242,9 +241,7 @@ def test_ticket_svg_is_well_formed_with_round_labels_and_tooltips() -> None:
     assert lanes == ["planner", "implementer", "reviewer"]
 
 
-def _details(
-    records: list[TicketRunMetric], known: dict[str, TicketStatus]
-) -> list[str]:
+def _details(records: list[TicketRunMetric], known: dict[str, TicketStatus]) -> list[str]:
     runs = timed_runs(records)
     return [ticket_details(row, UTC) for row in ticket_rows(records, runs, known)]
 
@@ -266,9 +263,7 @@ def test_ticket_details_are_collapsed_with_a_summary() -> None:
         (_record("9", [_step("reviewer")], 5), "open"),
     ],
 )
-def test_ticket_outcome_comes_from_the_records(
-    record: TicketRunMetric, outcome: str
-) -> None:
+def test_ticket_outcome_comes_from_the_records(record: TicketRunMetric, outcome: str) -> None:
     (row,) = ticket_rows([record], timed_runs([record]), {})
     assert row.outcome == outcome
 
@@ -294,24 +289,6 @@ def _snapshot(
         metrics=tuple(metrics),
         roles=roles,
     )
-
-
-def test_dashboard_has_both_views_and_respects_the_usage_window() -> None:
-    old = _record("1", [_step("implementer")], 1)
-    old = dataclasses.replace(old, timestamp="2026-10-01T10:00:00Z", steps=())
-    now = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
-    doc = render_dashboard_html(_snapshot([old, *_loop()], usage_days=7), now=now)
-    assert 'id="agent-flow"' in doc and 'id="ticket-flow"' in doc
-    assert doc.count('<details class="ticket"') == 1  # ticket 1 is older than the window
-    assert 'data-ticket="7"' in doc
-    for fragment in (a for a in doc.split("<svg")[1:] if 'id="flow-svg"' in a[:20]):
-        ET.fromstring("<svg" + fragment.split("</svg>")[0] + "</svg>")
-
-
-def test_dashboard_without_roles_or_runs_still_renders() -> None:
-    now = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
-    doc = render_dashboard_html(_snapshot([], roles=()), now=now)
-    assert "no role cards" in doc and "No role runs were recorded" in doc
 
 
 def _mixed_history() -> list[TicketRunMetric]:

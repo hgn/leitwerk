@@ -21,6 +21,8 @@ from leitwerk.config import (
 )
 from leitwerk.debt import Shortcut, collect_shortcuts
 from leitwerk.gates import has_open_questions
+from leitwerk.github import DataError, GithubData, fetch_github
+from leitwerk.journal import read_all_entries
 from leitwerk.metrics import (
     TicketRunMetric,
     aggregate_cache_hit_rate,
@@ -28,8 +30,8 @@ from leitwerk.metrics import (
     format_cost,
     format_kpi_dashboard,
     format_tokens,
-    load_ticket_metrics,
 )
+from leitwerk.metricsrc import MetricsLoad, load_repo_metrics
 from leitwerk.modelprofile import active_profile_name
 from leitwerk.models import (
     BaselineLock,
@@ -39,6 +41,7 @@ from leitwerk.models import (
     strip_ticket_prefix,
 )
 from leitwerk.pilotexit import gate_state_lines
+from leitwerk.workmode import get_work_mode
 
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
 _TICKET_BRANCH_RE = re.compile(r"^ticket/gh-(\d+)$")
@@ -66,6 +69,80 @@ class TicketStatus:
     kind: str = "slice"  # slice, defect, task or other
     parent: str = ""  # number of the slice this follow-up belongs to
     prs: tuple[PrRef, ...] = ()  # every pull request that names the item
+    labels: tuple[str, ...] = ()
+    milestone: str = ""  # title, empty when the issue has none
+    closed: bool = False  # closed on GitHub, whatever the labels say
+    blocked_label: bool = False  # carries status:blocked or gate:halt
+    unknown_status_labels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MilestoneInfo:
+    number: int
+    title: str
+    state: str  # open or closed on GitHub
+    url: str
+    due_on: str = ""
+    open_issues: int = 0  # as GitHub counts them, to compare with the recomputed numbers
+    closed_issues: int = 0
+
+
+@dataclass(frozen=True)
+class PrInfo:
+    number: str
+    title: str
+    state: str  # merged, open or closed
+    url: str
+    milestone: str = ""
+    issues: tuple[str, ...] = ()  # numbers of the issues it names
+    merge_sha: str = ""
+
+
+@dataclass(frozen=True)
+class JournalEntry:
+    timestamp: str
+    goal: str
+    result: str = ""
+    next_step: str = ""
+    branch: str = ""
+    revision: str = ""
+    flight_level: str = ""
+
+
+@dataclass(frozen=True)
+class Completeness:
+    """What was read from where; the dashboard prints this on every tab."""
+
+    github: bool = False
+    issues_expected: int = 0
+    issues_open: int = 0
+    issues_closed: int = 0
+    prs_expected: int = 0
+    prs_merged: int = 0
+    prs_open: int = 0
+    prs_closed: int = 0
+    milestones: int = 0
+    slices: int = 0
+    other: int = 0
+    internal: int = 0
+    pages: int = 0
+    metric_files: tuple[str, ...] = ()
+    metric_records: int = 0
+    metric_duplicates: int = 0
+    metric_undated: int = 0
+    metric_skipped_files: int = 0
+    metric_newest: str = ""
+    metrics_base: str = ""
+    journal_entries: int = 0
+    unknown_status_labels: int = 0
+
+    @property
+    def issues(self) -> int:
+        return self.issues_open + self.issues_closed
+
+    @property
+    def prs(self) -> int:
+        return self.prs_merged + self.prs_open + self.prs_closed
 
 
 @dataclass(frozen=True)
@@ -126,6 +203,15 @@ class ProjectSnapshot:
     project_summary: str = ""
     roles: tuple[RoleInfo, ...] = ()
     shortcuts: tuple[Shortcut, ...] = ()
+    internal_items: tuple[TicketStatus, ...] = ()  # audit and dashboard issues
+    milestones: tuple[MilestoneInfo, ...] = ()
+    pull_requests: tuple[PrInfo, ...] = ()
+    journal: tuple[JournalEntry, ...] = ()
+    completeness: Completeness = field(default_factory=Completeness)
+    repo_root: str = ""  # absolute path, the base of every file link
+    auto_merge: bool = False
+    work_mode: str = "individual"
+    baseline_file: str = ""
 
 
 PHASES: tuple[str, ...] = (
@@ -137,12 +223,30 @@ PHASES: tuple[str, ...] = (
 )
 
 
+STATUS_LABELS = {
+    "status:open": "open",
+    "status:in-progress": "in-progress",
+    "status:in-review": "in-review",
+    "status:review": "in-review",  # alias seen in practice
+    "status:done": "done",
+    "status:blocked": "halted",
+}
+BLOCKING_LABELS = frozenset({"gate:halt", "status:blocked"})
+
+
+def unknown_status_labels(labels: set[str]) -> tuple[str, ...]:
+    """`status:*` labels the alias table does not know, so a typo is flagged, not ignored."""
+    return tuple(
+        sorted(lbl for lbl in labels if lbl.startswith("status:") and lbl not in STATUS_LABELS)
+    )
+
+
 def _derive_ticket_status(state: str, labels: set[str], has_open_pr: bool) -> str:
     if state.upper() == "CLOSED" or "status:done" in labels:
         return "done"
-    if "gate:halt" in labels or "status:blocked" in labels:
+    if labels & BLOCKING_LABELS:
         return "halted"
-    if "status:in-review" in labels or has_open_pr:
+    if "status:in-review" in labels or "status:review" in labels or has_open_pr:
         return "in-review"
     if "status:in-progress" in labels:
         return "in-progress"
@@ -197,60 +301,51 @@ def github_repo_url(repo_root: Path) -> str:
     return f"https://github.com/{match.group(1)}/{match.group(2)}" if match else ""
 
 
-def _gh_json(repo_root: Path, args: list[str]) -> list[dict[str, Any]] | None:
-    proc = subprocess.run(
-        ["gh", *args], cwd=str(repo_root), capture_output=True, text=True, check=False
-    )
-    if proc.returncode != 0:
-        return None
-    return json.loads(proc.stdout or "[]")  # type: ignore[no-any-return]
-
-
 def _pr_state(raw: dict[str, Any]) -> str:
-    state = str(raw.get("state", "")).upper()
-    return {"MERGED": "merged", "OPEN": "open"}.get(state, "closed")
+    if raw.get("merged_at"):
+        return "merged"
+    return "open" if str(raw.get("state", "")).lower() == "open" else "closed"
 
 
-def _fetch_github_issues_and_prs(
-    repo_root: Path,
-) -> tuple[bool, list[dict[str, Any]], dict[str, tuple[str, str]], dict[str, list[PrRef]]]:
-    """All issues, the open ticket PR per issue, and every PR per issue it names."""
-    issues = _gh_json(
-        repo_root,
-        [
-            "issue",
-            "list",
-            "--state",
-            "all",
-            "--limit",
-            "500",
-            "--json",
-            "number,title,state,labels,url,body",
-        ],
-    )
-    if issues is None:
-        return False, [], {}, {}
-    prs = (
-        _gh_json(
-            repo_root,
-            [
-                "pr",
-                "list",
-                "--state",
-                "all",
-                "--limit",
-                "500",
-                "--json",
-                "number,state,headRefName,url,body",
+def _milestone_title(raw: dict[str, Any]) -> str:
+    milestone = raw.get("milestone")
+    return str(milestone.get("title", "")) if isinstance(milestone, dict) else ""
+
+
+@dataclass(frozen=True)
+class _GithubRead:
+    issues: list[dict[str, Any]]
+    open_pr: dict[str, tuple[str, str]]
+    prs_by_issue: dict[str, list[PrRef]]
+    prs: tuple[PrInfo, ...]
+    milestones: tuple[MilestoneInfo, ...]
+    data: GithubData
+
+
+def _read_github(repo_root: Path, repo_url: str) -> _GithubRead:
+    """All issues, PRs and milestones, in the shape the snapshot builder expects."""
+    data = fetch_github(repo_root)
+    issues = [
+        {
+            "number": i["number"],
+            "title": i.get("title", ""),
+            "state": str(i.get("state", "")).upper(),
+            "labels": [
+                str(lbl.get("name", "")) for lbl in i.get("labels", []) if isinstance(lbl, dict)
             ],
-        )
-        or []
-    )
+            "url": i.get("html_url", ""),
+            "body": i.get("body") or "",
+            "milestone": _milestone_title(i),
+        }
+        for i in data.issues
+    ]
     open_pr: dict[str, tuple[str, str]] = {}
     prs_by_issue: dict[str, list[PrRef]] = {}
-    for pr in sorted(prs, key=lambda p: int(p["number"])):
-        head = str(pr.get("headRefName", ""))
-        ref = PrRef(str(pr["number"]), _pr_state(pr), str(pr["url"]))
+    infos: list[PrInfo] = []
+    for pr in sorted(data.pulls, key=lambda p: int(p["number"])):
+        head = str((pr.get("head") or {}).get("ref", ""))
+        url = str(pr.get("html_url", ""))
+        ref = PrRef(str(pr["number"]), _pr_state(pr), url)
         named = {m.group(1) for m in _PR_CLOSES_RE.finditer(str(pr.get("body") or ""))}
         branch = _PR_BRANCH_RE.search(head)
         if branch:
@@ -260,7 +355,30 @@ def _fetch_github_issues_and_prs(
         ticket = _TICKET_BRANCH_RE.match(head)
         if ticket and ref.state == "open":
             open_pr[ticket.group(1)] = (ref.number, ref.url)
-    return True, issues, open_pr, prs_by_issue
+        infos.append(
+            PrInfo(
+                ref.number,
+                str(pr.get("title", "")),
+                ref.state,
+                url,
+                _milestone_title(pr),
+                tuple(sorted(named, key=int)),
+                str(pr.get("merge_commit_sha") or ""),
+            )
+        )
+    milestones = tuple(
+        MilestoneInfo(
+            int(m["number"]),
+            str(m.get("title", "")),
+            str(m.get("state", "open")),
+            str(m.get("html_url", "")),
+            str(m.get("due_on") or ""),
+            int(m.get("open_issues", 0)),
+            int(m.get("closed_issues", 0)),
+        )
+        for m in data.milestones
+    )
+    return _GithubRead(issues, open_pr, prs_by_issue, tuple(infos), milestones, data)
 
 
 def _item_kind(labels: set[str], title: str) -> str:
@@ -269,6 +387,12 @@ def _item_kind(labels: set[str], title: str) -> str:
         return "slice"
     if labels & {"type:defect", "deferred"} or upper.startswith("[DEFECT]"):
         return "defect"
+    if (
+        "type:clarification" in labels
+        or "clarification" in labels
+        or upper.startswith("[CLARIFICATION]")
+    ):
+        return "clarification"
     if "type:test" in labels or upper.startswith(("[TEST]", "[TASK]")):
         return "task"
     return "other"
@@ -397,7 +521,9 @@ def collect_project_snapshot(
     *,
     include_github: bool = True,
     metrics_dir: Path | None = None,
+    strict: bool = False,
 ) -> ProjectSnapshot:
+    """Read the whole project state; `strict` turns any unreadable source into a DataError."""
     specs_dir = repo_root / "specs"
     hlr_file = HlrFile.model_validate(
         yaml.safe_load((specs_dir / "hlr.yaml").read_text(encoding="utf-8")) or {}
@@ -423,6 +549,7 @@ def collect_project_snapshot(
     flight_parallel = 1
     project_phase = "pilot"
     usage_days = 30
+    auto_merge = False
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
         b_cfg = load_budgets_config(repo_root)
         runtime_backend = b_cfg.container.runtime
@@ -430,6 +557,7 @@ def collect_project_snapshot(
         flight_parallel = b_cfg.flight.max_parallel
         project_phase = b_cfg.phase.current
         usage_days = b_cfg.usage.days
+        auto_merge = b_cfg.flight.auto_merge
 
     comp_dir = repo_root / "tests/component"
     comp_files = (
@@ -452,21 +580,30 @@ def collect_project_snapshot(
     tickets: list[TicketStatus] = []
     pilot_exit_lines: list[str] = []
     work_items: list[TicketStatus] = []
+    internal_items: list[TicketStatus] = []
+    milestones: tuple[MilestoneInfo, ...] = ()
+    pull_requests: tuple[PrInfo, ...] = ()
+    github: _GithubRead | None = None
     if include_github:
-        gh_connected, raw_issues, pr_by_issue, prs_by_issue = _fetch_github_issues_and_prs(
-            repo_root
-        )
-        if gh_connected and project_phase == "pilot":
+        repo_url = github_repo_url(repo_root)
+        try:
+            github = _read_github(repo_root, repo_url)
+        except DataError:
+            if strict:
+                raise
+        gh_connected = github is not None
+    if github is not None:
+        milestones, pull_requests = github.milestones, github.prs
+        if project_phase == "pilot":
             pilot_exit_lines = gate_state_lines(repo_root)
-        for item in sorted(raw_issues, key=lambda x: int(x["number"])):
+        for item in sorted(github.issues, key=lambda x: int(x["number"])):
             num = str(item["number"])
             title = str(item["title"])
             body = str(item.get("body") or "")
-            labels = {str(lbl["name"]) for lbl in item.get("labels", [])}
-            if _is_internal_issue(labels, title):
-                continue
-            pr_info = pr_by_issue.get(num)
+            labels = set(item["labels"])
+            pr_info = github.open_pr.get(num)
             follows = _FOLLOWUP_RE.search(body)
+            internal = _is_internal_issue(labels, title)
             work = TicketStatus(
                 number=num,
                 title=title,
@@ -477,12 +614,19 @@ def collect_project_snapshot(
                 req_ids=tuple(sorted(set(_REQ_ID_RE.findall(body)))),
                 pr_number=pr_info[0] if pr_info else None,
                 pr_url=pr_info[1] if pr_info else None,
-                kind=_item_kind(labels, title),
+                kind="internal" if internal else _item_kind(labels, title),
                 parent=follows.group(1) if follows else "",
-                prs=tuple(prs_by_issue.get(num, [])),
+                prs=tuple(github.prs_by_issue.get(num, [])),
+                labels=tuple(sorted(labels)),
+                milestone=str(item.get("milestone", "")),
+                closed=str(item["state"]).upper() == "CLOSED",
+                blocked_label=bool(labels & BLOCKING_LABELS),
+                unknown_status_labels=unknown_status_labels(labels),
             )
-            (tickets if work.kind == "slice" else work_items).append(work)
-        repo_url = github_repo_url(repo_root)
+            if internal:
+                internal_items.append(work)
+            else:
+                (tickets if work.kind == "slice" else work_items).append(work)
 
     tickets_by_req: dict[str, list[TicketStatus]] = {}
     for t in tickets:
@@ -526,7 +670,39 @@ def collect_project_snapshot(
         holdout_test_count=holdout_count,
         tickets=tickets,
     )
-    metrics = tuple(load_ticket_metrics(repo_root, metrics_dir=metrics_dir))
+    every_issue = [*tickets, *work_items, *internal_items]
+    try:
+        metric_load = load_repo_metrics(
+            repo_root,
+            repo_url=repo_url,
+            issue_titles={t.number: t.title for t in every_issue},
+            metrics_dir=metrics_dir,
+        )
+    except DataError:
+        if strict:
+            raise
+        metric_load = MetricsLoad()
+    metrics = metric_load.records
+    try:
+        journal = tuple(
+            JournalEntry(
+                str(e.get("timestamp", "")),
+                str(e.get("goal", "")),
+                str(e.get("result", "")),
+                str(e.get("next", "")),
+                str(e.get("branch", "")),
+                str(e.get("revision", "")),
+                str(e.get("flight_level", "")),
+            )
+            for e in read_all_entries(repo_root)
+        )
+    except DataError:
+        if strict:
+            raise
+        journal = ()
+    completeness = _completeness(
+        github, every_issue, len(tickets), len(internal_items), metric_load, len(journal)
+    )
 
     return ProjectSnapshot(
         repo_name=project_name(repo_root),
@@ -557,6 +733,61 @@ def collect_project_snapshot(
         flight_max_parallel=flight_parallel,
         roles=collect_roles(repo_root),
         shortcuts=_shortcuts(repo_root),
+        internal_items=tuple(internal_items),
+        milestones=milestones,
+        pull_requests=pull_requests,
+        journal=journal,
+        completeness=completeness,
+        repo_root=str(repo_root.resolve()),
+        auto_merge=auto_merge,
+        work_mode=_work_mode(repo_root),
+        baseline_file="specs/baseline.lock.json" if lock_path.is_file() else "",
+    )
+
+
+def _work_mode(repo_root: Path) -> str:
+    try:
+        return get_work_mode(repo_root)
+    except ValueError:
+        return "invalid"
+
+
+def _completeness(
+    github: _GithubRead | None,
+    issues: list[TicketStatus],
+    slices: int,
+    internal: int,
+    metric_load: MetricsLoad,
+    journal_entries: int,
+) -> Completeness:
+    prs = github.prs if github else ()
+    return Completeness(
+        github=github is not None,
+        issues_expected=github.data.expected_issues if github else 0,
+        issues_open=sum(1 for i in issues if not i.closed),
+        issues_closed=sum(1 for i in issues if i.closed),
+        prs_expected=github.data.expected_pulls if github else 0,
+        prs_merged=sum(1 for p in prs if p.state == "merged"),
+        prs_open=sum(1 for p in prs if p.state == "open"),
+        prs_closed=sum(1 for p in prs if p.state == "closed"),
+        milestones=len(github.milestones) if github else 0,
+        slices=slices,
+        other=len(issues) - slices - internal,
+        internal=internal,
+        pages=(
+            github.data.issue_pages + github.data.pull_pages + github.data.milestone_pages
+            if github
+            else 0
+        ),
+        metric_files=tuple(str(p) for p in metric_load.files),
+        metric_records=len(metric_load.records),
+        metric_duplicates=metric_load.duplicates,
+        metric_undated=metric_load.undated,
+        metric_skipped_files=len(metric_load.skipped_files),
+        metric_newest=metric_load.newest,
+        metrics_base=str(metric_load.base or ""),
+        journal_entries=journal_entries,
+        unknown_status_labels=sum(1 for i in issues if i.unknown_status_labels),
     )
 
 
