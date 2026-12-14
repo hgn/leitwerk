@@ -7214,3 +7214,28 @@ def test_followups_comment_on_an_open_issue_with_the_same_location_or_rule(
     ref = github.file_review_followups(tmp_path, "7", FOLLOWUP_FINDINGS[:2])
     assert ref == "#4, #5"
     assert not any(c[:2] == ["issue", "create"] for c in calls)
+
+
+def test_bwrap_binds_host_rustup_toolchains(
+    demo_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rustup_home = tmp_path / "rustup"
+    (rustup_home / "toolchains").mkdir(parents=True)
+    cargo_home = tmp_path / "cargo"
+    (cargo_home / "bin").mkdir(parents=True)
+    (cargo_home / "bin" / "rustup").write_text("", encoding="utf-8")
+    monkeypatch.setenv("RUSTUP_HOME", str(rustup_home))
+    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    cmd = build_bwrap_command(card, staged, ["true"])
+    joined = " ".join(cmd)
+    assert f"--ro-bind {rustup_home} /leitwerk-rustup" in joined
+    assert f"--ro-bind {cargo_home / 'bin'} /leitwerk-cargo-bin" in joined
+    assert "--setenv RUSTUP_HOME /leitwerk-rustup" in joined
+    path_value = cmd[cmd.index("PATH") + 1]
+    assert path_value.split(":")[1] == "/leitwerk-cargo-bin"
+
+    (cargo_home / "bin" / "rustup").unlink()
+    plain = build_bwrap_command(card, staged, ["true"])
+    assert "/leitwerk-rustup" not in plain

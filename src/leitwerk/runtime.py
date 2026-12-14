@@ -135,6 +135,24 @@ def prepare_unboxed_workspace(staged: StagedWorkspace) -> Path:
     return ws
 
 
+BWRAP_RUSTUP_HOME = "/leitwerk-rustup"
+BWRAP_CARGO_BIN = "/leitwerk-cargo-bin"
+
+
+def _host_rustup_mounts() -> tuple[Path, Path] | None:
+    """Return the host rustup home and cargo bin dir when rustup manages the toolchains.
+
+    A project may need a newer Rust than the distribution compiler in /usr/bin. Binding the
+    host rustup tree read-only lets the sandbox use the same toolchains as the operator, and
+    RUSTUP_TOOLCHAIN from the operator environment still selects one.
+    """
+    rustup_home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    cargo_bin = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
+    if (rustup_home / "toolchains").is_dir() and (cargo_bin / "rustup").exists():
+        return rustup_home, cargo_bin
+    return None
+
+
 def build_bwrap_command(
     card: RoleCard,
     staged: StagedWorkspace,
@@ -182,6 +200,13 @@ def build_bwrap_command(
         cmd.extend(["--dir", "/home/agent"])
 
     path_parts = ["/leitwerk-bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    rustup_mounts = _host_rustup_mounts()
+    if rustup_mounts is not None:
+        rustup_home, cargo_bin = rustup_mounts
+        cmd.extend(["--ro-bind", str(rustup_home), BWRAP_RUSTUP_HOME])
+        cmd.extend(["--ro-bind", str(cargo_bin), BWRAP_CARGO_BIN])
+        cmd.extend(["--setenv", "RUSTUP_HOME", BWRAP_RUSTUP_HOME])
+        path_parts.insert(1, BWRAP_CARGO_BIN)
     if staged.cli_binary is not None:
         host_bin, container_bin = staged.cli_binary
         bin_name = Path(container_bin).name
