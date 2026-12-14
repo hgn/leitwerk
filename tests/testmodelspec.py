@@ -161,3 +161,9 @@ def test_lane_bars_are_coloured_per_role_and_labelled_with_the_spec() -> None:
         assert f'fill="{role_color(role)}"' in svg
     assert "openai:gpt-6.2-sol@?/codex" in svg and "anthropic:claude-sonnet-5-5@?/claude" in svg
     assert 'class="lane-spec"' in svg
+
+
+def test_milestones_tab_is_collapsed_by_default() -> None:
+    doc = render_dashboard_html(_sample_snapshot())
+    heads = re.findall(r'<details class="ms" id="ms-[a-z0-9-]+"([^>]*)>', doc)
+    assert heads and all("open" not in h for h in heads)

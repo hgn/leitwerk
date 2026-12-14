@@ -163,7 +163,7 @@ def milestones(ctx: Ctx) -> str:
             f'<span class="mspills">{count_pills(counts)}</span>'
         )
         end = f'<span class="msmx">{metrics_text(cost, seconds, count)}</span>'
-        opened = " open" if g.kind in {"current", "open"} else ""
+        opened = ""  # every group starts collapsed; #milestones/<slug> opens one
         blocks.append(
             f'<details class="ms" id="ms-{slug(g.title)}"{opened}>'
             f'{_group_head(ctx, g, middle, end)}<div class="ms-body">'
