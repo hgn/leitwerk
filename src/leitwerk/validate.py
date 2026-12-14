@@ -376,7 +376,7 @@ def validate_repo(repo_root: Path, *, check_baseline_lock: bool = True) -> Valid
 
 
 def is_path_allowed_for_role(rel_path: str, allowed_rw: list[str]) -> bool:
-    norm = Path(rel_path).as_posix().lstrip("./")
+    norm = Path(rel_path).as_posix()
     for prefix in allowed_rw:
         clean = Path(prefix).as_posix().strip("/")
         if norm == clean or norm.startswith(f"{clean}/"):

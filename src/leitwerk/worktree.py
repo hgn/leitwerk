@@ -14,9 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from leitwerk.autopilot import _refresh_base_ref
+from leitwerk.cache import worktree_base_dir
 from leitwerk.config import factory_state_dir
 from leitwerk.modelprofile import local_path
-from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
+from leitwerk.podman import (
+    checkout_ticket_worktree,
+    cleanup_ticket_worktree,
+    finish_ticket_worktree,
+)
 
 
 class WorktreeError(RuntimeError):
@@ -35,20 +40,13 @@ def _is_linked_worktree(root: Path) -> bool:
     return bool(git_dir) and git_dir != common
 
 
-def _finish(repo_root: Path, wt_dir: Path) -> None:
-    """Remove the worktree. Commits live on the ticket branch, so only uncommitted files count."""
-    on_branch = _git(wt_dir, "symbolic-ref", "--quiet", "HEAD").returncode == 0
-    clean = not _git(wt_dir, "status", "--porcelain").stdout.strip()
-    cleanup_ticket_worktree(repo_root, wt_dir, force=on_branch and clean)
-
-
 @contextmanager
 def ticket_worktree(repo_root: Path, issue: str, *, require_branch: bool = False) -> Iterator[Path]:
     """Yield the directory a ticket runs in.
 
     Runs in place when repo_root already is a linked worktree (fly) or has no commit to branch
     off. Otherwise it creates a worktree, copies the git-ignored local.toml into it and removes
-    it afterwards. `require_branch` refuses a ticket that has no branch yet.
+    it on success. `require_branch` refuses a ticket that has no branch yet.
     """
     if (
         _is_linked_worktree(repo_root)
@@ -63,11 +61,26 @@ def ticket_worktree(repo_root: Path, issue: str, *, require_branch: bool = False
     if require_branch and _git(wt_dir, "symbolic-ref", "--quiet", "HEAD").returncode != 0:
         cleanup_ticket_worktree(repo_root, wt_dir, force=True)
         raise WorktreeError(f"ticket branch ticket/gh-{issue} does not exist locally or on origin.")
+    succeeded = False
     try:
         with _worktree_profile(repo_root, wt_dir):
             yield wt_dir
+        succeeded = True
     finally:
-        _finish(repo_root, wt_dir)
+        finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
+
+
+@contextmanager
+def committed_worktree(repo_root: Path, sha: str, *, prefix: str) -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=worktree_base_dir()) as temp_dir:
+        wt_dir = Path(temp_dir) / "worktree"
+        result = _git(repo_root, "worktree", "add", "--detach", str(wt_dir), sha)
+        if result.returncode:
+            raise WorktreeError(f"Cannot check out {sha}: {result.stderr.strip()}")
+        try:
+            yield wt_dir
+        finally:
+            cleanup_ticket_worktree(repo_root, wt_dir, force=True)
 
 
 @contextmanager
@@ -77,16 +90,11 @@ def review_worktree(repo_root: Path, branch: str, sha: str) -> Iterator[Path]:
         result = _git(repo_root, "fetch", "--quiet", "origin", branch)
         if result.returncode:
             raise WorktreeError(f"Cannot fetch {branch} for review: {result.stderr.strip()}")
-    with tempfile.TemporaryDirectory(prefix="leitwerk-review-") as temp_dir:
-        wt_dir = Path(temp_dir) / "worktree"
-        result = _git(repo_root, "worktree", "add", "--detach", str(wt_dir), sha)
-        if result.returncode:
-            raise WorktreeError(f"Cannot check out {sha} for review: {result.stderr.strip()}")
-        try:
-            with _worktree_profile(repo_root, wt_dir):
-                yield wt_dir
-        finally:
-            cleanup_ticket_worktree(repo_root, wt_dir, force=True)
+    with (
+        committed_worktree(repo_root, sha, prefix="leitwerk-review-") as wt_dir,
+        _worktree_profile(repo_root, wt_dir),
+    ):
+        yield wt_dir
 
 
 @contextmanager

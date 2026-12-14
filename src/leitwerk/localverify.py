@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,6 +56,7 @@ def run_local_verify(
     max_fix_rounds: int,
     request_fix: Callable[[str, str, int], None],
     check: CheckRunner = run_implementation_checks,
+    checkout: Callable[[], AbstractContextManager[Path]] | None = None,
 ) -> LocalVerifyResult:
     """Run the container checks; on red let `request_fix(excerpt, stage, round_no)` repair.
 
@@ -66,13 +68,15 @@ def run_local_verify(
     while True:
         build_now, build_next = build_next, False
         try:
-            report = check(
-                root,
-                stages=CI_STAGES,
-                in_container=True,
-                capture_output=True,
-                build_image=build_now,
-            )
+            with checkout() if checkout else nullcontext(root) as check_root:
+                report = check(
+                    check_root,
+                    stages=CI_STAGES,
+                    in_container=True,
+                    capture_output=True,
+                    build_image=build_now,
+                    cache_cargo=True,
+                )
         except (RuntimeError, OSError) as exc:
             return _unavailable(f"container checks unavailable: {exc}", rounds)
         if report.skipped:

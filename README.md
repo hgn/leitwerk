@@ -434,7 +434,9 @@ Where `leitwerk fitness` runs automatically:
 
 ### Local verify gate in the ticket flow
 
-After the implementer and before any push, PR update or review, `leitwerk ticket` runs the same container checks as CI (`leitwerk implementation-check --in-container`) on the host. If they fail, the implementer gets a short excerpt of the log, never the whole log: the error lines with a few lines of context, then the last 40 lines, at most about 4 KB. Up to two fix rounds run. If the checks are still red, the run stops with `HALT` (exit code 2) and names the failing stage. Nothing broken is pushed and the reviewer does not start. A green result shows as `Local verify` in the PR body. The gate is skipped with a notice when no container runtime or no implementation commands exist. Configure it in `.leitwerk/config/budgets.toml`:
+After each implementer round, `leitwerk ticket` commits changes in the role's writable paths, including new files Git does not ignore. Local verify runs the CI container checks on a clean checkout of that commit. Cargo builds use a shared per-repository target cache under `${XDG_CACHE_HOME:-$HOME/.cache}/leitwerk/cargo-target`.
+
+If a check fails, the implementer gets up to about 4 KB of error context and log tail. By default, up to two fix rounds can produce new commits for verification. If the checks stay red, the run halts with exit code 2 and names the failing stage. The stopped-run path can save the work to a draft PR. A passing result appears as `Local verify` in the PR body, and Leitwerk pushes the commit it checked. The gate prints a notice when no container runtime or implementation commands are available. Configure the gate in `.leitwerk/config/budgets.toml`.
 
 ```toml
 [local_verify]
@@ -500,7 +502,7 @@ Out of the box, Leitwerk starts at Flight Level **`manual`**. Nothing runs on it
 | **`fleet`** | Parallel autopilot (`leitwerk fly`): runs independent tickets concurrently in isolated `git worktrees` | `max_parallel` (default `2`, up to `8`) | On | Larger baselines with multiple independent modules |
 
 ### Operational Effects and Built-in Safety Guardrails
-- **Isolated `git worktrees`:** Each worker runs inside its own detached temporary `git worktree` and cleans it up on exit. Your main working directory is never left dirty.
+- **Isolated `git worktrees`:** Each worker runs in its own worktree. Successful runs clean it up and halted runs print the path to the saved checkout.
 - **Dependency ordering:** A ticket is only eligible once every dependency listed under `### Dependencies` is closed.
 - **Automatic `allowed_paths` disjointness (`check_path_disjoint = true`):** In `fleet` mode, two independent tickets still run sequentially if their write paths overlap (or if either ticket leaves paths unspecified), preventing merge conflicts.
 - **Cross-process OAuth lock and serialized reviews:** Parallel workers coordinate OAuth credential persistence via `fcntl.flock` under `~/.local/share/leitwerk/locks/`. By default (`max_concurrent_reviews = 1`), Claude `reviewer` calls serialize cleanly while Gemini `planner` and `implementer` runs execute in parallel.
@@ -520,6 +522,8 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 ```
 
 `leitwerk ticket`, `leitwerk decide` and `leitwerk fly` run every ticket in its own git worktree (any runtime), based on `ticket/gh-N` when it exists and otherwise on `origin/main`. The main checkout is never switched. Commit changes to `.leitwerk/config` first: the worktree sees only committed files, plus a copy of `.leitwerk/local.toml`.
+
+Worktrees default to `${XDG_CACHE_HOME:-$HOME/.cache}/leitwerk/worktrees`. Set `LEITWERK_WORKTREE_DIR` to choose another base directory. To resume a halted ticket from its saved checkout, pass the printed path with `--repo-root`.
 
 ---
 

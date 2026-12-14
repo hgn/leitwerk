@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from leitwerk.cache import worktree_base_dir
 from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.gitcommit import commit_env, git_commit, off_hours_enabled, unsaved_work
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
@@ -542,7 +543,9 @@ def checkout_ticket_worktree(
     branch = f"ticket/gh-{issue_number}"
     git = ["git", "-C", str(repo_root)]
     subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
-    wt_dir = Path(tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-"))
+    wt_dir = Path(
+        tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-", dir=worktree_base_dir())
+    )
     if _ref_exists(repo_root, f"refs/heads/{branch}"):
         add = ["worktree", "add", str(wt_dir), branch]
     elif _ref_exists(repo_root, f"refs/remotes/origin/{branch}"):
@@ -613,11 +616,30 @@ def cleanup_ticket_worktree(repo_root: Path, wt_dir: Path, *, force: bool = Fals
             file=sys.stderr,
         )
         return False
-    subprocess.run(
+    result = subprocess.run(
         ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
         capture_output=True,
         text=True,
         check=False,
     )
-    shutil.rmtree(wt_dir, ignore_errors=True)
+    if result.returncode:
+        print(
+            f"WARNING: could not remove worktree {wt_dir}: {result.stderr.strip()}", file=sys.stderr
+        )
+        return False
     return True
+
+
+def finish_ticket_worktree(repo_root: Path, wt_dir: Path, *, succeeded: bool) -> None:
+    if not succeeded:
+        print(f"Keeping worktree {wt_dir}. Resume the ticket from this checkout.", file=sys.stderr)
+        return
+    git = ["git", "-C", str(wt_dir)]
+    branch = subprocess.run(
+        [*git, "symbolic-ref", "--quiet", "HEAD"], capture_output=True, check=False
+    )
+    status = subprocess.run(
+        [*git, "status", "--porcelain", "--untracked-files=all"], capture_output=True, check=False
+    )
+    clean_branch = branch.returncode == status.returncode == 0 and not status.stdout
+    cleanup_ticket_worktree(repo_root, wt_dir, force=clean_branch)

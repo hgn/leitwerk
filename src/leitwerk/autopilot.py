@@ -15,7 +15,7 @@ from leitwerk.config import factory_state_dir, load_budgets_config
 from leitwerk.github import fetch_issue_ownership, get_authenticated_login
 from leitwerk.modelprofile import subprocess_env
 from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
-from leitwerk.podman import checkout_ticket_worktree, cleanup_ticket_worktree
+from leitwerk.podman import checkout_ticket_worktree, finish_ticket_worktree
 from leitwerk.workmode import get_work_mode
 
 
@@ -579,10 +579,13 @@ def run_autopilot(
             if not use_worktrees:
                 return worker(repo_root, ticket, flight.auto_merge)
             wt_dir = checkout_ticket_worktree(repo_root, ticket.number, base_ref=ref)
+            succeeded = False
             try:
-                return worker(wt_dir, ticket, flight.auto_merge)
+                outcome = worker(wt_dir, ticket, flight.auto_merge)
+                succeeded = outcome.exit_code == 0
+                return outcome
             finally:
-                cleanup_ticket_worktree(repo_root, wt_dir)
+                finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
 
         with ThreadPoolExecutor(max_workers=len(batch)) as pool:
             batch_outcomes = list(pool.map(_exec_one, batch))
