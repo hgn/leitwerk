@@ -1430,6 +1430,11 @@ def test_bwrap_command_builder_and_live_kernel_isolation(
             kr_cmd = build_bwrap_command(card, staged_keyring, ["true"])
             assert "DBUS_SESSION_BUS_ADDRESS" in kr_cmd
             assert "/tmp/leitwerk-runtime" in kr_cmd
+            dir_at = kr_cmd.index("--dir", kr_cmd.index("XDG_RUNTIME_DIR"))
+            assert kr_cmd[dir_at + 1] == "/tmp/leitwerk-runtime"
+            assert (
+                dir_at < kr_cmd.index("dbus-run-session") if "dbus-run-session" in kr_cmd else True
+            )
             if shutil.which("dbus-run-session") and shutil.which("gnome-keyring-daemon"):
                 assert any("gnome-keyring-daemon --unlock" in part for part in kr_cmd)
     finally:

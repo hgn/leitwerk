@@ -232,6 +232,8 @@ def build_bwrap_command(
     if staged.start_keyring:
         cmd.extend(["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"])
         cmd.extend(["--setenv", "XDG_RUNTIME_DIR", "/tmp/leitwerk-runtime"])
+        # dbus-run-session needs the directory before the unlock script could create it.
+        cmd.extend(["--perms", "0700", "--dir", "/tmp/leitwerk-runtime"])
     for key, val in (extra_env or {}).items():
         cmd.extend(["--setenv", key, val])
 
