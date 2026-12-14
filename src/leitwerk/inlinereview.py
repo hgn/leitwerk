@@ -194,6 +194,7 @@ def publish_review(
         _warn(f"inline review skipped, PR diff unavailable: {diff.stderr.strip()[:200]}")
         return payload
     inline, outside = split_findings(findings, diff_lines(diff.stdout))
+    review_url = ""
     open_threads = _open_threads(root, number)
     current = {finding_key(f) for f in findings}
     for key, thread_id in sorted(open_threads.items()):
@@ -215,11 +216,15 @@ def publish_review(
             review["commit_id"] = sha
         endpoint = f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews"
         args = ["api", "--method", "POST", endpoint, "--input", "-"]
-        if _gh_json(root, args, input_text=json.dumps(review)) is None and fresh:
+        posted = _gh_json(root, args, input_text=json.dumps(review))
+        if posted is None and fresh:
             # One bad comment sinks the whole review, so say it all in the body instead.
             review.update(
                 comments=[],
                 body=_review_body(note, outside, [format_finding(f) for f, _p, _n in fresh]),
             )
-            _gh_json(root, args, input_text=json.dumps(review))
-    return downgrade(payload, outside)
+            posted = _gh_json(root, args, input_text=json.dumps(review))
+        if isinstance(posted, dict) and posted.get("html_url"):
+            review_url = str(posted["html_url"])
+    result = downgrade(payload, outside)
+    return {**result, "review_url": review_url} if review_url else result

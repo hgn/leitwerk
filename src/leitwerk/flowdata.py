@@ -34,6 +34,9 @@ class Run:
     round: int  # how often this role ran before in the same stream, plus one
     estimated: bool  # start and end derived from the record timestamp, not recorded
     effort: str = ""  # empty for records written before 0.19
+    sha: str = ""  # commit the step pushed
+    url: str = ""  # most specific recorded GitHub URL, for example a review
+    pr_url: str = ""  # pull request of the ticket run
 
     @property
     def spec(self) -> str:
@@ -86,6 +89,9 @@ def _record_runs(index: int, record: TicketRunMetric) -> list[tuple[datetime, in
                 0,
                 estimated,
                 step.effort,
+                step.sha,
+                step.url,
+                record.pr_url,
             ),
         )
         for number, (step, (start, end, estimated)) in enumerate(

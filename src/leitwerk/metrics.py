@@ -45,6 +45,10 @@ class StepMetric:
     ended_at: str = ""
     # Empty when unknown: lines written before 0.19 did not store the effort.
     effort: str = ""
+    # Where the step led on GitHub: the commit it pushed and, for a reviewer, its review URL.
+    # Empty for lines written before 0.19.5.
+    sha: str = ""
+    url: str = ""
 
     def __post_init__(self) -> None:
         """Map aliases and Gemini effort suffixes, so old and new steps group together."""
@@ -127,6 +131,8 @@ class TicketRunMetric:
                     "cache_creation_tokens": s.cache_creation_tokens,
                     "cost_usd": round(s.cost_usd, 6),
                     "ended_at": s.ended_at,
+                    "sha": s.sha,
+                    "url": s.url,
                 }
                 for s in self.steps
             ],
@@ -150,6 +156,8 @@ class TicketRunMetric:
                 cache_creation_tokens=int(item.get("cache_creation_tokens", 0)),
                 cache_tracked="cached_input_tokens" in item,
                 ended_at=str(item.get("ended_at", "")),
+                sha=str(item.get("sha", "")),
+                url=str(item.get("url", "")),
             )
             for item in raw_steps
             if isinstance(item, dict)
