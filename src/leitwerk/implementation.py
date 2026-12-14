@@ -59,6 +59,10 @@ class ImplementationCheckReport:
     output: str = ""  # combined stdout and stderr, only filled with capture_output
 
 
+class ContainerRuntimeUnavailableError(RuntimeError):
+    """No requested container runtime is available."""
+
+
 def resolve_container_runtime(preferred: str = "auto") -> str | None:
     candidates = ("podman", "docker") if preferred == "auto" else (preferred,)
     for tool in candidates:
@@ -99,7 +103,7 @@ def build_layered_images(
     rt = resolve_container_runtime(runtime)
     if rt is None:
         msg = f"Container runtime '{runtime}' is not available (checked podman/docker)."
-        raise RuntimeError(msg)
+        raise ContainerRuntimeUnavailableError(msg)
 
     state_dir = factory_state_dir(repo_root)
     containers_dir = state_dir / "containers"
@@ -250,7 +254,7 @@ def run_implementation_checks(
             f"Container runtime '{runtime}' is not available "
             "for --in-container implementation checks."
         )
-        raise RuntimeError(msg)
+        raise ContainerRuntimeUnavailableError(msg)
 
     notes: list[str] = []
     if build_image:

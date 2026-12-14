@@ -878,6 +878,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
     pr_updates: list[tuple[str, str]] = []
     pr_comments: list[tuple[str, str]] = []
 
+    _patch_ticket_verify_pass(monkeypatch)
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
     monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
@@ -1289,6 +1290,7 @@ def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: P
 
     def fake_halted_worker(wt_dir: Path, ticket: SliceTicket, _auto_merge: bool) -> WorkerOutcome:
         halted_worktrees.append(wt_dir)
+        commit_ticket_branch(wt_dir, issue_number=ticket.number, issue_title=ticket.title)
         return WorkerOutcome(ticket.number, ticket.title, 2, 0.1, "halt")
 
     rep_halt = run_autopilot(
@@ -1302,6 +1304,17 @@ def test_autopilot_fleet_parallel_worktrees_and_pause_halt_rules(demo_project: P
     assert rep_halt.exit_code == 2
     assert len(halted_worktrees) == 2
     assert all(wt.is_dir() for wt in halted_worktrees)
+
+    seen_worktrees.clear()
+    resumed = run_autopilot(
+        demo_project,
+        once=True,
+        fetch_tickets_fn=lambda _r, _m: sample,
+        run_ticket_fn=fake_ok_worker,
+    )
+    assert resumed.exit_code == 0
+    assert set(seen_worktrees) == set(halted_worktrees)
+    assert all(not wt.exists() for wt in halted_worktrees)
 
 
 def test_runtime_cli_and_config_switching(demo_project: Path) -> None:
@@ -3527,6 +3540,7 @@ def test_ticket_approves_with_nonblocking_findings_without_looping(
 ) -> None:
     filed: list[tuple[str, list[dict[str, object]]]] = []
     roles_run: list[str] = []
+    _patch_ticket_verify_pass(monkeypatch)
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
     monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
@@ -3964,7 +3978,18 @@ def test_run_reviewer_prompt_includes_phase(
     assert "Project phase: pilot" in prompts[0]
 
 
-def _patch_ticket_github(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _patch_ticket_verify_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "leitwerk.cli.run_local_verify",
+        lambda *_a, **_kw: LocalVerifyResult("passed", "passed in container"),
+    )
+
+
+def _patch_ticket_github(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, mock_verify: bool = True
+) -> None:
+    if mock_verify:
+        _patch_ticket_verify_pass(monkeypatch)
     monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
     monkeypatch.setattr("leitwerk.cli.sync_status_issue", lambda _r, _md: "https://kpi")
     monkeypatch.setattr("leitwerk.cli.run_ticket_gate", lambda _r: GateResult("ticket", True, []))
@@ -5904,7 +5929,7 @@ def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
     (root / "implementation/app.rs").write_text("original\n", encoding="utf-8")
     _commit_all(root)
     _git(root, "push", "origin", "main")
-    _patch_ticket_github(monkeypatch, tmp_path)
+    _patch_ticket_github(monkeypatch, tmp_path, mock_verify=False)
     monkeypatch.setattr("leitwerk.cli.commit_and_open_ticket_pr", commit_and_open_ticket_pr)
     monkeypatch.setattr("leitwerk.cli.head_sha", lambda repo: _git_out(repo, "rev-parse", "HEAD"))
     monkeypatch.setattr("leitwerk.cli._file_followups", lambda *_a: None)
@@ -5980,6 +6005,57 @@ def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
     assert _git_out(root, "show", f"{first_ticket}:implementation/app.rs") == "fixed"
     assert _git_out(root, "show", f"{first_ticket}:implementation/navigation-tests.rs") == ""
     assert checked[0][1] == _git_out(root, "rev-parse", f"{first_ticket}^")
+
+
+def test_ticket_halts_and_keeps_commit_local_when_verify_checkout_fails(
+    remote_project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from leitwerk.worktree import committed_worktree
+
+    _patch_ticket_github(monkeypatch, tmp_path, mock_verify=False)
+    monkeypatch.setattr("leitwerk.cli.head_sha", lambda repo: _git_out(repo, "rev-parse", "HEAD"))
+
+    def failed_checkout(
+        repo: Path, _sha: str, *, prefix: str
+    ) -> contextlib.AbstractContextManager[Path]:
+        return committed_worktree(repo, "missing-verify-commit", prefix=prefix)
+
+    monkeypatch.setattr("leitwerk.cli.committed_worktree", failed_checkout)
+    halts: list[tuple[str, str]] = []
+    checked_out: list[Path] = []
+    monkeypatch.setattr(
+        "leitwerk.cli.mark_issue_halt",
+        lambda _r, _i, role, reason, **_kw: halts.append((role, reason)),
+    )
+
+    def unexpected_push(_root: Path, **_kw: object) -> Never:
+        pytest.fail("The ticket tried to publish a commit after verification failed")
+
+    monkeypatch.setattr("leitwerk.cli.commit_and_open_ticket_pr", unexpected_push)
+
+    def execute(
+        repo: Path, role: str, _prompt: str, **_kw: object
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        assert role in {"planner", "implementer"}
+        if role == "implementer":
+            checked_out.append(repo)
+            (repo / "implementation/pending.py").write_text("value = 1\n", encoding="utf-8")
+        return {"status": "ok", "summary": "done"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", execute)
+    result = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(remote_project)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "HALT in local verify: infrastructure error: verify checkout" in result.output
+    assert "Cannot check out missing-verify-commit" in result.output
+    [(role, reason)] = halts
+    assert role == "verify"
+    assert "infrastructure error" in reason
+    [kept] = checked_out
+    assert kept.is_dir()
+    assert _git_out(kept, "show", "HEAD:implementation/pending.py") == "value = 1"
+    assert _git_out(tmp_path / "origin.git", "branch", "--list", "ticket/gh-42") == ""
 
 
 def test_ticket_halt_after_implementer_commits_and_pushes_work(
@@ -6359,14 +6435,46 @@ def test_ticket_runs_in_a_worktree_and_leaves_the_main_checkout_alone(
     assert _git_out(root, "branch", "--show-current") == "main"
 
 
-def test_ticket_worktree_runs_in_place_inside_a_fly_worktree(remote_project: Path) -> None:
+def test_ticket_worktree_runs_in_place_inside_a_fly_worktree(
+    remote_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from leitwerk.worktree import ticket_worktree
 
     wt = checkout_ticket_worktree(remote_project, "32", base_ref="HEAD")
+    monkeypatch.setenv("LEITWERK_FLY_WORKTREE", str(wt))
     with ticket_worktree(wt, "32") as work:
         assert work == wt
     assert wt.is_dir()
     cleanup_ticket_worktree(remote_project, wt, force=True)
+
+
+@pytest.mark.parametrize("from_kept_root", [False, True])
+def test_ticket_resumes_kept_worktree_and_removes_it_on_success(
+    remote_project: Path, monkeypatch: pytest.MonkeyPatch, from_kept_root: bool
+) -> None:
+    from leitwerk.worktree import ticket_worktree
+
+    kept = checkout_ticket_worktree(remote_project, "32")
+    commit_ticket_branch(kept, issue_number="32", issue_title="Resume")
+    (kept / "pending.txt").write_text("pending\n", encoding="utf-8")
+
+    def finish_ticket(issue: str, *, repo_root: Path, **_kw: object) -> None:
+        assert repo_root == kept
+        assert (repo_root / "pending.txt").read_text(encoding="utf-8") == "pending\n"
+        commit_ticket_branch(
+            repo_root, issue_number=issue, issue_title="Resume", changed_files=["pending.txt"]
+        )
+
+    monkeypatch.setattr("leitwerk.cli._run_ticket_in", finish_ticket)
+    root = kept if from_kept_root else remote_project
+    result = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "32", "--no-github", "--repo-root", str(root)]
+    )
+    assert result.exit_code == 0, result.output
+    assert not kept.exists()
+    assert _git_out(remote_project, "show", "ticket/gh-32:pending.txt") == "pending"
+    with ticket_worktree(remote_project, "32", require_branch=True) as work:
+        assert work != kept
 
 
 def test_ticket_worktree_keeps_committed_work_and_removes_clean_tree(remote_project: Path) -> None:
@@ -6425,6 +6533,24 @@ def test_ticket_worktree_names_the_checkout_that_holds_the_branch(remote_project
         ticket_worktree(remote_project, "37"),
     ):
         pass
+
+
+@pytest.mark.parametrize("action", ["fix", "defer"])
+def test_decide_reuses_and_removes_kept_worktree(
+    remote_project: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    kept = checkout_ticket_worktree(remote_project, "5")
+    commit_ticket_branch(kept, issue_number="5", issue_title="Park for decision")
+    monkeypatch.setattr("leitwerk.cli.load_decision", lambda *_a: ("https://x/pull/9", PARKED))
+
+    def decide_in(root: Path, selected_action: str, *_args: object) -> None:
+        assert root == kept
+        assert selected_action == action
+
+    monkeypatch.setattr("leitwerk.cli._decide_in", decide_in)
+    result = _decide(remote_project, action)
+    assert result.exit_code == 0, result.output
+    assert not kept.exists()
 
 
 @pytest.fixture()

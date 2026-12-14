@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from leitwerk.config import factory_state_dir, load_budgets_config
 from leitwerk.github import fetch_issue_ownership, get_authenticated_login
 from leitwerk.modelprofile import subprocess_env
 from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
-from leitwerk.podman import checkout_ticket_worktree, finish_ticket_worktree
+from leitwerk.podman import checkout_ticket_worktree, finish_ticket_worktree, ticket_checkout_lock
 from leitwerk.workmode import get_work_mode
 
 
@@ -417,8 +418,10 @@ def _default_ticket_worker(
     if not auto_merge:
         cmd.append("--no-auto-merge")
     t0 = time.monotonic()
+    child_env = dict(os.environ if env is None else env)
+    child_env["LEITWERK_FLY_WORKTREE"] = str(worktree_dir.resolve())
     proc = subprocess.run(
-        cmd, cwd=str(worktree_dir), env=env, capture_output=True, text=True, check=False
+        cmd, cwd=str(worktree_dir), env=child_env, capture_output=True, text=True, check=False
     )
     dur = time.monotonic() - t0
     detail = _failure_reason(proc.returncode, ticket.number, proc.stderr or proc.stdout)
@@ -578,14 +581,15 @@ def run_autopilot(
         def _exec_one(ticket: SliceTicket, ref: str = base_ref) -> WorkerOutcome:
             if not use_worktrees:
                 return worker(repo_root, ticket, flight.auto_merge)
-            wt_dir = checkout_ticket_worktree(repo_root, ticket.number, base_ref=ref)
-            succeeded = False
-            try:
-                outcome = worker(wt_dir, ticket, flight.auto_merge)
-                succeeded = outcome.exit_code == 0
-                return outcome
-            finally:
-                finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
+            with ticket_checkout_lock(repo_root, ticket.number):
+                wt_dir = checkout_ticket_worktree(repo_root, ticket.number, base_ref=ref)
+                succeeded = False
+                try:
+                    outcome = worker(wt_dir, ticket, flight.auto_merge)
+                    succeeded = outcome.exit_code == 0
+                    return outcome
+                finally:
+                    finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
 
         with ThreadPoolExecutor(max_workers=len(batch)) as pool:
             batch_outcomes = list(pool.map(_exec_one, batch))

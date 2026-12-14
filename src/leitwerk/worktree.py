@@ -6,11 +6,12 @@ origin/main, so a stopped run resumes and tickets can run in parallel.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from leitwerk.autopilot import _refresh_base_ref
@@ -21,6 +22,8 @@ from leitwerk.podman import (
     checkout_ticket_worktree,
     cleanup_ticket_worktree,
     finish_ticket_worktree,
+    is_leitwerk_ticket_worktree,
+    ticket_checkout_lock,
 )
 
 
@@ -44,30 +47,48 @@ def _is_linked_worktree(root: Path) -> bool:
 def ticket_worktree(repo_root: Path, issue: str, *, require_branch: bool = False) -> Iterator[Path]:
     """Yield the directory a ticket runs in.
 
-    Runs in place when repo_root already is a linked worktree (fly) or has no commit to branch
-    off. Otherwise it creates a worktree, copies the git-ignored local.toml into it and removes
-    it on success. `require_branch` refuses a ticket that has no branch yet.
+    A ticket checkout is finalized by the run that owns it. Fly finalizes its child checkout
+    in the parent process. Other linked worktrees and unborn repositories run in place.
     """
-    if (
-        _is_linked_worktree(repo_root)
-        or _git(repo_root, "rev-parse", "--verify", "-q", "HEAD").returncode
-    ):
+    linked = _is_linked_worktree(repo_root)
+    if linked:
+        branch = _git(repo_root, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
+        owned = is_leitwerk_ticket_worktree(repo_root, issue) and branch in {
+            "",
+            f"refs/heads/ticket/gh-{issue}",
+        }
+        if not owned or os.environ.get("LEITWERK_FLY_WORKTREE") == str(repo_root):
+            yield repo_root
+            return
+    elif _git(repo_root, "rev-parse", "--verify", "-q", "HEAD").returncode:
         yield repo_root
         return
-    try:
-        wt_dir = checkout_ticket_worktree(repo_root, issue, base_ref=_refresh_base_ref(repo_root))
-    except RuntimeError as exc:
-        raise WorktreeError(str(exc)) from None
-    if require_branch and _git(wt_dir, "symbolic-ref", "--quiet", "HEAD").returncode != 0:
-        cleanup_ticket_worktree(repo_root, wt_dir, force=True)
-        raise WorktreeError(f"ticket branch ticket/gh-{issue} does not exist locally or on origin.")
-    succeeded = False
-    try:
-        with _worktree_profile(repo_root, wt_dir):
-            yield wt_dir
-        succeeded = True
-    finally:
-        finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
+    with ticket_checkout_lock(repo_root, issue):
+        if linked:
+            if not repo_root.is_dir():
+                raise WorktreeError(f"Ticket worktree {repo_root} was removed by another run.")
+            if require_branch and not branch:
+                raise WorktreeError(f"ticket branch ticket/gh-{issue} is not checked out.")
+            wt_dir = repo_root
+        else:
+            try:
+                wt_dir = checkout_ticket_worktree(
+                    repo_root, issue, base_ref=_refresh_base_ref(repo_root)
+                )
+            except RuntimeError as exc:
+                raise WorktreeError(str(exc)) from None
+            if require_branch and _git(wt_dir, "symbolic-ref", "--quiet", "HEAD").returncode:
+                cleanup_ticket_worktree(repo_root, wt_dir, force=True)
+                raise WorktreeError(
+                    f"ticket branch ticket/gh-{issue} does not exist locally or on origin."
+                )
+        succeeded = False
+        try:
+            with nullcontext() if linked else _worktree_profile(repo_root, wt_dir):
+                yield wt_dir
+            succeeded = True
+        finally:
+            finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
 
 
 @contextmanager

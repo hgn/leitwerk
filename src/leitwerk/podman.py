@@ -528,18 +528,61 @@ def _ref_exists(repo_root: Path, ref: str) -> bool:
     return proc.returncode == 0
 
 
+def is_leitwerk_ticket_worktree(path: Path, issue_number: str) -> bool:
+    path = path.resolve()
+    return path.parent == worktree_base_dir().resolve() and path.name.startswith(
+        f"leitwerk-ticket-{issue_number}-"
+    )
+
+
+def _existing_ticket_worktree(repo_root: Path, issue_number: str) -> Path | None:
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "list", "--porcelain", "-z"],
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=True,
+    )
+    branch = f"branch refs/heads/ticket/gh-{issue_number}"
+    for entry in result.stdout.split("\0\0"):
+        first, *fields = entry.split("\0")
+        if first.startswith("worktree ") and branch in fields:
+            path = Path(first.removeprefix("worktree "))
+            if is_leitwerk_ticket_worktree(path, issue_number) and (path / ".git").is_file():
+                return path
+    return None
+
+
+@contextmanager
+def ticket_checkout_lock(repo_root: Path, issue_number: str) -> Iterator[None]:
+    # All checkouts of the repository share the lock, including explicit resumes.
+    result = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    common_dir = Path(result.stdout.removesuffix("\n"))
+    lock_name = f"gh-{issue_number.replace('/', '%2F')}.lock"
+    with file_lock(common_dir / "leitwerk-locks" / lock_name):
+        yield
+
+
 def checkout_ticket_worktree(
     repo_root: Path,
     issue_number: str,
     *,
     base_ref: str = "HEAD",
 ) -> Path:
-    """Create an isolated git worktree so parallel fleet tickets never collide.
+    """Reuse a ticket checkout or create an isolated git worktree.
 
     A fresh ticket gets a detached worktree on base_ref. When the ticket branch already exists
     (locally or on origin), for example after a halted run, the worktree continues from that
     branch and merges base_ref into it, so earlier work is never started over.
     """
+    existing = _existing_ticket_worktree(repo_root, issue_number)
+    if existing is not None:
+        return existing
     branch = f"ticket/gh-{issue_number}"
     git = ["git", "-C", str(repo_root)]
     subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)

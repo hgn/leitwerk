@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from leitwerk.implementation import (
     CI_STAGES,
+    ContainerRuntimeUnavailableError,
     ImplementationCheckReport,
     collect_implementation_steps,
     run_implementation_checks,
@@ -31,7 +32,7 @@ def _unavailable(reason: str, rounds: int) -> LocalVerifyResult:
 
 @dataclass(frozen=True)
 class LocalVerifyResult:
-    status: str  # "passed", "skipped" or "failed"
+    status: str  # "passed", "skipped", "failed" or "error" (infrastructure)
     detail: str  # one line for the PR evidence and the halt message
     stage: str = ""
     excerpt: str = ""
@@ -68,7 +69,11 @@ def run_local_verify(
     while True:
         build_now, build_next = build_next, False
         try:
-            with checkout() if checkout else nullcontext(root) as check_root:
+            with ExitStack() as stack:
+                try:
+                    check_root = stack.enter_context(checkout() if checkout else nullcontext(root))
+                except (RuntimeError, OSError) as exc:
+                    return _infrastructure_error(f"verify checkout: {exc}", rounds)
                 report = check(
                     check_root,
                     stages=CI_STAGES,
@@ -77,8 +82,10 @@ def run_local_verify(
                     build_image=build_now,
                     cache_cargo=True,
                 )
-        except (RuntimeError, OSError) as exc:
+        except ContainerRuntimeUnavailableError as exc:
             return _unavailable(f"container checks unavailable: {exc}", rounds)
+        except (RuntimeError, OSError, ValueError) as exc:
+            return _infrastructure_error(f"container checks could not run: {exc}", rounds)
         if report.skipped:
             return _unavailable("no implementation commands configured", rounds)
         if report.ok:
@@ -97,7 +104,7 @@ def run_local_verify(
                 continue
             lines = [ln.strip() for ln in report.output.splitlines() if ln.strip()]
             reason = lines[-1][:160] if lines else f"exit code {code}"
-            return _unavailable(f"container did not run the checks: {reason}", rounds)
+            return _infrastructure_error(f"container did not run the checks: {reason}", rounds)
         excerpt = build_excerpt(report.output, deny_warnings=_denies_warnings(root))
         if rounds >= max_fix_rounds:
             detail = f"failed at stage '{stage}' after {rounds} fix round(s)"
@@ -105,3 +112,7 @@ def run_local_verify(
         rounds += 1
         print(f"Local verify failed at stage '{stage}'; fix round {rounds}.", file=sys.stderr)
         request_fix(excerpt, stage, rounds)
+
+
+def _infrastructure_error(reason: str, rounds: int) -> LocalVerifyResult:
+    return LocalVerifyResult("error", f"infrastructure error: {reason}", fix_rounds=rounds)

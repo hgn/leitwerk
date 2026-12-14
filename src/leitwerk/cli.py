@@ -1816,6 +1816,7 @@ class _TicketProgress:
     reason: str = ""
     title: str = ""
     commit_sha: str | None = None
+    verify_infrastructure_error: bool = False
     steps: list[JournalStep] = field(default_factory=list)
     files: set[str] = field(default_factory=set)
 
@@ -1886,7 +1887,11 @@ def _run_ticket_in(
         )
     except Exception as exc:
         # typer.Exit is a RuntimeError too; exit code 0 is a normal end.
-        if not dry_run and getattr(exc, "exit_code", 1) != 0:
+        if (
+            not dry_run
+            and not prog.verify_infrastructure_error
+            and getattr(exc, "exit_code", 1) != 0
+        ):
             _preserve_ticket_work(
                 _root(repo_root), issue, prog, no_github=no_github, fallback_reason=str(exc)
             )
@@ -2409,11 +2414,11 @@ def _ticket_steps(
             )
             verify_note = verify.detail
             tracked_files = sorted(all_changed)
-            if verify.status == "failed":
-                reason = (
-                    f"local verify failed at stage '{verify.stage}' ({verify.detail}):\n"
-                    f"{verify.excerpt}"
-                )
+            if verify.status in {"failed", "error"}:
+                prog.verify_infrastructure_error = verify.status == "error"
+                reason = verify.detail
+                if verify.stage:
+                    reason = f"stage '{verify.stage}' ({reason}):\n{verify.excerpt}"
                 prog.reason = reason
                 if not no_github:
                     journal_md = format_execution_journal(
@@ -2427,7 +2432,7 @@ def _ticket_steps(
                     )
                     mark_issue_halt(root, issue, "verify", reason, journal_md=journal_md)
                 record_kpi("halt", attempt)
-                typer.echo(f"HALT in local verify (stage {verify.stage}): {reason}", err=True)
+                typer.echo(f"HALT in local verify: {reason}", err=True)
                 raise typer.Exit(code=2)
 
         prog.step = "fitness"
@@ -2804,7 +2809,7 @@ def _decide_in(
         except RuntimeError as exc:
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
-        _run_ticket(
+        _run_ticket_in(
             issue,
             dry_run=False,
             no_github=False,
