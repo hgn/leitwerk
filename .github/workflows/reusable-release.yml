@@ -83,12 +83,37 @@ jobs:
           name: exit-gate-evidence-${{ inputs.release_tag }}
           path: evidence/
 
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # Only when [implementation.security].sbom is configured. A configured SBOM that cannot be
+      # produced fails the release on purpose.
+      - name: Generate SBOM
+        id: sbom
+        run: |
+          LEITWERK=(uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" leitwerk)
+          rc=0
+          "${LEITWERK[@]}" security enabled sbom --repo-root "$GITHUB_WORKSPACE" || rc=$?
+          if [ "$rc" = 0 ]; then
+            "${LEITWERK[@]}" security sbom --in-container --build --runtime docker \
+              --repo-root "$GITHUB_WORKSPACE"
+            echo "file=$("${LEITWERK[@]}" security sbom-file --repo-root "$GITHUB_WORKSPACE")" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" != 1 ]; then
+            echo "::error::implementation.toml is broken, cannot read the SBOM config"
+            exit 1
+          fi
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SBOM_FILE: ${{ steps.sbom.outputs.file }}
         run: |
+          assets=(evidence/evidence.json evidence/feature-list.json)
+          if [ -n "$SBOM_FILE" ]; then
+            assets+=("$SBOM_FILE")
+          fi
           gh release create "${{ inputs.release_tag }}" \
-            evidence/evidence.json \
-            evidence/feature-list.json \
+            "${assets[@]}" \
             --title "Release ${{ inputs.release_tag }} (${{ inputs.milestone }})" \
             --notes "Approved after Exit Gate and human sign-off."

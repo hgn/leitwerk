@@ -49,3 +49,28 @@ jobs:
             --label "type:defect,severity:escape,status:open" \
             --body "Automated nightly no-AI audit failed in run ${{ github.run_id }}. Run escape analysis and regression test."
           exit 1
+
+      - name: Check advisory scan config
+        id: advisories-cfg
+        if: always()
+        run: |
+          rc=0
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk security enabled advisories --repo-root "$GITHUB_WORKSPACE" || rc=$?
+          if [ "$rc" = 0 ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" != 1 ]; then
+            echo "::warning::advisory scan skipped: implementation.toml is broken"
+          fi
+
+      # Runs in the project toolchain container, like implementation-check. A non-zero exit of
+      # the project command is a finding: it opens or updates one issue labeled `security`.
+      - name: Run advisory scan and report findings as one issue
+        if: always() && steps.advisories-cfg.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk security advisories --in-container --build --runtime docker \
+            --repo-root "$GITHUB_WORKSPACE"

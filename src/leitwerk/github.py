@@ -43,6 +43,7 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("role:implementer", "c5def5", "PR opened by implementer role"),
     ("severity:escape", "d93f0b", "Escaped defect; escape analysis required"),
     ("ratchet:human-override", "f9d0c4", "Approved human ratchet baseline override"),
+    ("security", "d93f0b", "Security advisory finding from the nightly scan"),
 )
 
 

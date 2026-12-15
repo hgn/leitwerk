@@ -14,16 +14,26 @@ on:
         type: string
         default: sha1
 
+# pull-requests: write is for the sticky report comment, actions: read for the baseline artifact.
+# A caller can only pass on what it grants itself, so the managed ci.yml grants the same.
 permissions:
   contents: read
+  pull-requests: write
+  actions: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      LEITWERK_SPEC: git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}
+      REPORT_DIR: ${{ runner.temp }}/leitwerk-report
     steps:
       - uses: actions/checkout@v4
         env:
           GIT_DEFAULT_HASH: ${{ inputs.git_hash }}
+        with:
+          # The PR report needs the merge base with the target branch.
+          fetch-depth: 0
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -47,3 +57,78 @@ jobs:
         run: |
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
             leitwerk implementation-check --in-container --build --runtime docker --repo-root "$GITHUB_WORKSPACE"
+
+      # The report only reads files the project's own test step wrote into the workspace. The
+      # container mounts the repository read-write at /workspace, so they are visible here.
+      - name: Check PR report config
+        id: report-cfg
+        continue-on-error: true
+        run: |
+          rc=0
+          uvx --from "$LEITWERK_SPEC" leitwerk report enabled --repo-root "$GITHUB_WORKSPACE" || rc=$?
+          if [ "$rc" = 0 ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" != 1 ]; then
+            echo "::warning::PR report skipped: implementation.toml is broken (see log above)"
+          fi
+
+      - name: Install tokei for code line counts
+        if: steps.report-cfg.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sudo apt-get install -y --no-install-recommends tokei
+
+      - name: Fetch baseline report from the target branch
+        if: steps.report-cfg.outputs.enabled == 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          uvx --from "$LEITWERK_SPEC" leitwerk report baseline \
+            --out "$REPORT_DIR/baseline.json" --branch "${{ github.base_ref }}" \
+            --repo-root "$GITHUB_WORKSPACE" || echo "No baseline report yet, deltas are left out."
+
+      - name: Build PR report
+        id: report
+        if: steps.report-cfg.outputs.enabled == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p "$REPORT_DIR"
+          args=()
+          if [ -f "$REPORT_DIR/baseline.json" ]; then
+            args+=(--baseline "$REPORT_DIR/baseline.json")
+          fi
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            args+=(--base-ref "origin/${{ github.base_ref }}" --baseline-label "${{ github.base_ref }}")
+          fi
+          if uvx --from "$LEITWERK_SPEC" leitwerk report build --repo-root "$GITHUB_WORKSPACE" \
+              --out-json "$REPORT_DIR/report.json" --out-md "$REPORT_DIR/report.md" "${args[@]}"; then
+            cat "$REPORT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::PR report could not be built (see log above)"
+          fi
+
+      - name: Upload report as the baseline for later pull requests
+        if: >-
+          steps.report.outputs.built == 'true' && github.event_name == 'push'
+          && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: leitwerk-report
+          path: ${{ runner.temp }}/leitwerk-report/report.json
+          retention-days: 90
+
+      - name: Create or update the PR report comment
+        if: steps.report.outputs.built == 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          uvx --from "$LEITWERK_SPEC" leitwerk report comment \
+            --pr "${{ github.event.pull_request.number }}" --body-file "$REPORT_DIR/report.md" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            || echo "::warning::PR report comment not written (fork PR or missing permission?)"

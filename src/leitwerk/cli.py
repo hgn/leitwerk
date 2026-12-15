@@ -154,6 +154,7 @@ from leitwerk.podman import (
 )
 from leitwerk.progress import ProgressReporter
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
+from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import stage_review_context
 from leitwerk.runtime import (
     build_runtime_plan,
@@ -197,6 +198,8 @@ gate_app = typer.Typer(help="Deterministic gates (entry, ticket, exit).")
 ratchet_app = typer.Typer(help="Metric ratchet baseline (check, update).")
 app.add_typer(gate_app, name="gate")
 app.add_typer(ratchet_app, name="ratchet")
+app.add_typer(report_app, name="report")
+app.add_typer(security_app, name="security")
 
 
 def _root(repo_root: Path | None) -> Path:

@@ -513,6 +513,31 @@ component_test = [["cargo", "test", "--test", "component"]]
 - GitHub Actions (`reusable-ci.yml`) runs the exact same `leitwerk implementation-check --in-container --build --runtime docker` automatically once commands are configured (and skips in < 1 second while `[commands]` is still empty).
 - Heavy build and dependency trees (`node_modules`, `target`, `.venv`, `.gradle`, `.next`, `CMakeFiles`, etc.) are excluded automatically during staging, change hashing, host apply, `leitwerk fitness`, and `leitwerk validate`.
 
+### PR Quality Report, Advisories and SBOM
+
+Leitwerk can post one compact quality report per pull request and run two security hooks. Everything is off until the project names files or commands in `implementation.toml`. Leitwerk knows no language: the project's own test step writes the files, Leitwerk only reads them.
+
+```toml
+[implementation.report]                 # all keys optional
+lcov = "out/lcov.info"                  # line coverage, written by your unit_test command
+junit = ["out/junit.xml"]               # test results, optional
+metrics = "out/metrics.json"            # optional KPIs: [{"name": "Release binary", "value": 48.1, "unit": "MB", "group": "optional"}]
+group_by = [{ name = "core", path = "implementation/crates/core/" }]   # default: one group "all"
+loc_paths = ["implementation"]          # what tokei counts; skipped with a note when tokei is missing
+test_globs = ["**/tests/**", "**/*_test.*"]   # splits test from code lines, also in the change share
+
+[implementation.security]
+advisories = ["tool", "args"]           # nightly; a non-zero exit is a finding
+sbom = ["tool", "args"]                 # release; must write sbom_file
+sbom_file = "out/sbom.json"
+```
+
+- Configure the `unit_test` command so one test run emits the lcov and JUnit files. The report never runs tests again. `implementation-check --in-container` mounts the repository read-write at `/workspace`, so files written under the repository are visible to the host steps that follow.
+- `leitwerk report build --repo-root R --out-json report.json --out-md report.md [--baseline old.json]` writes the report. Cases in JUnit files are assigned to a group by their `file` attribute, or by the class name read as a path (`core::tests` becomes `core/tests`); when none match a group, tests are shown as a total only. Deltas such as `78.4 % (+0.6)` appear when a baseline is given.
+- `reusable-ci.yml` appends the report to the job summary. On pushes to `main` it uploads `report.json` as the artifact `leitwerk-report` (90 days). On pull requests it downloads the newest one as baseline and creates or updates one comment marked `<!-- leitwerk:pr-report -->`. Report steps never fail the job; a broken config only prints a warning. The workflow needs `pull-requests: write` and `actions: read`, which the managed `ci.yml` grants after `leitwerk upgrade`. Comments cannot be written on pull requests from forks.
+- `reusable-nightly.yml` runs `advisories` in the project toolchain container. A non-zero exit opens or updates one issue labeled `security` (marker `<!-- leitwerk:security-advisories -->`) with the output tail. Nothing is closed automatically.
+- `reusable-release.yml` runs `sbom` and attaches `sbom_file` to the GitHub release.
+
 ---
 
 ## 8. Flight Levels and Autopilot (`manual`, `queue`, `fleet`)
