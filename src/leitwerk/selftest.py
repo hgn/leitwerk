@@ -23,6 +23,7 @@ from leitwerk.runtime import (
     bwrap_available,
     make_writable_tree,
 )
+from leitwerk.scaffold import TEMPLATES_DIR
 from leitwerk.validate import validate_changed_paths, validate_repo
 
 
@@ -61,6 +62,12 @@ def _clone_minimal_repo(src_root: Path, dst_root: Path) -> None:
     lock_file = dst_root / "specs/baseline.lock.json"
     if lock_file.is_file():
         lock_file.unlink()
+    # The synthetic repo has no component tests or coverage, so the project's real ratchet floors
+    # would read as regressions. Start from the packaged template floors instead.
+    shutil.copy2(
+        TEMPLATES_DIR / "config/ratchet.json",
+        dst_root / state_rel / "config/ratchet.json",
+    )
 
 
 def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[SelfTestCheck]:

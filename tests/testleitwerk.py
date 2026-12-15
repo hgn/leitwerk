@@ -576,6 +576,17 @@ def test_selftest_passes_when_baseline_lock_exists(demo_project: Path) -> None:
     assert not failures, f"Selftest failed with frozen baseline lock: {failures}"
 
 
+def test_selftest_ignores_project_ratchet_floors(demo_project: Path) -> None:
+    ratchet_path = demo_project / ".leitwerk/config/ratchet.json"
+    ratchet = json.loads(ratchet_path.read_text("utf-8"))
+    ratchet["metrics"]["blind_component_requirements"]["value"] = 23.0
+    ratchet_path.write_text(json.dumps(ratchet), encoding="utf-8")
+
+    checks = run_selftest(demo_project, allow_no_podman=True)
+    failures = [c for c in checks if c.status == "FAIL"]
+    assert not failures, f"Selftest failed with a raised project ratchet: {failures}"
+
+
 def test_entry_gate_freezes_next_baseline_after_spec_change(demo_project: Path) -> None:
     (demo_project / "specs/spec.md").write_text(
         "# Spec\n\n## Open Questions\nNone.\n", encoding="utf-8"

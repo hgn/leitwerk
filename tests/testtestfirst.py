@@ -152,9 +152,12 @@ def _run_ticket(
         "leitwerk.cli.fetch_issue",
         lambda _r, n: TicketIssue(number=n, title="[SLICE] Demo", body="REQ-0001", labels=labels),
     )
-    monkeypatch.setattr(
-        "leitwerk.cli.commit_ticket_branch", lambda _r, **kw: committed.append(kw) or "b"
-    )
+
+    def fake_commit(_r: object, **kw: object) -> str:
+        committed.append(kw)
+        return "b"
+
+    monkeypatch.setattr("leitwerk.cli.commit_ticket_branch", fake_commit)
     monkeypatch.setattr("leitwerk.cli.red_check_warning", lambda _r: "WARNING: all green")
     monkeypatch.setattr(
         "leitwerk.cli.mark_issue_halt", lambda _r, _i, role, *_a, **_k: halts.append(role)
@@ -226,10 +229,11 @@ def test_ci_gate_sets_failure_status_and_exits_nonzero(
         ok = True
         stderr = ""
 
-    monkeypatch.setattr(
-        "leitwerk.cli.set_commit_status",
-        lambda _r, sha, state, desc: posted.append((sha, state, desc)) or Res(),
-    )
+    def fake_status(_r: object, sha: str, state: str, desc: str) -> Res:
+        posted.append((sha, state, desc))
+        return Res()
+
+    monkeypatch.setattr("leitwerk.cli.set_commit_status", fake_status)
     res = CliRunner().invoke(
         cli_app,
         [
