@@ -79,6 +79,7 @@ from leitwerk.mergegate import (
     ReviewGate,
     apply_protection,
     approve_by_human,
+    carry_over_merge_review,
     carry_over_review,
     default_branch,
     fetch_protection,
@@ -1022,6 +1023,13 @@ def review_status(
             "with --pr, carry over an earlier review when the own change is unchanged",
         ),
     ] = False,
+    carry_merge: Annotated[
+        bool,
+        typer.Option(
+            "--carry-merge",
+            help="With --skip-unreviewed: carry an approval over a clean merge of the base branch",
+        ),
+    ] = False,
     base: Annotated[str | None, typer.Option("--base", help="Base commit (with CI mode)")] = None,
     head: Annotated[str | None, typer.Option("--head", help="Head commit (with CI mode)")] = None,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
@@ -1042,6 +1050,11 @@ def review_status(
         if skip_unreviewed:
             outcome = mark_review_not_required(root, str(base), str(head))
             typer.echo(outcome)
+            if outcome == "required" and carry_merge:
+                merged = carry_over_merge_review(root, str(base), str(head))
+                typer.echo(merged)
+                if merged == "carried":
+                    return
             if outcome == "required" and pr:
                 typer.echo(carry_over_review(root, str(base), str(head), pr))
             return
