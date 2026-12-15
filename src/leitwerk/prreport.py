@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -82,11 +82,24 @@ def matches_any(path: str, globs: tuple[str, ...] | list[str]) -> bool:
 
 
 def normalize_path(raw: str, repo_root: Path) -> str:
-    """Repo-relative POSIX path; absolute paths outside the repo are kept as they are."""
+    """Repo-relative POSIX path.
+
+    An absolute path under the repo root is stripped. Any other absolute path (tests that ran in a
+    container with the repo mounted elsewhere, say /workspace) loses leading segments until the
+    remainder exists in the repo. Anything else is kept as it is.
+    """
     text = raw.strip().replace("\\", "/")
-    root = repo_root.resolve().as_posix().rstrip("/") + "/"
+    root_path = repo_root.resolve()
+    root = root_path.as_posix().rstrip("/") + "/"
     if text.startswith(root):
         text = text[len(root) :]
+    elif text.startswith("/"):
+        parts = [p for p in text.split("/") if p]
+        for start in range(1, len(parts)):
+            rest = "/".join(parts[start:])
+            if (root_path / rest).exists():
+                text = rest
+                break
     while text.startswith("./"):
         text = text[2:]
     return text
@@ -258,7 +271,10 @@ def build_report(
                 notes.append(f"junit file not found: {rel}")
                 continue
             try:
-                cases.extend(parse_junit(text))
+                cases.extend(
+                    replace(case, path=normalize_path(case.path, repo_root))
+                    for case in parse_junit(text)
+                )
             except ET.ParseError as exc:
                 notes.append(f"junit file unreadable: {rel} ({exc})")
         if cases:

@@ -454,3 +454,38 @@ def test_ci_template_grants_report_permissions() -> None:
     text = template.read_text(encoding="utf-8")
     assert "pull-requests: write" in text
     assert "actions: read" in text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("{root}/implementation/src/lib.rs", "implementation/src/lib.rs"),
+        ("/workspace/implementation/src/lib.rs", "implementation/src/lib.rs"),
+        ("/a/b/implementation/src/lib.rs", "implementation/src/lib.rs"),
+        ("./implementation/src/lib.rs", "implementation/src/lib.rs"),
+        ("implementation/src/lib.rs", "implementation/src/lib.rs"),
+        ("/workspace/elsewhere/other.rs", "/workspace/elsewhere/other.rs"),
+    ],
+)
+def test_normalize_path_makes_repo_relative(tmp_path: Path, raw: str, expected: str) -> None:
+    (tmp_path / "implementation" / "src").mkdir(parents=True)
+    (tmp_path / "implementation" / "src" / "lib.rs").write_text("")
+    result = prreport.normalize_path(raw.format(root=tmp_path.resolve()), tmp_path)
+    assert result == expected
+
+
+def test_junit_file_attribute_is_normalised(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "a.py").write_text("")
+    (tmp_path / "junit.xml").write_text(
+        '<testsuite><testcase classname="x" file="/workspace/tests/a.py"/></testsuite>'
+    )
+    report = prreport.build_report(
+        tmp_path,
+        ReportConfig.model_validate(
+            {"junit": ["junit.xml"], "group_by": [{"name": "t", "path": "tests"}]}
+        ),
+        project="p",
+    )
+    assert [g["name"] for g in report["groups"]] == ["t"]
+    assert report["groups"][0]["tests"]["total"] == 1
