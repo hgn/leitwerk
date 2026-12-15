@@ -60,7 +60,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_ACTION: ${{ github.event.action }}
         run: |
+          # On synchronize, an approved head that only gets a clean merge of the base branch
+          # keeps its approval (see carry_over_merge_review).
+          CARRY=()
+          if [ "$EVENT_ACTION" = synchronize ]; then
+            CARRY=(--carry-merge)
+          fi
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
             leitwerk review-status --skip-unreviewed --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --pr "$PR_NUMBER" --repo-root "$GITHUB_WORKSPACE"
+            --pr "$PR_NUMBER" "${CARRY[@]}" --repo-root "$GITHUB_WORKSPACE"

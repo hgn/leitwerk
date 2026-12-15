@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -44,7 +45,10 @@ def head_sha(root: Path) -> str | None:
     return _git(root, ["rev-parse", "HEAD"])
 
 
-def set_commit_status(root: Path, sha: str, state: str, description: str) -> GhResult:
+def set_commit_status(
+    root: Path, sha: str, state: str, description: str, target_url: str | None = None
+) -> GhResult:
+    link = ["-f", f"target_url={target_url}"] if target_url else []
     return _run_gh(
         [
             "api",
@@ -57,6 +61,7 @@ def set_commit_status(root: Path, sha: str, state: str, description: str) -> GhR
             f"context={REVIEW_CONTEXT}",
             "-f",
             f"description={description[:_MAX_DESCRIPTION]}",
+            *link,
         ],
         cwd=root,
     )
@@ -263,6 +268,103 @@ def carry_over_review(root: Path, base: str, head: str, pr: str) -> str:
         return f"not carried: own change differs from the reviewed {reviewed[:12]}"
     res = set_commit_status(
         root, head, "success", f"carried over from {reviewed[:7]}: own change unchanged"
+    )
+    if not res.ok:
+        msg = f"could not set {REVIEW_CONTEXT}: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    return "carried"
+
+
+# Descriptions of statuses that stand for a real approval. Carried-over statuses are followed
+# back to one of these, so a chain never rests on a commit that was not approved.
+_APPROVAL_PREFIXES = ("Agent review approved", "Human override", NO_REVIEW_NEEDED)
+_CARRIED_FROM = re.compile(r"carried over from ([0-9a-f]{7,40})", re.IGNORECASE)
+_MAX_CARRY_DEPTH = 25
+
+
+def _review_status(root: Path, sha: str) -> dict[str, Any] | None:
+    """The leitwerk/review status object of sha (state, description, target_url), or None."""
+    res = _run_gh(["api", f"repos/{{owner}}/{{repo}}/commits/{sha}/status"], cwd=root)
+    if not res.ok:
+        msg = f"could not read commit status of {sha[:12]}: {res.stderr.strip()}"
+        raise RuntimeError(msg)
+    for item in json.loads(res.stdout).get("statuses", []):
+        if item.get("context") == REVIEW_CONTEXT:
+            found: dict[str, Any] = item
+            return found
+    return None
+
+
+def _approval_origin(root: Path, sha: str, depth: int = _MAX_CARRY_DEPTH) -> dict[str, Any] | None:
+    """The status of a real approval that the success on sha rests on, or None."""
+    item = _review_status(root, sha)
+    if item is None or item.get("state") != "success":
+        return None
+    description = str(item.get("description", ""))
+    if description.startswith(_APPROVAL_PREFIXES):
+        return item
+    match = _CARRIED_FROM.search(description)
+    if match is None or depth <= 0:
+        return None
+    full = _git(root, ["rev-parse", "--verify", "--quiet", f"{match.group(1)}^{{commit}}"])
+    return _approval_origin(root, full, depth - 1) if full else None
+
+
+def is_clean_merge_of(root: Path, head: str, first: str, second: str) -> bool:
+    """True when head is exactly the conflict-free merge of its two parents, plus nothing.
+
+    `git merge-tree --write-tree` redoes the merge without touching the work tree. A head tree
+    that differs from the result holds an extra edit or a hand-resolved conflict.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(root), "merge-tree", "--write-tree", first, second],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return False
+    return proc.stdout.splitlines()[0].strip() == _git(root, ["rev-parse", f"{head}^{{tree}}"])
+
+
+def _is_ancestor(root: Path, commit: str, ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", commit, ref],
+        capture_output=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def carry_over_merge_review(root: Path, base: str, head: str) -> str:
+    """Copy an approval to head when head only merges the base branch into an approved commit.
+
+    Updating a PR branch from main gives a new head without a status, although nothing
+    reviewable changed. All of these must hold: head has exactly two parents, the first parent
+    carries a success that goes back to a real approval, the second parent is already in base,
+    and the merge is clean and adds nothing. Returns "carried" or a reason why not.
+    """
+    line = _git(root, ["rev-list", "--parents", "-n", "1", head])
+    parents = line.split()[1:] if line else []
+    if len(parents) != 2:
+        return "not carried: head is not a merge commit with two parents"
+    first, second = parents
+    if _review_status(root, head) is not None:
+        return "kept: head already has a review status"
+    if not _is_ancestor(root, second, base):
+        return "not carried: second parent is not part of the base branch"
+    origin = _approval_origin(root, first)
+    if origin is None:
+        return f"not carried: first parent {first[:7]} has no approval"
+    if not is_clean_merge_of(root, head, first, second):
+        return "not carried: head holds more than a clean merge"
+    res = set_commit_status(
+        root,
+        head,
+        "success",
+        f"Approval carried over from {first[:7]}: clean merge of base",
+        target_url=str(origin.get("target_url") or "") or None,
     )
     if not res.ok:
         msg = f"could not set {REVIEW_CONTEXT}: {res.stderr.strip()}"
