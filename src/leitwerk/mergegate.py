@@ -18,6 +18,7 @@ from typing import Any, TypedDict
 
 from leitwerk.config import factory_state_dir, load_budgets_config, load_role_cards
 from leitwerk.github import GhResult, _run_gh, update_pr_body
+from leitwerk.testfirst import closing_issue, pr_blocker
 from leitwerk.validate import is_path_allowed_for_role
 
 REVIEW_CONTEXT = "leitwerk/review"
@@ -132,14 +133,17 @@ class ReviewGate:
         line = (reason.splitlines() or ["unknown error"])[0]
         self._publish("failure", f"Agent review failed ({self.model}): {line}")
 
-    def finish(self, payload: dict[str, object]) -> None:
+    def finish(self, payload: dict[str, object], blocker: str = "") -> None:
+        """Publish the verdict; a merge-gate `blocker` turns an approval into a failure."""
         status = str(payload.get("status", "error"))
         approved = (
             status == "ok"
             and payload.get("stage1_spec_ok") is True
             and payload.get("stage2_quality_ok") is True
         )
-        if approved:
+        if approved and blocker:
+            self._publish("failure", blocker)
+        elif approved:
             self._publish("success", f"Agent review approved ({self.model})")
         elif status == "halt":
             self._publish("failure", f"Agent review halted ({self.model})")
@@ -159,6 +163,21 @@ class ReviewGate:
             _post(self.root, self.sha, state, description)
         except (OSError, ValueError) as exc:
             _warn(f"{REVIEW_CONTEXT} not updated: {exc}")
+
+
+def blind_test_blocker(
+    root: Path, *, issue: str | None = None, pr: str | None = None, base: str, head: str
+) -> str:
+    """Test-first merge gate: failure text, or "" when fine, not applicable or unreadable.
+
+    The issue is given directly or read from the "Closes #N" line of the PR.
+    """
+    try:
+        number = issue or closing_issue(fetch_pull_request(root, pr).body)
+        return pr_blocker(root, number, base=base, head=head) if number else ""
+    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+        _warn(f"test-first gate skipped: {exc}")
+        return ""
 
 
 def review_required(root: Path, changed_files: list[str]) -> bool:

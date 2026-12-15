@@ -79,6 +79,7 @@ from leitwerk.mergegate import (
     ReviewGate,
     apply_protection,
     approve_by_human,
+    blind_test_blocker,
     carry_over_merge_review,
     carry_over_review,
     default_branch,
@@ -91,6 +92,7 @@ from leitwerk.mergegate import (
     protection_payload,
     protection_report,
     required_checks,
+    set_commit_status,
     show_review_status,
 )
 from leitwerk.metrics import (
@@ -156,7 +158,7 @@ from leitwerk.podman import (
 from leitwerk.progress import ProgressReporter
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
-from leitwerk.review import stage_review_context
+from leitwerk.review import review_base, stage_review_context
 from leitwerk.runtime import (
     build_runtime_plan,
     bwrap_available,
@@ -177,6 +179,15 @@ from leitwerk.status import (
     collect_project_snapshot,
     format_status_markdown,
     format_status_text,
+)
+from leitwerk.testfirst import (
+    BLIND_METRIC,
+    blind_requirement_ids,
+    guard_component_tests,
+    load_test_first,
+    red_check_warning,
+    requirement_ids,
+    should_run,
 )
 from leitwerk.validate import validate_git_diff, validate_repo
 from leitwerk.workmode import get_work_mode, set_work_mode
@@ -784,7 +795,10 @@ def ratchet_check(
 ) -> None:
     root = _root(repo_root)
     report = validate_repo(root)
-    observed: dict[str, float] = {"factory_validate_errors": float(len(report.errors))}
+    observed: dict[str, float] = {
+        "factory_validate_errors": float(len(report.errors)),
+        BLIND_METRIC: float(len(blind_requirement_ids(root))),
+    }
     if metrics_file is not None and metrics_file.is_file():
         observed.update(
             {k: float(v) for k, v in json.loads(metrics_file.read_text(encoding="utf-8")).items()}
@@ -812,7 +826,7 @@ def ratchet_update(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
     root = _root(repo_root)
-    observed: dict[str, float] = {}
+    observed: dict[str, float] = {BLIND_METRIC: float(len(blind_requirement_ids(root)))}
     if metrics_file is not None and metrics_file.is_file():
         observed.update(
             {k: float(v) for k, v in json.loads(metrics_file.read_text(encoding="utf-8")).items()}
@@ -1048,6 +1062,13 @@ def review_status(
     # typer.Exit is a RuntimeError, so all argument checks stay outside the try block.
     try:
         if skip_unreviewed:
+            if pr:
+                blocker = blind_test_blocker(root, pr=pr, base=str(base), head=str(head))
+                if blocker:
+                    res = set_commit_status(root, str(head), "failure", blocker)
+                    if not res.ok:
+                        typer.echo(f"WARNING: could not set status: {res.stderr.strip()}", err=True)
+                    raise RuntimeError(blocker)
             outcome = mark_review_not_required(root, str(base), str(head))
             typer.echo(outcome)
             if outcome == "required" and carry_merge:
@@ -1392,7 +1413,12 @@ def _execute_role(
             gate.fail(str(exc) or type(exc).__name__)
         raise
     if gate:
-        gate.finish(payload)
+        blocker = (
+            blind_test_blocker(root, issue=issue, base=review_base(root) or "HEAD", head="HEAD")
+            if issue and not no_github
+            else ""
+        )
+        gate.finish(payload, blocker)
     return payload, changed, usage
 
 
@@ -2033,6 +2059,8 @@ def _ticket_steps(
     issue_title = f"{FEATURE_SLICE_PREFIX} Issue #{issue}"
     issue_context = f"GitHub issue #{issue}"
     branch = f"ticket/gh-{issue}"
+    issue_labels: tuple[str, ...] = ()
+    issue_body = ""
     pr_url = ""
     verify_note = ""
     changed: list[str] = []
@@ -2125,6 +2153,7 @@ def _ticket_steps(
         gh_issue = fetch_issue(root, issue)
         issue_title = gh_issue.title
         issue_context = f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}"
+        issue_labels, issue_body = gh_issue.labels, gh_issue.body
         prog.title = issue_title
         set_issue_status(root, issue, "status:in-progress")
 
@@ -2145,10 +2174,18 @@ def _ticket_steps(
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
     plan_payload: dict[str, object] = {}
+    run_test_author = (
+        fix_blockers is None
+        and not dry_run
+        and "component-test-author" in roles_cfg.roles
+        and should_run(load_test_first(root), issue_labels, issue_body)
+    )
+    total_steps = 4 if run_test_author else 3
+    impl_no = total_steps - 1
     if fix_blockers is None:
         t0 = time.monotonic()
         with progress.step(
-            f"[1/3] planner [{plan_cfg.spec}]",
+            f"[1/{total_steps}] planner [{plan_cfg.spec}]",
             goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
         ) as plan_ui:
             try:
@@ -2204,8 +2241,9 @@ def _ticket_steps(
                         str(plan_payload.get("summary", "Plan ready"))[:160],
                         usage=plan_usage.format_compact(),
                         next_step=(
-                            f"Start [2/3] implementer [{impl_cfg.spec}] "
-                            "to build and test implementation/."
+                            f"Start [2/{total_steps}] "
+                            f"{'component-test-author' if run_test_author else 'implementer'} "
+                            "next."
                         ),
                     )
         if dry_run:
@@ -2264,6 +2302,109 @@ def _ticket_steps(
             typer.echo(f"HALT in planner: {reason}", err=True)
             raise typer.Exit(code=2)
 
+    test_first_note = ""
+    if run_test_author:
+        ta_cfg = roles_cfg.roles["component-test-author"]
+        req_ids = requirement_ids(issue_body)
+        t_ta = time.monotonic()
+        prog.step = "component-test-author"
+        with progress.step(
+            f"[2/{total_steps}] component-test-author [{ta_cfg.spec}]",
+            goal=f"Write blind component tests for issue #{issue} before any code exists.",
+        ) as ta_ui:
+            try:
+                ta_payload, ta_changed, ta_usage = _execute_role(
+                    root,
+                    "component-test-author",
+                    "Write black-box component tests from specs/ and the acceptance criteria "
+                    "below. Tag every test with its exact requirement ID.\n\n"
+                    f"{issue_context}\n\nRequirement IDs: {', '.join(req_ids) or 'none named'}",
+                    skill="write-component-tests",
+                    issue=issue,
+                )
+            except AuthExpiredError as exc:
+                ta_ui.fail(
+                    f"auth expired: {exc}",
+                    next_step=f"Run `leitwerk auth-{ta_cfg.adapter}` and retry.",
+                )
+                typer.echo(
+                    f"PAUSED (auth expired) in component-test-author for issue #{issue}: {exc}",
+                    err=True,
+                )
+                raise typer.Exit(code=4) from None
+            except QuotaExceededError as exc:
+                ta_ui.fail(
+                    f"quota/rate-limit: {exc}",
+                    next_step="Wait for quota reset or switch the model in roles.toml.",
+                )
+                typer.echo(
+                    f"PAUSED (quota/rate-limit) in component-test-author for issue #{issue}: {exc}",
+                    err=True,
+                )
+                _echo_quota_action(exc.label)
+                record_kpi("paused", 0, "component-test-author")
+                raise typer.Exit(code=3) from None
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                ta_ui.fail(
+                    str(exc).splitlines()[0][:160],
+                    next_step=f"Inspect error, remove gate:halt on issue #{issue}, and retry.",
+                )
+                halt_on_step_error("component-test-author", t_ta, 0, exc)
+            if ta_payload.get("status") == "halt":
+                ta_ui.fail(
+                    str(ta_payload.get("summary", "component-test-author halted"))[:160],
+                    next_step=f"Inspect issue #{issue} (gate:halt) and clarify before retrying.",
+                )
+            else:
+                ta_ui.ok(
+                    f"{len(ta_changed)} test file(s). {str(ta_payload.get('summary', ''))[:140]}",
+                    usage=ta_usage.format_compact(),
+                    next_step=f"Start [3/{total_steps}] implementer [{impl_cfg.spec}].",
+                )
+        all_changed.update(ta_changed)
+        if ta_payload.get("status") != "halt" and ta_changed:
+            commit_ticket_branch(
+                root,
+                issue_number=issue,
+                issue_title=issue_title,
+                changed_files=ta_changed,
+                area="tests",
+            )
+            try:
+                test_first_note = red_check_warning(root)
+            except (RuntimeError, OSError, ValueError) as exc:
+                test_first_note = f"WARNING: red check could not run: {exc}"
+            if test_first_note:
+                typer.echo(test_first_note, err=True)
+        journal_steps.append(
+            JournalStep(
+                role="component-test-author",
+                adapter=ta_cfg.adapter,
+                model=ta_cfg.model,
+                effort=ta_cfg.effort,
+                status=str(ta_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t_ta,
+                detail=(f"{str(ta_payload.get('summary', ''))[:360]} {test_first_note}".strip()),
+                usage=ta_usage.format_compact(),
+                input_tokens=ta_usage.input_tokens or 0,
+                output_tokens=ta_usage.output_tokens or 0,
+                cached_input_tokens=ta_usage.cached_input_tokens or 0,
+                cache_creation_tokens=ta_usage.cache_creation_tokens or 0,
+                cost_usd=ta_usage.cost_usd or 0.0,
+            )
+        )
+        if ta_payload.get("status") == "halt":
+            reason = str(ta_payload.get("summary", "component-test-author halted"))
+            prog.reason = reason
+            if not no_github:
+                journal_md = format_execution_journal(
+                    issue, branch, 0, sorted(all_changed), journal_steps, auto_merge_status="halted"
+                )
+                mark_issue_halt(root, issue, "component-test-author", reason, journal_md=journal_md)
+            record_kpi("halt", 0)
+            typer.echo(f"HALT in component-test-author: {reason}", err=True)
+            raise typer.Exit(code=2)
+
     feedback = json.dumps(fix_blockers) if fix_blockers is not None else ""
     fitness_warnings = ""
 
@@ -2293,6 +2434,12 @@ def _ticket_steps(
                 else f"\n\nApproved plan:\n{json.dumps(plan_payload)}"
             )
             + (f"\n\nFix these reviewer findings:\n{feedback}" if feedback else "")
+            + (
+                "\n\nBlind component tests for this ticket are already committed under "
+                "tests/component. They are read-only: make them pass, never edit them."
+                if run_test_author
+                else ""
+            )
             + f"\n\n{implementer_phase_prompt(phase_cfg)}"
             + fitness_warnings
         )
@@ -2306,13 +2453,15 @@ def _ticket_steps(
             )
         )
         with progress.step(
-            f"[2/3] implementer [{impl_cfg.spec}] (attempt {attempt})",
+            f"[{impl_no}/{total_steps}] implementer [{impl_cfg.spec}] (attempt {attempt})",
             goal=impl_goal,
         ) as impl_ui:
             try:
                 impl_payload, changed, impl_usage = _execute_role(
                     root, "implementer", impl_prompt, issue=issue
                 )
+                if run_test_author:
+                    guard_component_tests(changed)
             except AuthExpiredError as exc:
                 impl_ui.fail(
                     f"auth expired: {exc}",
@@ -2576,7 +2725,7 @@ def _ticket_steps(
         if not no_github:
             rev_prompt = _with_decisions(root, issue, rev_prompt)
         with progress.step(
-            f"[3/3] reviewer [{rev_cfg.spec}] (attempt {attempt})",
+            f"[{total_steps}/{total_steps}] reviewer [{rev_cfg.spec}] (attempt {attempt})",
             goal=f"Independently audit PR against specs and code quality for issue #{issue}.",
         ) as rev_ui:
             try:

@@ -409,6 +409,16 @@ class SecurityConfig(StrictModel):
         return self
 
 
+class TicketTestFirst(StrictModel):
+    """`[implementation.test_first]`: blind component tests before and at merge of a ticket."""
+
+    enabled: bool = True
+    labels: list[str] = Field(default_factory=lambda: ["type:slice"])
+    # Merge gate scope. Empty means every PR that matches the trigger is checked.
+    contract_paths: list[str] = Field(default_factory=list)
+    waiver_label: str = "test-first:waived"
+
+
 class ImplementationMeta(StrictModel):
     name: str = Field(min_length=1)
     language: str = "unconfigured"
@@ -416,6 +426,7 @@ class ImplementationMeta(StrictModel):
     artifact: str = ""
     report: ReportConfig | None = None
     security: SecurityConfig | None = None
+    test_first: TicketTestFirst = Field(default_factory=TicketTestFirst)
 
     @property
     def effective_languages(self) -> list[str]:

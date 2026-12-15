@@ -22,6 +22,14 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
 
 - `leitwerk ticket --issue N`: one full vertical slice (planner, implementer, PR, reviewer).
   Use `--no-auto-merge` when the human wants to inspect the PR first.
+  Test-first: when the issue has a label from `[implementation.test_first]` (default
+  `type:slice`) or names `REQ-NNNN` IDs, `component-test-author` runs after the planner and
+  commits blind tests under `tests/component` first. A passing component_test stage at that
+  point is only a warning in the journal. The implementer may not change `tests/component`.
+  The merge gate (`leitwerk/review`) fails when a requirement ID of the issue appears in no
+  file under `tests/component`; with `contract_paths` set, only for PRs that touch them. The
+  label `test-first:waived` on the issue skips trigger and gate. The ratchet metric
+  `blind_component_requirements` may not decrease.
 - `leitwerk task "text"` or `leitwerk task --issue N`: fast track for a small bugfix or
   maintenance change.
 - `leitwerk run <role> --prompt "text"`: run one role once. Add `--skill NAME` for a skill

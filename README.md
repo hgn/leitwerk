@@ -297,7 +297,7 @@ from the eleven worker roles. Changing a worker profile leaves the orchestrator 
 | `spec-auditor` | Checks the high-level requirements and specification for gaps and consistency. Findings return to the specifier. An approved contract goes to slicing. |
 | `ticket-slicer` | Breaks the approved baseline into feature-slice issues with acceptance criteria. |
 | `planner` | Researches one ticket and gives the implementer a test-first plan with files, commands and risks. |
-| `component-test-author` | Writes black-box component tests from acceptance criteria. Runs alongside implementation and cannot read implementation code. |
+| `component-test-author` | Writes black-box component tests from acceptance criteria. Runs before the implementer on new-behavior tickets and cannot read implementation code. |
 | `holdout-test-author` | Writes hidden acceptance tests on `holdout/main`, independently of implementation. |
 | `implementer` | Adds ticket tests and implementation from the approved plan. The reviewer sends blocking findings back for a fresh implementation round. |
 | `reviewer` | Checks the pull request against the contract. Approval opens the review gate. Blocking findings return to the implementer. |
@@ -307,7 +307,9 @@ from the eleven worker roles. Changing a worker profile leaves the orchestrator 
 
 After specification and audit, freeze the baseline before slicing. Component and holdout
 test authors work independently from the frozen contract. The normal ticket loop is
-`planner` → `implementer` → `reviewer`. A blocking finding sends the ticket back to a
+`planner` → `implementer` → `reviewer`. For new-behavior tickets (label `type:slice` or
+requirement IDs in the issue) `component-test-author` runs between planner and implementer
+and commits blind tests first. A blocking finding sends the ticket back to a
 fresh implementer run. Defect analysis, role audits and exploratory QA run separately.
 
 The [roles and feedback loops](assets/roles-and-loops.png) diagram shows how work returns

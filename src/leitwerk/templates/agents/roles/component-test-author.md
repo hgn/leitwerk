@@ -1,6 +1,6 @@
 ---
 role: component-test-author
-trigger: After baseline lock (Gate 1), parallel to implementation
+trigger: After baseline lock (Gate 1); in the ticket loop between planner and implementer
 mount_ro: [specs]
 mount_rw: [tests/component, tests/scenarios]
 hidden: [implementation, holdout]

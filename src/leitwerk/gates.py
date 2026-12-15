@@ -16,6 +16,7 @@ from leitwerk.implementation import run_implementation_checks
 from leitwerk.models import BaselineLock, HoldoutFeedback, HoldoutManifest
 from leitwerk.podman import FORBIDDEN_ENV_KEYS
 from leitwerk.ratchet import evaluate_ratchet
+from leitwerk.testfirst import BLIND_METRIC, blind_requirement_ids
 from leitwerk.validate import sha256_file, validate_repo
 
 _OPEN_QUESTIONS_RE = re.compile(
@@ -243,7 +244,13 @@ def run_exit_gate(
             messages=[v.format_line() for v in fit_report.violations],
         )
 
-    ratchet_res = evaluate_ratchet(repo_root, {"factory_validate_errors": 0.0})
+    ratchet_res = evaluate_ratchet(
+        repo_root,
+        {
+            "factory_validate_errors": 0.0,
+            BLIND_METRIC: float(len(blind_requirement_ids(repo_root))),
+        },
+    )
     if not ratchet_res.ok:
         return GateResult(gate="exit", ok=False, messages=ratchet_res.regressions)
 
