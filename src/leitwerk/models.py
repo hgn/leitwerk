@@ -378,11 +378,44 @@ DEFAULT_STAGING_EXCLUDES: tuple[str, ...] = (
 CommandSpec = list[str] | list[list[str]]
 
 
+class ReportGroup(StrictModel):
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+
+
+class ReportConfig(StrictModel):
+    """`[implementation.report]`: files the project's own test step leaves for the PR report."""
+
+    lcov: str = ""
+    junit: list[str] = Field(default_factory=list)
+    metrics: str = ""
+    group_by: list[ReportGroup] = Field(default_factory=list)
+    loc_paths: list[str] = Field(default_factory=list)
+    test_globs: list[str] = Field(default_factory=list)
+
+
+class SecurityConfig(StrictModel):
+    """`[implementation.security]`: commands for the nightly advisory scan and the release SBOM."""
+
+    advisories: list[str] = Field(default_factory=list)
+    sbom: list[str] = Field(default_factory=list)
+    sbom_file: str = ""
+
+    @model_validator(mode="after")
+    def _sbom_needs_file(self) -> SecurityConfig:
+        if self.sbom and not self.sbom_file:
+            msg = "implementation.security.sbom needs implementation.security.sbom_file"
+            raise ValueError(msg)
+        return self
+
+
 class ImplementationMeta(StrictModel):
     name: str = Field(min_length=1)
     language: str = "unconfigured"
     languages: list[str] = Field(default_factory=list)
     artifact: str = ""
+    report: ReportConfig | None = None
+    security: SecurityConfig | None = None
 
     @property
     def effective_languages(self) -> list[str]:

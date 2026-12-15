@@ -264,6 +264,36 @@ def run_implementation_checks(
     `timeout_seconds` limits the container run, including startup.
     """
     steps = collect_implementation_steps(repo_root, stages)
+    return run_steps(
+        repo_root,
+        steps,
+        in_container=in_container,
+        build_image=build_image,
+        runtime=runtime,
+        capture_output=capture_output,
+        cache_cargo=cache_cargo,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def run_steps(
+    repo_root: Path,
+    steps: list[tuple[str, list[str]]],
+    *,
+    in_container: bool = False,
+    build_image: bool = False,
+    runtime: str = "auto",
+    capture_output: bool = False,
+    cache_cargo: bool = False,
+    timeout_seconds: float | None = None,
+    allow_network: bool | None = None,
+) -> ImplementationCheckReport:
+    """Run (stage, argv) steps like `run_implementation_checks`.
+
+    The container has no network unless `allow_network` is true or a `setup` step is present.
+    The repository is mounted read-write at /workspace, so files a step writes under the repo
+    are visible on the host afterwards.
+    """
     mode = "container" if in_container else "host"
     if not steps:
         return ImplementationCheckReport(
@@ -277,14 +307,27 @@ def run_implementation_checks(
 
     if not in_container:
         results: list[CommandStepResult] = []
+        logs: list[str] = []
         for stage, argv in steps:
             t0 = time.monotonic()
-            proc = subprocess.run(argv, cwd=str(repo_root), check=False)
+            proc = subprocess.run(
+                argv,
+                cwd=str(repo_root),
+                check=False,
+                stdout=subprocess.PIPE if capture_output else None,
+                stderr=subprocess.STDOUT if capture_output else None,
+                text=True,
+                errors="replace",
+            )
             dur = time.monotonic() - t0
+            logs.append(proc.stdout or "")
             results.append(CommandStepResult(stage, argv, proc.returncode, dur))
             if proc.returncode != 0:
-                return ImplementationCheckReport(ok=False, skipped=False, mode=mode, steps=results)
-        return ImplementationCheckReport(ok=True, skipped=False, mode=mode, steps=results)
+                break
+        failed = results[-1].returncode != 0
+        return ImplementationCheckReport(
+            ok=not failed, skipped=False, mode=mode, steps=results, output="".join(logs)
+        )
 
     rt = resolve_container_runtime(runtime)
     if rt is None:
@@ -299,7 +342,8 @@ def run_implementation_checks(
         notes.extend(build_layered_images(repo_root, runtime=rt, target="verify"))
 
     budgets = load_budgets_config(repo_root)
-    allow_network = any(stage == "setup" for stage, _ in steps)
+    if allow_network is None:
+        allow_network = any(stage == "setup" for stage, _ in steps)
     name = f"leitwerk-verify-{uuid.uuid4().hex}" if timeout_seconds is not None else None
     cmd = build_implementation_check_container_cmd(
         repo_root,
