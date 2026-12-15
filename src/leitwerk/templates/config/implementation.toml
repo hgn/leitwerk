@@ -8,6 +8,18 @@ name = "{{project_name}}"
 languages = []
 artifact = ""
 
+# Blind component tests before implementation, enforced at merge. All keys are optional.
+# [implementation.test_first]
+# enabled = true
+# # `leitwerk ticket` runs component-test-author between planner and implementer when the
+# # issue has one of these labels or names REQ-NNNN ids in its body.
+# labels = ["type:slice"]
+# # Merge gate: every REQ id of the issue needs a file under tests/component naming it, but only
+# # when the PR touches one of these paths. Empty means every matching PR is checked.
+# contract_paths = []
+# # An issue with this label skips the trigger and the merge gate.
+# waiver_label = "test-first:waived"
+
 [staging]
 # Extra build/cache directory names to skip when staging containers
 # (common defaults like node_modules, target, .venv, .gradle are built in).

@@ -197,6 +197,7 @@ def test_cli_carry_merge_runs_before_patch_id_fallback(
     repo: Repo, api: StatusApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(mergegate, "review_required", lambda *_a: True)
+    monkeypatch.setattr("leitwerk.cli.blind_test_blocker", lambda *_a, **_kw: "")
     api.statuses[repo.feat] = ("success", APPROVED, "")
     head = repo.merge_main()
     result = CliRunner().invoke(

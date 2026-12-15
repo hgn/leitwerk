@@ -682,6 +682,7 @@ def commit_ticket_branch(
     issue_title: str,
     changed_files: list[str] | None = None,
     wip_note: str = "",
+    area: str = "implementation",
 ) -> str:
     """Switch to ticket/gh-<nr> and commit with -s; returns the branch name.
 
@@ -723,7 +724,7 @@ def commit_ticket_branch(
         paths = [os.fsdecode(path) for path in staged.stdout.split(b"\0") if path]
     if paths:
         clean_title = strip_ticket_prefix(issue_title)
-        subject = f"implementation: {clean_title.lower()}"[:72].rstrip(".")
+        subject = f"{area}: {clean_title.lower()}"[:72].rstrip(".")
         git_commit(
             repo_root,
             ["-s", "-m", subject, "-m", f"Closes #{issue_number}"]
