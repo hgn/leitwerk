@@ -10,6 +10,7 @@ import pytest
 
 from leitwerk.dashflow import EDGES, agent_flow, compute_layout
 from leitwerk.dashlanes import BREAK_PX, layout_axis, ticket_details, ticket_rows, ticket_svg
+from leitwerk.discoverystats import DiscoveryStats
 from leitwerk.flowdata import count_transitions, timed_runs
 from leitwerk.metrics import StepMetric, TicketRunMetric, build_ticket_metric, summarize_runs
 from leitwerk.status import ProjectSnapshot, RoleInfo, TicketStatus
@@ -340,3 +341,83 @@ def test_legend_lists_every_provider_that_appears() -> None:
     runs = timed_runs(_mixed_history())
     assert providers_in_use(ROLES, runs) == ["anthropic", "openai"]
     assert providers_in_use((), []) == []
+
+
+DISCOVERY = ("researcher", "discoverer", "discovery-auditor")
+
+
+def _boxes_apart(layout: Any) -> None:
+    boxes = list(layout.boxes.values()) + list(layout.pills.values())
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1 :]:
+            assert a.right <= b.x or b.right <= a.x or a.bottom <= b.y or b.bottom <= a.y, (a, b)
+
+
+def test_discovery_roles_have_a_stage_and_are_not_support_roles() -> None:
+    names = ["planner", "implementer", "reviewer", "specifier", *DISCOVERY]
+    layout = compute_layout(names)
+    assert layout.aux == ()
+    assert {*DISCOVERY, "proposal"} <= set(layout.boxes)
+    _boxes_apart(layout)
+    assert layout.boxes["researcher"].x < layout.boxes["discoverer"].x
+    assert layout.boxes["discoverer"].x < layout.boxes["specifier"].x
+    assert layout.boxes["discoverer"].y < layout.boxes["discovery-auditor"].y
+
+
+def test_without_discovery_roles_the_stage_is_dropped() -> None:
+    plain = compute_layout(["planner", "implementer"])
+    full = compute_layout(["planner", "implementer", *DISCOVERY])
+    assert "proposal" not in plain.boxes
+    assert plain.width < full.width
+    _boxes_apart(plain)
+
+
+def test_proposal_counts_feed_the_discovery_edges_and_empty_project_renders() -> None:
+    roles = tuple(RoleInfo(n, "codex", "gpt-6.2-sol") for n in ("planner", "specifier", *DISCOVERY))
+    stats = DiscoveryStats(
+        present=True,
+        proposals_read=True,
+        open_by_route=(("discover", 3), ("shape", 1), ("ticket", 4), ("untriaged", 2)),
+        parked=5,
+    )
+    root = ET.fromstring(agent_flow(roles, [], [], discovery=stats))
+    counts = {e.get("data-edge"): e.get("data-count") for e in root.iter("g") if e.get("data-edge")}
+    assert counts["proposal>discoverer"] == "6"
+    assert counts["proposal>planner"] == "4"
+    empty = ET.fromstring(agent_flow(roles, [], []))
+    shown = {g.get("data-role"): g for g in empty.iter("g") if g.get("data-role")}
+    assert shown["proposal"].get("opacity") == "0.55"
+    assert shown["discoverer"].get("opacity") == "0.55"
+
+
+def test_entry_pills_hand_badges_and_fast_track_arrow() -> None:
+    roles = tuple(
+        RoleInfo(n, "codex", "gpt-6.2-sol")
+        for n in ("planner", "implementer", "reviewer", "ticket-slicer", *DISCOVERY)
+    )
+    records = [
+        _record("task", [_step("implementer"), _step("reviewer")], 10, kind="task"),
+        _record("task", [_step("implementer")], 20, kind="task"),
+    ]
+    svg = agent_flow(roles, records, timed_runs(records))
+    root = ET.fromstring(svg)
+    counts = {e.get("data-edge"): e.get("data-count") for e in root.iter("g") if e.get("data-edge")}
+    assert counts["task>implementer"] == "2"
+    pills = [t.text for g in root.iter("g") if g.get("class") == "entry" for t in g.iter("text")]
+    assert {"proposal new", "discover", "shape", "research", "create-issues"} <= set(pills)
+    assert "task · bugfix" in pills
+    assert (
+        sum(1 for g in root.iter("g") if g.get("class") == "human") == 4
+    )  # proposal, merge, 2 pills
+
+
+def test_flow_does_not_depend_on_the_input_order() -> None:
+    records = [
+        *_loop(),
+        _record("task", [_step("implementer"), _step("reviewer")], 50, kind="task"),
+        _record("8", [_step("planner"), _step("implementer")], 70),
+    ]
+    forward = agent_flow(ROLES, records, timed_runs(records))
+    backward_records = list(reversed(records))
+    backward = agent_flow(tuple(reversed(ROLES)), backward_records, timed_runs(backward_records))
+    assert forward == backward
