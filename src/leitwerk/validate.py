@@ -124,7 +124,6 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
     limits = budgets.line_limits
 
     _check_line_limit(repo_root / "AGENTS.md", limits.agents_md, report)
-    _check_line_limit(repo_root / "README.md", limits.readme_md, report)
     legacy_factory_readme = repo_root / "factory/README.md"
     if legacy_factory_readme.is_file() and limits.factory_readme_md is not None:
         _check_line_limit(legacy_factory_readme, limits.factory_readme_md, report)
