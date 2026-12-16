@@ -1,4 +1,4 @@
-# Model assignment per role (11 consolidated roles), one spec per role:
+# Model assignment per role, one spec per role:
 # maker:model@effort/harness, for example anthropic:claude-sonnet-5-5@high/claude.
 # Zero Codex models. Combines Google Gemini 4 (agy, with hydrogen as the fast
 # low-cost workhorse and neon for spec/planning) with Claude Code CLI
@@ -12,6 +12,7 @@ distinct_pairs = [
   ["implementer", "reviewer"],
   ["implementer", "component-test-author"],
   ["implementer", "holdout-test-author"],
+  ["discoverer", "discovery-auditor"],
 ]
 
 [roles.specifier]
@@ -56,4 +57,12 @@ timeout_seconds = 600
 
 [roles.exploratory-qa]
 spec = "google:gemini-4-hydrogen@high/agy"
+timeout_seconds = 600
+
+[roles.discoverer]
+spec = "google:gemini-4-neon@xhigh/agy"
+timeout_seconds = 600
+
+[roles.discovery-auditor]
+spec = "anthropic:claude-sonnet-5-5@high/claude"
 timeout_seconds = 600

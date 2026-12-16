@@ -11,9 +11,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
-from leitwerk.config import ensure_usage_table, factory_state_dir, remove_family_keys
+from leitwerk.config import (
+    ensure_discovery_roles,
+    ensure_usage_table,
+    factory_state_dir,
+    remove_family_keys,
+)
 from leitwerk.gitcommit import git_commit, off_hours_enabled
-from leitwerk.github import init_github_labels
+from leitwerk.github import FACTORY_LABELS, init_github_labels
 from leitwerk.implementation import build_layered_images
 from leitwerk.journal import ensure_journal_files
 from leitwerk.mergegate import apply_protection, default_branch
@@ -196,6 +201,9 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
         for item in sorted(p for p in specs_base.rglob("*") if p.is_file()):
             rel = item.relative_to(specs_base).as_posix()
             pairs.append((item, f"specs/{rel}"))
+    discovery_base = TEMPLATES_DIR / "discovery"
+    for item in sorted(p for p in discovery_base.rglob("*") if p.is_file()):
+        pairs.append((item, f"discovery/{item.relative_to(discovery_base).as_posix()}"))
     return pairs
 
 
@@ -415,7 +423,7 @@ def init_project(
         if gh_errors:
             report.notes.append("GitHub labels had errors: " + "; ".join(gh_errors))
         else:
-            report.notes.append("Configured all 15 Leitwerk GitHub labels.")
+            report.notes.append(f"Configured all {len(FACTORY_LABELS)} Leitwerk GitHub labels.")
 
     if protect_branch and forge == "github":
         try:
@@ -600,8 +608,19 @@ def upgrade_project(
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
 
+    discovery_base = TEMPLATES_DIR / "discovery"
+    for item in sorted(p for p in discovery_base.rglob("*") if p.is_file()):
+        rel_dst = f"discovery/{item.relative_to(discovery_base).as_posix()}"
+        if not (root / rel_dst).is_file():
+            (root / rel_dst).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel_dst).write_bytes(_render_template(item, tokens))
+            report.created.append(rel_dst)
+
     if (factory_state_dir(root) / "config/roles.toml").is_file() and remove_family_keys(root):
         report.notes.append("Removed `family` keys from roles.toml (independence is per model).")
+
+    if (factory_state_dir(root) / "config/roles.toml").is_file() and ensure_discovery_roles(root):
+        report.notes.append("Added the discoverer and discovery-auditor roles to roles.toml.")
 
     legacy = legacy_files(factory_state_dir(root))
     if legacy:

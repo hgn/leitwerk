@@ -5155,6 +5155,8 @@ def test_balanced_openai_gemini_profile_matches_builtin_definition(demo_project:
         "defect-analyst": "openai:gpt-6-luna@low/codex",
         "role-auditor": "openai:gpt-6-luna@low/codex",
         "exploratory-qa": "google:gemini-4-hydrogen@low/agy",
+        "discoverer": "openai:gpt-6.2-astra@high/codex",
+        "discovery-auditor": "openai:gpt-6-luna@medium/codex",
     }
 
 

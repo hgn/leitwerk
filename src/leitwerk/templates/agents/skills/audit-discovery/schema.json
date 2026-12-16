@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "discovery-auditor" },
+    "status": { "enum": ["ok", "changes_requested", "halt"] },
+    "kind": { "const": "audit" },
+    "summary": { "type": "string", "minLength": 5 },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "location", "expected", "actual"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "location": { "type": "string" },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" }
+        }
+      }
+    }
+  }
+}

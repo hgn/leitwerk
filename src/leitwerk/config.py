@@ -167,3 +167,26 @@ def remove_family_keys(repo_root: Path) -> bool:
         return False
     path.write_text(cleaned, encoding="utf-8")
     return True
+
+
+DISCOVERY_ROLES = (
+    '\n[roles.discoverer]\nspec = "google:gemini-4-neon@xhigh/agy"\ntimeout_seconds = 600\n'
+    '\n[roles.discovery-auditor]\nspec = "anthropic:claude-sonnet-5-5@high/claude"\n'
+    "timeout_seconds = 600\n"
+)
+_PAIRS_END = re.compile(r"(distinct_pairs\s*=\s*\[.*?)(\n\])", flags=re.S)
+
+
+def ensure_discovery_roles(repo_root: Path) -> bool:
+    """Add the discoverer roles and their independence pair to a roles.toml that predates them."""
+    path = factory_state_dir(repo_root) / "config/roles.toml"
+    text = path.read_text(encoding="utf-8")
+    if "[roles.discoverer]" in text:
+        return False
+    pair = '  ["discoverer", "discovery-auditor"],'
+    if _PAIRS_END.search(text):
+        text = _PAIRS_END.sub(lambda m: f"{m.group(1)}\n{pair}{m.group(2)}", text, count=1)
+    else:
+        text = f"[independence]\ndistinct_pairs = [\n{pair}\n]\n\n{text}"
+    path.write_text(text.rstrip("\n") + "\n" + DISCOVERY_ROLES, encoding="utf-8")
+    return True

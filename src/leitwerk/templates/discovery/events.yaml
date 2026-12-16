@@ -1,0 +1,36 @@
+# Event model, schema-checked by `leitwerk validate`.
+# IDs are unique and carry a prefix: EVT- CMD- ACT- EXT- POL- RM- HS-. Every reference must
+# resolve. Names use glossary terms only (no forbidden alias). No technology in names.
+version: 1
+
+# An event is a business fact in the past tense. It needs exactly one trigger:
+# a command, a policy or origin: time.
+#   - id: EVT-BaselineFrozen
+#     name: Baseline frozen
+#     command: CMD-FreezeBaseline      # or: policy: POL-x   or: origin: time
+events: []
+
+# actors:
+#   - {id: ACT-Operator, name: Operator}
+# external_systems:
+#   - {id: EXT-Forge, name: Forge}
+# commands:
+#   - {id: CMD-FreezeBaseline, name: Freeze baseline, actor: ACT-Operator}
+# policies:
+#   - {id: POL-FreezeOnApproval, name: Freeze on approval, when: EVT-HlrApproved,
+#      then: CMD-FreezeBaseline}
+# read_models:
+#   - {id: RM-BaselineList, name: Baseline list, fed_by: [EVT-BaselineFrozen],
+#      used_by: [ACT-Operator]}
+# hotspots:
+#   - {id: HS-1, question: "Who may freeze?", status: open, refs: [CMD-FreezeBaseline]}
+#     # resolved hotspots also carry: resolution: "..."
+# flows:
+#   - {name: Release, events: [EVT-HlrApproved, EVT-BaselineFrozen]}
+
+# Only when the project enables aggregates in .leitwerk/config/budgets.toml ([discovery]):
+# aggregates:
+#   - {id: AGG-Baseline, name: Baseline, commands: [CMD-FreezeBaseline],
+#      events: [EVT-BaselineFrozen]}
+# bounded_contexts:
+#   - {id: BC-Release, name: Release, aggregates: [AGG-Baseline]}

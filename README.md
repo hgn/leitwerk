@@ -706,7 +706,7 @@ leitwerk task --issue 14
    leitwerk proposal accept <nr>   # after confirming or correcting the change package
    ```
    For an empty project the first proposal routes to `leitwerk discover`; large proposals go through `leitwerk shape` first. Accepting writes the approved HLR wording into `specs/hlr.yaml` as your commit.
-1. Review `specs/hlr.yaml` (by hand or via `agy -i "Help me draft specs/hlr.yaml using /grill-me."`).
+1. Review `specs/hlr.yaml` (by hand or via `agy -i "Help me draft specs/hlr.yaml using /grilling."`).
 2. Run `leitwerk grill` to update glossary, ADRs, derived requirements, and `specs/spec.md`. Name `Proposal: #<nr>` in the spec PR.
 3. Cross-check and freeze the baseline:
    ```bash

@@ -20,6 +20,7 @@ from leitwerk.config import (
     load_roles_config,
     parse_yaml_frontmatter,
 )
+from leitwerk.discovery import DISCOVERY_DIR, validate_discovery
 from leitwerk.modelprofile import load_profiles, profile_file_errors
 from leitwerk.models import (
     DEFAULT_STAGING_EXCLUDES,
@@ -38,7 +39,7 @@ ALLOWED_UNDERSCORE_NAMES: frozenset[str] = frozenset(
     {"__init__.py", "ISSUE_TEMPLATE", "PULL_REQUEST_TEMPLATE.md"}
 )
 FACTORY_OWNED_ROOTS: frozenset[str] = frozenset(
-    {".agents", ".github", ".leitwerk", "specs", "factory"}
+    {".agents", ".github", ".leitwerk", "specs", "factory", DISCOVERY_DIR}
 )
 _UNSAFE_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("pipe-to-shell installer", re.compile(r"\b(curl|wget)\b[^\n|]*\|\s*(ba)?sh\b", re.I)),
@@ -52,6 +53,7 @@ _UNSAFE_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 @dataclass
 class ValidationReport:
     errors: list[str] = field(default_factory=list)
+    info: list[str] = field(default_factory=list)  # facts that never fail the check
     checked_files: int = 0
 
     @property
@@ -98,6 +100,7 @@ def validate_prose_hygiene(repo_root: Path, report: ValidationReport) -> None:
         repo_root / "README.md",
         *sorted((repo_root / ".agents").rglob("*.md")),
         *sorted((repo_root / "specs").rglob("*.md")),
+        *sorted((repo_root / DISCOVERY_DIR).rglob("*.md")),
         *sorted((repo_root / "factory").glob("*.md")),
     ]
     for path in targets:
@@ -319,6 +322,17 @@ def validate_specs(
                 )
 
 
+def check_discovery(repo_root: Path, report: ValidationReport) -> None:
+    if not (repo_root / DISCOVERY_DIR).is_dir():
+        return
+    errors, info = validate_discovery(repo_root)
+    report.checked_files += sum(
+        1 for name in ("vision.md", "events.yaml") if (repo_root / DISCOVERY_DIR / name).is_file()
+    )
+    report.errors.extend(errors)
+    report.info.extend(info)
+
+
 def validate_registries(repo_root: Path, report: ValidationReport) -> None:
     state_dir = factory_state_dir(repo_root)
     implementation_profile_path = state_dir / "config/implementation.toml"
@@ -370,6 +384,7 @@ def validate_repo(repo_root: Path, *, check_baseline_lock: bool = True) -> Valid
     validate_claude_symlink(repo_root, report)
     validate_agents_and_budgets(repo_root, report)
     validate_specs(repo_root, report, check_baseline_lock=check_baseline_lock)
+    check_discovery(repo_root, report)
     validate_registries(repo_root, report)
     return report
 

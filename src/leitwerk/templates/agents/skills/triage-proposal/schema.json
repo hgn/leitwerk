@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "required": [
+    "role", "status", "summary", "comment", "levels", "touches", "hlr_drafts", "non_goals",
+    "open_question"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "discoverer" },
+    "status": { "enum": ["ok", "halt"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "comment": { "type": "string", "minLength": 20 },
+    "levels": {
+      "type": "array",
+      "items": { "enum": ["vision", "hlr", "req", "spec", "adr", "glossary", "events", "ticket"] }
+    },
+    "touches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["level", "add", "change"],
+        "additionalProperties": false,
+        "properties": {
+          "level": { "enum": ["vision", "hlr", "req", "spec", "adr", "glossary", "events"] },
+          "add": { "type": "array", "items": { "type": "string" } },
+          "change": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "hlr_drafts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "statement"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": ["string", "null"] },
+          "title": { "type": "string", "minLength": 3 },
+          "statement": { "type": "string", "minLength": 5 }
+        }
+      }
+    },
+    "non_goals": { "type": "array", "items": { "type": "string" } },
+    "open_question": { "type": "string" }
+  }
+}

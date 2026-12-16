@@ -238,6 +238,11 @@ class GitConfig(StrictModel):
     off_hours: bool = False
 
 
+class DiscoveryConfig(StrictModel):
+    # Aggregates and bounded contexts in events.yaml, for business applications only.
+    aggregates: bool = False
+
+
 class GithubConfig(StrictModel):
     # Job check names as GitHub reports them: "<caller job id> / <reusable job id>".
     # The leitwerk/review commit status is always required on top of these.
@@ -269,6 +274,7 @@ class BudgetsConfig(StrictModel):
     phase: PhaseConfig = Field(default_factory=PhaseConfig)
     fast_track: FastTrackBudget = Field(default_factory=FastTrackBudget)
     git: GitConfig = Field(default_factory=GitConfig)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)
     usage: UsageConfig = Field(default_factory=UsageConfig)
     local_verify: LocalVerifyConfig = Field(default_factory=LocalVerifyConfig)

@@ -17,6 +17,8 @@ holdout-test-author = "openai:gpt-6.2-astra@high/codex"
 defect-analyst = "openai:gpt-6.2-astra@medium/codex"
 role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
+discoverer = "anthropic:claude-opus-5-5@high/claude"
+discovery-auditor = "openai:gpt-6.2-astra@high/codex"
 
 [profiles.balanced-openai-gemini]
 specifier = "openai:gpt-6.2-astra@high/codex"
@@ -30,6 +32,8 @@ holdout-test-author = "openai:gpt-6-luna@medium/codex"
 defect-analyst = "openai:gpt-6-luna@low/codex"
 role-auditor = "openai:gpt-6-luna@low/codex"
 exploratory-qa = "google:gemini-4-hydrogen@low/agy"
+discoverer = "openai:gpt-6.2-astra@high/codex"
+discovery-auditor = "openai:gpt-6-luna@medium/codex"
 
 [profiles.openai-heavy]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -43,6 +47,8 @@ holdout-test-author = "anthropic:claude-sonnet-5-5@high/claude"
 defect-analyst = "openai:gpt-6.2-astra@medium/codex"
 role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
+discoverer = "anthropic:claude-opus-5-5@high/claude"
+discovery-auditor = "openai:gpt-6.2-astra@high/codex"
 
 [profiles.claude-heavy]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -56,6 +62,8 @@ holdout-test-author = "openai:gpt-6.2-astra@high/codex"
 defect-analyst = "anthropic:claude-sonnet-5-5@medium/claude"
 role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
+discoverer = "anthropic:claude-opus-5-5@high/claude"
+discovery-auditor = "openai:gpt-6.2-astra@high/codex"
 
 [profiles.claude-only]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -69,6 +77,8 @@ holdout-test-author = "anthropic:claude-opus-5-5@high/claude"
 defect-analyst = "anthropic:claude-sonnet-5-5@medium/claude"
 role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
+discoverer = "anthropic:claude-opus-5-5@high/claude"
+discovery-auditor = "anthropic:claude-sonnet-5-5@high/claude"
 
 [profiles.openai-only]
 specifier = "openai:gpt-6.2-sol@high/codex"
@@ -82,6 +92,8 @@ holdout-test-author = "openai:gpt-6.2-astra@high/codex"
 defect-analyst = "openai:gpt-6.2-astra@medium/codex"
 role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
+discoverer = "openai:gpt-6.2-sol@high/codex"
+discovery-auditor = "openai:gpt-6.2-astra@high/codex"
 
 [profiles.cheap]
 specifier = "anthropic:claude-sonnet-5-5@medium/claude"
@@ -95,3 +107,6 @@ holdout-test-author = "openai:gpt-6.2-astra@medium/codex"
 defect-analyst = "anthropic:claude-haiku-5-5@medium/claude"
 role-auditor = "anthropic:claude-haiku-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-haiku-5-5@medium/claude"
+discoverer = "anthropic:claude-sonnet-5-5@medium/claude"
+discovery-auditor = "openai:gpt-6.2-astra@medium/codex"
+

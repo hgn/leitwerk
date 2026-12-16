@@ -438,7 +438,7 @@ def _compute_phase_and_next(
             1,
             PHASES[0],
             "Draft high-level requirements in specs/hlr.yaml (4 to 6 crisp HLRs for Baseline 1).",
-            'agy -i "Help me draft specs/hlr.yaml using /grill-me."',
+            'agy -i "Help me draft specs/hlr.yaml using /grilling."',
         )
     if baseline_name is None or spec_open_questions:
         return (
