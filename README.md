@@ -17,6 +17,15 @@ At the same time, simply letting coding agents run unattended fails in predictab
 - **Right-sized workflows:** Use the full spec-driven pipeline for new features, or a single one-shot command (`leitwerk task`) for small bugfixes and maintenance tasks.
 - **Configurable safety and speed:** Pick your isolation runtime (`podman`, `bwrap`, or `unboxed`) and automation level (manual, sequential queue, or parallel worktrees).
 - **Install once, reuse across projects:** Keep the engine in one central `uv` CLI (`leitwerk`). Implementation repositories hold only their own specs, code, and toolchain, and pull updates with `leitwerk upgrade`.
+- **One entry for every change:** Ideas do not arrive sorted. `leitwerk proposal new "<one sentence>"` takes any idea, works out which levels it touches (vision, HLR, REQ, ADR, spec, or none), and picks the path. No contract change merges without an accepted proposal.
+
+### How Work Flows Through Leitwerk
+
+![Leitwerk phases: propose, discover, specify, freeze, slice, build, release, with the project phase moving from pilot to maintain](assets/leitwerk-phases.svg)
+
+Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project moves from `pilot` to `maintain` through the pilot exit gate.
+
+Stages 1 and 2 are designed in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md) and are being built; until then the specification chain starts at `specs/hlr.yaml`.
 
 ---
 
@@ -151,13 +160,15 @@ Fast-track is **never** an unguarded backdoor:
 
 ### Which Path Should I Use? (Typical Everyday Patterns)
 
+Not sure which row fits? Run `leitwerk proposal new "<one sentence>"`: triage classifies the idea and picks the path, including "contract unchanged, straight to a ticket".
+
 | Situation | Path to Use | Concrete Examples | How Specs and ADRs Stay in Sync |
 | :--- | :--- | :--- | :--- |
 | **Below the specification threshold** (no change to external behavior, interfaces, or architecture) | **Fast-Track** (`leitwerk task`) | - Fix a crash on empty CSV input + regression test<br>- Fix an off-by-one bug against an existing requirement<br>- Split an oversized internal file or clean up helper functions<br>- Fix a flaky unit test or compiler warning | `specs/` stays `:ro`; second-model reviewer states `Spec/ADR impact`; human merge checklist confirms zero drift |
-| **New feature or changed external behavior** (CLI flags, APIs, file formats, user flows) | **Full Spec Workflow** (start at `specs/hlr.yaml`) | - Add a new `export --format reqif` command<br>- Change an existing API schema or error contract<br>- Add a new UI view or search filter | Update `specs/hlr.yaml` -> `leitwerk grill` -> `consistency-check` -> freeze next baseline (`baseline-2`) -> slice & blind tests -> `leitwerk ticket` / `leitwerk fly` |
-| **Architectural or dependency change** (new database, framework, library, or module boundary) | **Full Spec Workflow** (start with an ADR) | - Introduce SQLite or Postgres storage<br>- Add a major third-party library<br>- Split a monolith into `core/` and `ui/` layers | Write or supersede an ADR in `specs/adr/` -> add deterministic boundary rule in `.leitwerk/config/fitness.toml` -> freeze baseline -> run tickets |
+| **New feature or changed external behavior** (CLI flags, APIs, file formats, user flows) | **Full Spec Workflow** (start with `leitwerk proposal new`) | - Add a new `export --format reqif` command<br>- Change an existing API schema or error contract<br>- Add a new UI view or search filter | `leitwerk proposal new` -> triage and shape -> `proposal accept` -> `leitwerk grill` -> `consistency-check` -> freeze next baseline (`baseline-2`) -> slice & blind tests -> `leitwerk ticket` / `leitwerk fly` |
+| **Architectural or dependency change** (new database, framework, library, or module boundary) | **Full Spec Workflow** (start with an ADR) | - Introduce SQLite or Postgres storage<br>- Add a major third-party library<br>- Split a monolith into `core/` and `ui/` layers | `leitwerk proposal new` (triage drafts the ADR) -> write or supersede the ADR in `specs/adr/` -> add deterministic boundary rule in `.leitwerk/config/fitness.toml` -> freeze baseline -> run tickets |
 | **Large multi-module refactoring** (`> 8` files or `> 300` diff lines) | **Full Spec Workflow** (Feature Slice tickets) | - Reorganize package layout across 20 files<br>- Migrate internal data structures across modules | Break into small dependency-ordered slice tickets so each PR stays reviewable and testable |
-| **Fast-track task unexpectedly grows into a spec/ADR change** | **Escalate to Full Spec Workflow** | - A "quick bugfix" reveals an undefined edge case or requires a new dependency | Agent/reviewer halts (or you spot it in the PR checklist) -> record the decision in `specs/` or `specs/adr/` first, then continue |
+| **Fast-track task unexpectedly grows into a spec/ADR change** | **Escalate to Full Spec Workflow** | - A "quick bugfix" reveals an undefined edge case or requires a new dependency | Agent/reviewer halts (or you spot it in the PR checklist) -> `leitwerk proposal new --from <issue>` -> record the accepted decision in `specs/` or `specs/adr/`, then continue |
 
 ---
 
@@ -182,6 +193,12 @@ flowchart LR
   ADR --> REQ
   REQ --> SPEC --> A2 --> LOCK
 ```
+
+### Before the Chain: Discovery and Proposals
+
+The chain below is the contract. What feeds it lives next to it in `discovery/`: `vision.md` (problem, users, goals, non-goals), `events.yaml` (a lean event storming with open hotspots), `initiatives/` (shaped proposals) and `research/` (cited findings with an expiry date). `discovery/` keeps evolving after a freeze; `gate entry` records its Git tree hash in `baseline.lock.json` as the origin of the baseline. HLRs point back with `source`, REQs with `domain_ref`.
+
+Every change to `specs/` or `discovery/vision.md` needs an accepted proposal. `pr-gate` checks that the PR names `Proposal: #N` and that the issue is accepted. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
 ### What Is Each File For?
 
@@ -683,8 +700,14 @@ leitwerk task --issue 14
 ```
 
 ### Add a New Feature or Change a Requirement (Full Spec Flow)
-1. Edit `specs/hlr.yaml` (by hand or via `agy -i "Help me draft specs/hlr.yaml using /grill-me."`).
-2. Run `leitwerk grill` to update glossary, ADRs, derived requirements, and `specs/spec.md`.
+0. Start with a proposal and let triage classify it:
+   ```bash
+   leitwerk proposal new "Compare two baselines and show what changed"
+   leitwerk proposal accept <nr>   # after confirming or correcting the change package
+   ```
+   For an empty project the first proposal routes to `leitwerk discover`; large proposals go through `leitwerk shape` first. Accepting writes the approved HLR wording into `specs/hlr.yaml` as your commit.
+1. Review `specs/hlr.yaml` (by hand or via `agy -i "Help me draft specs/hlr.yaml using /grill-me."`).
+2. Run `leitwerk grill` to update glossary, ADRs, derived requirements, and `specs/spec.md`. Name `Proposal: #<nr>` in the spec PR.
 3. Cross-check and freeze the baseline:
    ```bash
    leitwerk run spec-auditor --skill consistency-check --prompt "Cross-check specs/ before baseline freeze."
@@ -776,6 +799,7 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Parallel DAG Feature Slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
 | ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
 | ❌ | **Service sidecars / Digital Twins** | No built-in multi-container database, browser, or mock-API sidecar runner yet |
+| ❌ | **Proposal gate and discovery** | `leitwerk proposal`, `discover` and `shape`, the `discovery/` directory and the `pr-gate` proposal check; designed in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md) |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |
 
 ---
