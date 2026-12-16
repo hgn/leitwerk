@@ -16,7 +16,7 @@ description: >-
    - `duplicate`: cite the canonical issue number.
    - `user-error`: cite the exact spec/CLI rule and propose clearer error wording if confusing.
    - `bugfix`: cite the exact violated `REQ-NNNN` and define a minimal regression test.
-   - `req-change`: behavior matches current spec, or spec is silent; draft a requirement change proposal for human approval (triggers a new baseline).
+   - `req-change`: behavior matches current spec, or spec is silent. The contract is wrong, not the code: open a proposal with `leitwerk proposal new --from N` (N is the defect issue) and open no fix ticket. Accepting it triggers a new baseline.
    *Done when:* verdict, linked IDs, and next action are unambiguous.
 
 ## Guardrails

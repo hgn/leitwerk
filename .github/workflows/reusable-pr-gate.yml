@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
   pull-requests: read
   statuses: write
 
@@ -52,6 +53,18 @@ jobs:
           uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
             leitwerk path-guard --role "$ROLE" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --repo-root "$GITHUB_WORKSPACE"
+
+      - name: Require an accepted proposal for contract and vision changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" \
+            leitwerk proposal-guard --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "$PR_NUMBER" --repo-root "$GITHUB_WORKSPACE"
 
       - name: Mark PRs without reviewable changes as reviewed, carry over unchanged reviews
         env:

@@ -30,6 +30,12 @@ RoleExecutorFn = Callable[
 ]
 
 
+PROPOSAL_HINT = (
+    " If the task needs a change to specs/, run `leitwerk proposal new --from N` for the issue"
+    ' or `leitwerk proposal new "<text>"`.'
+)
+
+
 @dataclass
 class FastTrackResult:
     exit_code: int
@@ -290,7 +296,8 @@ def run_fast_track_task(
             f"<= {max_lines} diff lines).\n"
             "Rules:\n"
             "- Read specs/ and specs/adr/ read-only; if this task requires changing requirements "
-            "or architecture, return status='halt' immediately.\n"
+            "or architecture, return status='halt' immediately and name "
+            "`leitwerk proposal new --from N` in the summary.\n"
             "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
             f"Task:\n{task_context}"
             + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
@@ -334,7 +341,7 @@ def run_fast_track_task(
                 branch,
                 attempt,
                 tracked,
-                summary=str(impl_payload.get("summary", "implementer halted")),
+                summary=str(impl_payload.get("summary", "implementer halted")) + PROPOSAL_HINT,
             )
 
         # Deterministic scope guard before spending any reviewer tokens

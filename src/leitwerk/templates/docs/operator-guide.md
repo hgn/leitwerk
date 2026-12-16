@@ -100,8 +100,34 @@ the touched IDs, the route and the overlaps with other open proposals.
 - `leitwerk validate` checks `discovery/events.yaml` (IDs, references, triggers, glossary
   aliases) and reports the `[OPEN]` markers left in `vision.md`. It also checks briefs (every section,
   2 to 5 slices, one allowed recommendation, a change package block) and research files
-  (question, source URLs, `created`, `expires`; expired is a warning). The gate that requires an
-  accepted proposal for every contract change follows in a later release.
+  (question, source URLs, `created`, `expires`; expired is a warning). It resolves `source` of
+  HLRs (`VIS-G<n>` anchors in the goals of `vision.md`, `PROP-<n>` by format, `INIT-<slug>`
+  against `discovery/initiatives/`) and `domain_ref` of REQs (`CMD-` and `EVT-` IDs of
+  `events.yaml`). A dangling link is an error; both fields are optional.
+
+### The proposal gate
+
+`pr-gate` runs `leitwerk proposal-guard --base --head --pr`. A PR that changes
+`specs/hlr.yaml`, `specs/requirements.yaml`, `specs/spec.md`, `specs/adr/`,
+`specs/glossary.yaml` or `discovery/vision.md` must name `Proposal: #N` at the start of a line
+in the PR body or in a commit message. Issue N must carry the label `accepted`, set by someone
+with write access (a later removal or a label from anyone else does not count). A diff that
+only changes `specs/baseline.lock.json` is exempt. Put the line in the PR body, then rerun the
+check or edit the body; the gate also runs on `edited`.
+
+`[discovery] proposal_gate = "warn"` only warns until two weeks after `proposal_gate_since`
+(stored by `init` and `upgrade`), then it fails. The maintain phase always fails.
+`proposal_gate = "enforce"` fails at once. The mode is read from the base branch, so a PR cannot
+loosen its own gate.
+
+`leitwerk gate entry` records the Git tree hash of `discovery/` in `baseline.lock.json`
+(`discovery_tree`, informative, never verified) and checks discovery: `[OPEN]` markers left in
+the vision, open hotspots that touch an HLR, new HLRs without `source`. They are warnings in
+`pilot` and errors in `maintain`. An invalid `events.yaml` is always an error.
+
+`leitwerk status` and the dashboard show the proposals by route, parked proposals that a model
+change affects, open hotspots, `[OPEN]` markers, HLRs without `source`, retro proposals and
+expired research.
 
 ## Handle review findings
 

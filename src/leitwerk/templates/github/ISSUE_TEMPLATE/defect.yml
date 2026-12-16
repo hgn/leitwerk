@@ -3,6 +3,11 @@ description: Defect found after integration or release, with mandatory escape an
 title: "[DEFECT] "
 labels: ["type:defect", "status:open"]
 body:
+  - type: markdown
+    attributes:
+      value: >-
+        If the contract itself is wrong (the code follows it), do not fix code. Run
+        `leitwerk proposal new --from N` (N is this issue).
   - type: input
     id: req-id
     attributes:
