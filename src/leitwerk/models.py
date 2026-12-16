@@ -30,6 +30,8 @@ class HighLevelRequirement(StrictModel):
     id: str = Field(pattern=r"^HLR-\d{4}$")
     title: str = Field(min_length=3)
     statement: str = Field(min_length=5)
+    # Origin in discovery: VIS-G<n>, PROP-<n> or INIT-<slug>. Resolved by `leitwerk validate`.
+    source: list[str] = Field(default_factory=list)
 
 
 class HlrFile(StrictModel):
@@ -44,6 +46,8 @@ class DerivedRequirement(StrictModel):
     statement: str = Field(min_length=5)
     verification: Literal["unit", "component", "acceptance"]
     criterion: str = Field(min_length=3)
+    # Domain origin in discovery/events.yaml: CMD-<name> or EVT-<name>.
+    domain_ref: list[str] = Field(default_factory=list)
 
 
 class RequirementsFile(StrictModel):
@@ -64,6 +68,9 @@ class BaselineLock(StrictModel):
     baseline: str = Field(min_length=1)
     frozen_at: str = Field(min_length=1)
     files: dict[str, str] = Field(default_factory=dict)
+    # Git tree hash of discovery/ at freeze time. Informative: it names the discovery state the
+    # baseline rests on and is never verified.
+    discovery_tree: str | None = None
 
 
 class AdrFrontmatter(StrictModel):
@@ -250,6 +257,11 @@ class DiscoveryConfig(StrictModel):
     aggregates: bool = False
     # Months a research file in discovery/research/ stays valid before it is flagged expired.
     research_expiry_months: int = Field(default=12, ge=1, le=120)
+    # "warn" reports a contract change without an accepted proposal, then turns into "enforce"
+    # two weeks after `proposal_gate_since` (the day `init` or `upgrade` stored). The maintain
+    # phase always enforces.
+    proposal_gate: Literal["warn", "enforce"] = "warn"
+    proposal_gate_since: dt.date | None = None
 
 
 class GithubConfig(StrictModel):

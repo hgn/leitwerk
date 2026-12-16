@@ -10,7 +10,8 @@ from pathlib import Path
 
 import yaml
 
-from leitwerk.config import factory_state_dir, load_implementation_profile
+from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
+from leitwerk.discoverygate import discovery_tree, entry_findings
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.implementation import run_implementation_checks
 from leitwerk.models import BaselineLock, HoldoutFeedback, HoldoutManifest
@@ -30,6 +31,7 @@ class GateResult:
     gate: str
     ok: bool
     messages: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     holdout_feedback: list[HoldoutFeedback] = field(default_factory=list)
 
 
@@ -63,6 +65,15 @@ def run_entry_gate(repo_root: Path, baseline_name: str) -> GateResult:
             messages=["specs/spec.md still has open questions; cannot freeze baseline."],
         )
 
+    phase = load_budgets_config(repo_root).phase.current
+    errors, warnings = entry_findings(repo_root, phase)
+    if errors:
+        return GateResult(
+            gate="entry",
+            ok=False,
+            messages=[f"Discovery check (phase {phase}): {line}" for line in errors],
+        )
+
     specs_dir = repo_root / "specs"
     file_hashes: dict[str, str] = {}
     for file_path in sorted(p for p in specs_dir.rglob("*") if p.is_file()):
@@ -75,16 +86,18 @@ def run_entry_gate(repo_root: Path, baseline_name: str) -> GateResult:
         baseline=baseline_name,
         frozen_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         files=file_hashes,
+        discovery_tree=discovery_tree(repo_root),
     )
     lock_path = specs_dir / "baseline.lock.json"
     lock_path.write_text(
-        json.dumps(lock.model_dump(mode="json"), indent=2) + "\n",
+        json.dumps(lock.model_dump(mode="json", exclude_none=True), indent=2) + "\n",
         encoding="utf-8",
     )
     return GateResult(
         gate="entry",
         ok=True,
         messages=[f"Baseline '{baseline_name}' frozen ({len(file_hashes)} files hashed)."],
+        warnings=[f"Discovery check (phase {phase}): {line}" for line in warnings],
     )
 
 

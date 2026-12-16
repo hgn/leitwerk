@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from leitwerk import modelspec
+from leitwerk import modelspec, validate
 from leitwerk.config import (
     factory_state_dir,
     load_budgets_config,
@@ -21,8 +21,9 @@ from leitwerk.config import (
     project_name,
 )
 from leitwerk.debt import Shortcut, collect_shortcuts
+from leitwerk.discoverystats import DiscoveryStats, format_lines, local_stats, with_proposals
 from leitwerk.gates import has_open_questions
-from leitwerk.github import DataError, GithubData, fetch_github
+from leitwerk.github import DataError, GithubData, fetch_github, list_threads
 from leitwerk.journal import read_all_entries
 from leitwerk.metrics import (
     TicketRunMetric,
@@ -219,6 +220,7 @@ class ProjectSnapshot:
     auto_merge: bool = False
     work_mode: str = "individual"
     baseline_file: str = ""
+    discovery: DiscoveryStats = field(default_factory=DiscoveryStats)
 
 
 PHASES: tuple[str, ...] = (
@@ -727,6 +729,8 @@ def collect_project_snapshot(
         github, every_issue, len(tickets), len(internal_items), metric_load, len(journal)
     )
 
+    discovery = _discovery(repo_root, github, strict=strict)
+
     return ProjectSnapshot(
         repo_name=project_name(repo_root),
         project_summary=_project_summary(repo_root),
@@ -765,7 +769,29 @@ def collect_project_snapshot(
         auto_merge=auto_merge,
         work_mode=_work_mode(repo_root),
         baseline_file="specs/baseline.lock.json" if lock_path.is_file() else "",
+        discovery=discovery,
     )
+
+
+def _discovery(repo_root: Path, github: _GithubRead | None, *, strict: bool) -> DiscoveryStats:
+    """Local discovery numbers, plus the proposal numbers when GitHub was read."""
+    stats = local_stats(repo_root, validate.today())
+    if not stats.present or github is None:
+        return stats
+    issues = {
+        int(item["number"]): (frozenset(item["labels"]), str(item["state"]).upper())
+        for item in github.issues
+        if "proposal" in item["labels"]
+    }
+    threads = None
+    if issues:
+        # The comments carry the change packages; one list call reads them all.
+        try:
+            threads = {t.number: t for t in list_threads(repo_root, "proposal")}
+        except (RuntimeError, ValueError) as exc:
+            if strict:
+                raise DataError("proposals", str(exc)) from None
+    return with_proposals(repo_root, stats, issues, threads)
 
 
 def _work_mode(repo_root: Path) -> str:
@@ -879,6 +905,10 @@ def format_status_text(snap: ProjectSnapshot) -> str:
             f"Cached: {format_tokens(tot_cached)} (hit {hit}) | "
             f"Cost: {format_cost(tot_cost)}"
         )
+
+    discovery_lines = format_lines(snap.discovery)
+    if discovery_lines:
+        lines.extend(["", *discovery_lines])
 
     lines.extend(
         [
@@ -1014,4 +1044,9 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
         f"{ticket_rows}\n\n"
         "## Factory KPIs\n\n"
         f"{kpi_body}"
+        + (
+            "\n\n## Discovery\n\n" + "\n".join(f"- {line}" for line in format_lines(snap.discovery))
+            if snap.discovery.present
+            else ""
+        )
     )

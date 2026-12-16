@@ -25,7 +25,7 @@ At the same time, simply letting coding agents run unattended fails in predictab
 
 Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project moves from `pilot` to `maintain` through the pilot exit gate.
 
-Stages 1 and 2 are designed in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md) and are being built; until then the specification chain starts at `specs/hlr.yaml`.
+The design behind stages 1 and 2 is in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
 ---
 
@@ -198,7 +198,7 @@ flowchart LR
 
 The chain below is the contract. What feeds it lives next to it in `discovery/`: `vision.md` (problem, users, goals, non-goals), `events.yaml` (a lean event storming with open hotspots), `initiatives/` (shaped proposals) and `research/` (cited findings with an expiry date). `discovery/` keeps evolving after a freeze; `gate entry` records its Git tree hash in `baseline.lock.json` as the origin of the baseline. HLRs point back with `source`, REQs with `domain_ref`.
 
-Every change to `specs/` or `discovery/vision.md` needs an accepted proposal. `pr-gate` checks that the PR names `Proposal: #N` and that the issue is accepted. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
+Every change to the contract files (`specs/hlr.yaml`, `requirements.yaml`, `spec.md`, `adr/`, `glossary.yaml`) or `discovery/vision.md` needs an accepted proposal. `pr-gate` runs `leitwerk proposal-guard`: the PR body or a commit names `Proposal: #N`, and the issue carries `accepted`, set by someone with write access. A freeze that only updates the baseline lock is exempt. The check warns for two weeks after `init` or `upgrade`, then fails; in `maintain` it always fails. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
 ### What Is Each File For?
 
@@ -797,9 +797,9 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Deterministic architectural fitness functions** | `leitwerk fitness` + project-owned `fitness.toml` (file size limits, polyglot ADR boundary rules, anti-patterns, native tool hooks, `--metrics-file` ratchet) |
 | ✅ | **Built-in secret scanner on `implementation/` and `tests/`** | Deterministic pre-push and PR CI scan for AWS keys, GitHub tokens, private keys, and API keys |
 | ✅ | **Parallel DAG Feature Slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
+| ✅ | **Proposal gate and discovery** | `leitwerk proposal`, `discover` and `shape`, the `discovery/` directory, `source` and `domain_ref` links into the contract, and the `pr-gate` proposal check (`leitwerk proposal-guard`); see [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md) |
 | ❌ | **Strict network egress allowlist (`llm-only` proxy)** | Only `network: none` is kernel-enforced today; agent containers have unrestricted outbound network |
 | ❌ | **Service sidecars / Digital Twins** | No built-in multi-container database, browser, or mock-API sidecar runner yet |
-| ❌ | **Proposal gate and discovery** | `leitwerk proposal`, `discover` and `shape`, the `discovery/` directory and the `pr-gate` proposal check; designed in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md) |
 | ❌ | **Fine-grained per-REQ baseline lock** | Currently one global SHA-256 lock across `specs/` |
 
 ---

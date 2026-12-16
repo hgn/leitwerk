@@ -9,6 +9,7 @@ description: >-
 
 ## Inputs
 - `specs/hlr.yaml`, `specs/glossary.yaml`, `specs/adr/*.md`, settled grilling answers.
+- `discovery/events.yaml` and the accepted change packages, when they exist.
 
 ## Procedure
 1. Map every `HLR-NNNN` in `specs/hlr.yaml` to one or more atomic `REQ-NNNN` statements.
@@ -31,7 +32,9 @@ requirements:
     statement: <single mandatory statement>
     verification: unit | component | acceptance
     criterion: <measurable pass criterion>
+    domain_ref: [CMD-<name>, EVT-<name>]   # optional: origin in discovery/events.yaml
 ```
+Set `domain_ref` whenever the REQ implements a command or reacts to an event of the model. A REQ without a domain origin is a hint, not an error.
 
 ## Red Flags
 - Using vague words ("fast", "clean", "intuitive") without a measurable pass criterion.

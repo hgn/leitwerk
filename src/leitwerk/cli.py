@@ -157,6 +157,7 @@ from leitwerk.podman import (
 )
 from leitwerk.progress import ProgressReporter
 from leitwerk.proposalcli import discover, proposal_app
+from leitwerk.proposalgate import run_guard
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import review_base, stage_review_context
@@ -793,6 +794,31 @@ def path_guard(
     _run_path_guard(role, base, head, repo_root)
 
 
+@app.command("proposal-guard")
+def proposal_guard(
+    base: Annotated[str, typer.Option("--base")],
+    head: Annotated[str, typer.Option("--head")],
+    pr: Annotated[str, typer.Option("--pr", help="PR number, for the `Proposal: #N` line")],
+    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
+) -> None:
+    """Fail a PR that changes the contract or the vision without an accepted proposal."""
+    root = _root(repo_root)
+    try:
+        result = run_guard(root, base, head, pr)
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    for note in result.notes:
+        typer.echo(note)
+    for warning in result.warnings:
+        typer.echo(f"WARNING: {warning}", err=True)
+    for error in result.errors:
+        typer.echo(f"ERROR: {error}", err=True)
+    if not result.ok:
+        raise typer.Exit(code=1)
+    typer.echo("OK: proposal gate passed" + (" with warnings." if result.warnings else "."))
+
+
 @ratchet_app.command("check")
 def ratchet_check(
     metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
@@ -863,6 +889,8 @@ def gate_entry(
     res = run_entry_gate(_root(repo_root), baseline)
     for msg in res.messages:
         typer.echo(msg, err=not res.ok)
+    for warning in res.warnings:
+        typer.echo(f"WARNING: {warning}", err=True)
     if not res.ok:
         raise typer.Exit(code=1)
 

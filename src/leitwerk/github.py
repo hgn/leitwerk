@@ -203,6 +203,53 @@ def create_issue(repo_root: Path, title: str, body: str, labels: list[str]) -> i
     return int(match.group(1))
 
 
+def label_setter(repo_root: Path, number: int, label: str) -> str | None:
+    """Login that applied the label most recently, None when it is not on the issue now."""
+    res = _run_gh(
+        [
+            "api",
+            f"repos/{{owner}}/{{repo}}/issues/{number}/events",
+            "--paginate",
+            "--jq",
+            '.[] | select(.event == "labeled" or .event == "unlabeled")'
+            " | {event, label: .label.name, actor: .actor.login}",
+        ],
+        cwd=repo_root,
+    )
+    if not res.ok:
+        raise RuntimeError(f"cannot read the label events of issue #{number}: {res.stderr.strip()}")
+    setter: str | None = None
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("label") != label:
+            continue
+        setter = str(event.get("actor") or "") if event.get("event") == "labeled" else None
+    return setter or None
+
+
+def can_write(repo_root: Path, login: str) -> bool:
+    """True for the owner, members and collaborators with write access or more."""
+    res = _run_gh(
+        [
+            "api",
+            f"repos/{{owner}}/{{repo}}/collaborators/{login}/permission",
+            "--jq",
+            ".permission",
+        ],
+        cwd=repo_root,
+    )
+    return res.ok and res.stdout.strip() in {"admin", "maintain", "write"}
+
+
+def fetch_pr_body(repo_root: Path, pr: str) -> str:
+    res = _run_gh(["pr", "view", pr, "--json", "body", "--jq", ".body"], cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot read the body of PR {pr}: {res.stderr.strip()}")
+    return res.stdout
+
+
 def repo_url(repo_root: Path) -> str | None:
     """Web URL of the repository, or None when gh cannot tell."""
     res = _run_gh(["repo", "view", "--json", "url", "--jq", ".url"], cwd=repo_root)
@@ -575,8 +622,9 @@ def open_clarification_issue(
         f"### Agent Recommendation\n{recommendation}\n\n"
         "### Decision Protocol\n"
         "- Document the binding decision in a comment below.\n"
-        "- If this decision changes the product contract or architecture, commit the update in "
-        "`specs/` or `specs/adr/` before resuming the blocked ticket.\n"
+        "- If this decision changes the product contract or architecture, run "
+        "`leitwerk proposal new --from <this issue>`. The accepted proposal, not a direct edit, "
+        "changes `specs/` or `specs/adr/` before the blocked ticket resumes.\n"
     )
     args = [
         "issue",

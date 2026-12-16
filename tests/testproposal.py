@@ -477,7 +477,14 @@ def test_accept_writes_hlr_drafts_verbatim_on_a_branch(project: Path, forge: Fak
     assert forge.issues[1]["labels"] == {"proposal", "accepted", "baseline-next"}
     branch = "proposal/1-compare-two-baselines"
     hlr = yaml.safe_load(git(project, "show", f"{branch}:specs/hlr.yaml"))
-    assert hlr["hlr"] == [{"id": "HLR-0001", "title": "Compare baselines", "statement": statement}]
+    assert hlr["hlr"] == [
+        {
+            "id": "HLR-0001",
+            "title": "Compare baselines",
+            "statement": statement,
+            "source": ["PROP-1"],
+        }
+    ]
     assert hlr["non_goals"] == ["No merge UI"]
     message = git(project, "log", "-1", "--format=%B", branch)
     assert "Proposal: #1" in message and "Signed-off-by: Test User" in message
@@ -666,3 +673,25 @@ def test_every_profile_keeps_discoverer_and_auditor_apart(project: Path) -> None
     assert profiles
     for name, body in profiles.items():
         assert body["discoverer"] != body["discovery-auditor"], name
+
+
+def test_accept_keeps_the_origins_of_a_draft_and_adds_the_proposal(
+    project: Path, forge: FakeForge
+) -> None:
+    pkg = ChangePackage(
+        proposal=2,
+        levels=["hlr"],
+        route="shape",
+        hlr_drafts=[
+            {  # type: ignore[list-item]
+                "title": "Compare baselines",
+                "statement": "A user can compare two baselines.",
+                "source": ["VIS-G1", "PROP-2"],
+            }
+        ],
+    )
+    forge.add(2, "Compare", ["proposal"])
+    forge.issues[2]["comments"].append(package_comment("Drafts.", pkg))
+    assert invoke(project, "proposal", "accept", "2").exit_code == 0
+    hlr = yaml.safe_load(git(project, "show", "proposal/2-compare:specs/hlr.yaml"))
+    assert hlr["hlr"][0]["source"] == ["VIS-G1", "PROP-2"]

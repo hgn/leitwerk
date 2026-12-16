@@ -37,4 +37,4 @@ body:
     id: decision
     attributes:
       label: Recorded decision (filled by assigned decision owner)
-      description: If this decision changes the product contract or architecture, commit the update in specs/ or specs/adr/ before resuming the blocked ticket.
+      description: If this decision changes the product contract or architecture, run `leitwerk proposal new --from N` (N is this issue). The accepted proposal, not a direct edit, changes specs/ or specs/adr/ before the blocked ticket resumes.

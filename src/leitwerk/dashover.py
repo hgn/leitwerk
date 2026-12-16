@@ -224,6 +224,33 @@ def _journal_rows(ctx: Ctx, entries: tuple[JournalEntry, ...], full: bool) -> st
     return "".join(rows) or '<div class="nodata">The journal has no entries.</div>'
 
 
+def _discovery(ctx: Ctx) -> str:
+    """The Discovery tiles; nothing for a project without a discovery directory."""
+    d = ctx.snap.discovery
+    if not d.present:
+        return ""
+    if d.proposals_read:
+        routes = ", ".join(f"{r} {n}" for r, n in d.open_by_route) or "none open"
+        affected = f"{len(d.parked_affected)} affected by model changes"
+        proposals = [
+            tile("Open proposals", str(sum(n for _r, n in d.open_by_route)), esc(routes)),
+            tile("Parked proposals", str(d.parked), affected, "bad" if d.parked_affected else ""),
+            tile("Retro proposals", str(d.retro), "changes recorded after the fact"),
+        ]
+    else:
+        proposals = [tile("Proposals", "n/a", "GitHub was not read")]
+    tiles = "".join(
+        [
+            *proposals,
+            tile("Open hotspots", str(d.open_hotspots), "in discovery/events.yaml"),
+            tile("[OPEN] markers", str(d.open_markers), "left in the vision"),
+            tile("HLRs without origin", str(d.hlrs_without_source), "no source field"),
+            tile("Expired research", str(d.expired_research), "in discovery/research"),
+        ]
+    )
+    return f'<h2 class="sec">Discovery</h2><div class="tiles">{tiles}</div>'
+
+
 def overview(ctx: Ctx) -> str:
     s = ctx.snap
     items = all_items(s)
@@ -305,7 +332,8 @@ def overview(ctx: Ctx) -> str:
         f"<span>Phase</span><b>{esc(s.project_phase)}</b><span>Model profile</span>"
         f"<b>{esc(s.model_profile or 'none')}</b><span>Roles</span>"
         f"<b>{len(s.roles)} with cards, {len(ran)} ran</b></div></div></div>"
-        f'<div class="tiles">{tiles}</div><h2 class="sec">Milestones</h2>{_milestone_strip(ctx)}'
+        f'<div class="tiles">{tiles}</div>{_discovery(ctx)}'
+        f'<h2 class="sec">Milestones</h2>{_milestone_strip(ctx)}'
         f'<div class="grid3">{_attention(ctx)}'
         f'<div class="card-p"><div class="eyebrow">Tokens per day</div>{chart}'
         '<div class="muted tiny">Last 14 days with recorded runs.</div></div>'

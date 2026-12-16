@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,8 @@ class HlrDraft(StrictModel):
     id: str | None = None
     title: str = Field(min_length=3)
     statement: str = Field(min_length=5)
+    # Further origins (VIS-G<n>, INIT-<slug>); accept always adds PROP-<proposal>.
+    source: list[str] = Field(default_factory=list)
 
 
 class ChangePackage(StrictModel):
@@ -132,7 +135,7 @@ def render_package(package: ChangePackage) -> str:
     extra: dict[str, Any] = {}
     if package.hlr_drafts:
         extra["hlr_drafts"] = [
-            d.model_dump(mode="json", exclude_none=True) for d in package.hlr_drafts
+            d.model_dump(mode="json", exclude_defaults=True) for d in package.hlr_drafts
         ]
     if package.non_goals:
         extra["non_goals"] = package.non_goals
@@ -167,11 +170,17 @@ def package_comment(prose: str, package: ChangePackage) -> str:
     return f"{prose.strip()}\n\n{render_package(package)}\n"
 
 
-def proposal_state(thread: IssueThread) -> str:
+def state_of(labels: Iterable[str], state: str) -> str:
+    """open, parked, accepted, rejected or closed, from the labels and the issue state."""
+    found = set(labels)
     for label in ("rejected", "accepted", "parked"):
-        if label in thread.labels:
+        if label in found:
             return label
-    return "closed" if thread.state == "CLOSED" else "open"
+    return "closed" if state == "CLOSED" else "open"
+
+
+def proposal_state(thread: IssueThread) -> str:
+    return state_of(thread.labels, thread.state)
 
 
 def slugify(title: str, limit: int = 40) -> str:
@@ -200,7 +209,7 @@ def _hlr_text(path: Path, package: ChangePackage) -> str:
     header = "".join(line + "\n" for line in raw.splitlines() if line.startswith("#"))
     current = HlrFile.model_validate(yaml.safe_load(raw) or {})
     taken = [item.id for item in current.hlr]
-    entries = [item.model_dump() for item in current.hlr]
+    entries = [item.model_dump(exclude_defaults=True) for item in current.hlr]
     number = _next_hlr_number(taken)
     for draft in package.hlr_drafts:
         if draft.id is None:
@@ -211,7 +220,11 @@ def _hlr_text(path: Path, package: ChangePackage) -> str:
         if draft_id in taken:
             raise ProposalError(f"{draft_id} of the draft already exists in specs/hlr.yaml")
         taken.append(draft_id)
-        entries.append({"id": draft_id, "title": draft.title, "statement": draft.statement})
+        origin = f"PROP-{package.proposal}"
+        source = [*draft.source, *([] if origin in draft.source else [origin])]
+        entries.append(
+            {"id": draft_id, "title": draft.title, "statement": draft.statement, "source": source}
+        )
     non_goals = [*current.non_goals, *(g for g in package.non_goals if g not in current.non_goals)]
     body: dict[str, Any] = {"hlr": entries}
     if non_goals:

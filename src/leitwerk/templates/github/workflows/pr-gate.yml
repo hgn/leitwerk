@@ -3,10 +3,11 @@ name: PR Governance Gate
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
+  issues: read
   pull-requests: read
   statuses: write
 
