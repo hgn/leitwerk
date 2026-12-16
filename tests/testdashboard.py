@@ -260,7 +260,7 @@ def test_finished_lowest_milestone_hands_current_to_the_next() -> None:
     assert kinds["baseline-6"] == "open"
 
 
-def _order_snapshot():
+def _order_snapshot() -> Any:
     snap = _milestone_snapshot(
         {
             "baseline-3": (4, "done"),
