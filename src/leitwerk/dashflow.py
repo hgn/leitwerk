@@ -14,13 +14,17 @@ from datetime import UTC, datetime, tzinfo
 
 from leitwerk import modelspec
 from leitwerk.dashbase import PROVIDER_STYLE, esc, provider_of, truncate
+from leitwerk.discoverystats import UNTRIAGED, DiscoveryStats
 from leitwerk.flowdata import Run, count_transitions, halts_by_role, pauses_by_role
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
 from leitwerk.status import RoleInfo
 
 BOX_W, BOX_H = 172, 150
-COL_GAPS = (48, 48, 48, 140, 48)  # the wide one holds the implementer and reviewer loop
-MARGIN, TOP = 14, 30
+LEAD = 2  # columns of the discovery stage; the layout drops them when the project has none
+# 190: the fast-track entry pill sits before the implementer; 140: the implementer and reviewer loop
+COL_GAPS = (56, 56, 48, 48, 190, 140, 48)
+MARGIN, TOP = 14, 54
+LANE = 24  # left of the discovery column: the proposal bypass runs down here
 PILL_W, PILL_H = 132, 42
 LABEL_H = 15
 HEAD = 9  # arrowhead length in px
@@ -41,6 +45,9 @@ KIND_NAME = {
     "quota": "Quota pause",
 }
 MERGE = "merge"
+GATE_SHIFT = 52  # the freeze marker sits left of this arrow, so it leaves room beside it
+PROPOSAL = "proposal"  # a node like merge: not a role, it shows the proposal backlog
+DISCOVERY_ROLES = ("discoverer", "researcher", "discovery-auditor")
 
 
 @dataclass(frozen=True)
@@ -53,10 +60,18 @@ class Edge:
     b: int = 0
 
 
-# Order of the ticket loop: planner, test authors, implementer, reviewer rounds, merge.
+# Order of the workflow: discovery, specify and slice, then the ticket loop (planner, test
+# authors, implementer, reviewer rounds, merge). The discovery auditor, not the discoverer, hands
+# on to the specifier, like the spec auditor hands on to the slicer: an unaudited package does
+# not reach the specifier.
 EDGES = (
+    Edge(PROPOSAL, "discoverer", "flow", "right", a=-24, b=-24),
+    Edge("researcher", "discoverer", "flow", "right", b=24),
+    Edge("discoverer", "discovery-auditor", "flow", "down"),
+    Edge("discovery-auditor", "specifier", "flow", "right"),
+    Edge(PROPOSAL, "planner", "flow", "bypass"),
     Edge("specifier", "spec-auditor", "flow", "down"),
-    Edge("spec-auditor", "ticket-slicer", "flow", "down"),
+    Edge("spec-auditor", "ticket-slicer", "flow", "down", a=GATE_SHIFT),
     Edge("ticket-slicer", "planner", "flow", "right"),
     Edge("planner", "component-test-author", "flow", "right", a=-24),
     Edge("planner", "implementer", "flow", "right"),
@@ -70,32 +85,62 @@ EDGES = (
 
 # role -> (column, row); rows are relative to the main row, in units of ROW_PITCH of the column.
 POSITIONS = {
-    "specifier": (0, -2),
-    "spec-auditor": (0, -1),
-    "ticket-slicer": (0, 0),
-    "planner": (1, 0),
-    "component-test-author": (2, -1),
-    "holdout-test-author": (2, 1),
-    "implementer": (3, 0),
-    "reviewer": (4, 0),
-    MERGE: (5, 0),
+    PROPOSAL: (0, -2),
+    "researcher": (0, -1),
+    "discoverer": (1, -2),
+    "discovery-auditor": (1, -1),
+    "specifier": (2, -2),
+    "spec-auditor": (2, -1),
+    "ticket-slicer": (2, 0),
+    "planner": (3, 0),
+    "component-test-author": (4, -1),
+    "holdout-test-author": (4, 1),
+    "implementer": (5, 0),
+    "reviewer": (6, 0),
+    MERGE: (7, 0),
 }
-ROW_PITCH = {0: BOX_H + 36, 2: BOX_H // 2 + 20}
+TEST_COL = 4  # the column with two rows close together
+ROW_PITCH = {0: BOX_H + 56, 1: BOX_H + 56, 2: BOX_H + 56, TEST_COL: BOX_H // 2 + 20}
 STAGE_LABEL = {
-    0: "SPECIFY AND SLICE",
-    1: "PLAN",
-    2: "TEST FIRST",
-    3: "BUILD",
-    4: "VERIFY",
-    5: "MERGE",
+    0: "DISCOVER",
+    2: "SPECIFY AND SLICE",
+    3: "PLAN",
+    4: "TEST FIRST",
+    5: "BUILD",
+    6: "VERIFY",
+    7: "MERGE",
 }
+# Where a human or the coordinator can start: role -> commands, drawn as pills above the box.
+# `shape` sits on the discoverer: the discoverer role runs the shape session.
+ENTRY = {
+    PROPOSAL: ("proposal new",),
+    "researcher": ("research",),
+    "discoverer": ("discover", "shape"),
+    "specifier": ("grill",),
+    "ticket-slicer": ("create-issues",),
+    "planner": ("ticket \u00b7 fly",),
+}
+GATE_ENTRY = "gate entry"  # on the edge from the spec auditor to the slicer
+FAST_TRACK = "task \u00b7 bugfix"
+# Where the flow waits for a human decision: the nodes that get a hand badge.
+HUMAN_BOXES = (PROPOSAL, MERGE)
+HUMAN_STOPS = ("halt", "decision")
+PILL_INK, PILL_LINE = "#374151", "#7B8794"
+# Proposal routes in the order of the proposal box, with the words the box shows.
+ROUTE_LABEL = (
+    ("discover", "discover"),
+    ("shape", "shape"),
+    ("baseline", "baseline candidate"),
+    ("ticket", "ticket"),
+    ("park", "parked"),
+)
 # Side branches leave from the bottom of these roles: kind -> anchor shift on the source.
 STOP_SOURCES = {
     "planner": {"quota": -30, "halt": 10},
     "implementer": {"quota": -46, "halt": -8},
     "reviewer": {"quota": -60, "halt": -22, "decision": 30},
 }
-STOP_COLUMN = {"quota": 2, "halt": 3, "decision": 4}  # the pill sits under this column
+STOP_COLUMN = {"quota": 4, "halt": 5, "decision": 6}  # the pill sits under this column
 STOP_NAME = {"quota": "Quota pause", "halt": "HALT", "decision": "gate:decision"}
 STOP_ANCHOR = {  # where a source meets the pill top, relative to the pill centre
     ("quota", "planner"): -40,
@@ -160,6 +205,7 @@ class Layout:
     height: float
     aux: tuple[str, ...]
     main_y: float
+    plan_x: float  # left edge of the plan column, where the legend notes start
 
 
 def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
@@ -194,32 +240,110 @@ def role_stats(runs: list[Run], halts: Counter[str]) -> dict[str, RoleStats]:
 
 def compute_layout(roles: list[str]) -> Layout:
     """Fixed columns by workflow stage. Roles without a place go to a row of support roles."""
+    present = set(roles)
+    with_discovery = any(r in present for r in DISCOVERY_ROLES)
     col_x = [float(MARGIN)]
     for gap in COL_GAPS:
         col_x.append(col_x[-1] + BOX_W + gap)
-    present = set(roles)
+    if with_discovery:
+        col_x = [x + LANE for x in col_x]
+    else:  # no discovery roles: close the gap instead of drawing an empty stage
+        cut = col_x[LEAD] - col_x[0]
+        col_x = [x - cut for x in col_x]
     aux = tuple(sorted(r for r in roles if r not in POSITIONS))
     aux_rows = math.ceil(len(aux) / 5)
     aux_bottom = TOP + aux_rows * (BOX_H + 16) if aux else TOP
+    test_pitch = ROW_PITCH[TEST_COL]
     main_y = max(
-        TOP + 2 * ROW_PITCH[0] + BOX_H / 2, aux_bottom + 56 + BOX_H / 2 + ROW_PITCH[2] + BOX_H / 2
+        TOP + 2 * ROW_PITCH[0] + BOX_H / 2, aux_bottom + 56 + BOX_H / 2 + test_pitch + BOX_H / 2
     )
     boxes: dict[str, Box] = {}
     for name, (col, row) in POSITIONS.items():
-        if name in present or name == MERGE:
+        if name in present or name == MERGE or (name == PROPOSAL and with_discovery):
             pitch = ROW_PITCH.get(col, 0)
             boxes[name] = Box(col_x[col], main_y + row * pitch - BOX_H / 2)
     for i, name in enumerate(aux):
-        boxes[name] = Box(col_x[1 + i % 5], TOP + (i // 5) * (BOX_H + 16))
-    stack_bottom = main_y + ROW_PITCH[2] + BOX_H / 2
+        boxes[name] = Box(col_x[LEAD + 1 + i % 5], TOP + (i // 5) * (BOX_H + 16))
+    stack_bottom = main_y + test_pitch + BOX_H / 2
     pill_y = stack_bottom + max(CHANNEL.values()) + 24
     pills = {
         kind: Box(col_x[col] + (BOX_W - PILL_W) / 2, pill_y, PILL_W, PILL_H)
         for kind, col in STOP_COLUMN.items()
     }
     return Layout(
-        boxes, pills, stack_bottom, col_x[-1] + BOX_W + MARGIN, pill_y + PILL_H + 24, aux, main_y
+        boxes,
+        pills,
+        stack_bottom,
+        col_x[-1] + BOX_W + MARGIN,
+        pill_y + PILL_H + 24,
+        aux,
+        main_y,
+        col_x[LEAD + 1],
     )
+
+
+HAND = (  # a raised hand in a 14 x 15 box: four fingers, a palm and a thumb
+    '<rect x="1.5" y="3" width="2.4" height="7" rx="1.2"/>'
+    '<rect x="4.5" y="0.6" width="2.4" height="9" rx="1.2"/>'
+    '<rect x="7.5" y="1" width="2.4" height="9" rx="1.2"/>'
+    '<rect x="10.5" y="3.4" width="2.4" height="7" rx="1.2"/>'
+    '<rect x="1.5" y="7" width="11.4" height="7.4" rx="3.4"/>'
+    '<rect x="-1" y="8.6" width="2.4" height="5" rx="1.2" transform="rotate(-35 0.2 11)"/>'
+)
+
+
+def hand_icon(scale: float = 1.0) -> str:
+    """The hand glyph as SVG elements; a drawn shape, because emoji fonts differ per machine."""
+    return (
+        f'<g transform="scale({scale})" fill="#FFFFFF" stroke="{INK}" stroke-width="1" '
+        f'stroke-linejoin="round">{HAND}</g>'
+    )
+
+
+def _hand_badge(cx: float, cy: float, tip: str) -> str:
+    """A round badge with the hand: this node waits for a human decision."""
+    scale = 0.85
+    return (
+        f'<g class="human"><title>{esc(tip)}</title>'
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="10.5" fill="#FFFFFF" stroke="{PILL_LINE}" '
+        f'stroke-width="1.2"/>'
+        f'<g transform="translate({cx - 7 * scale:.1f} {cy - 7.5 * scale:.1f})">'
+        f"{hand_icon(scale)}</g></g>"
+    )
+
+
+def _pill_width(command: str) -> float:
+    return 24 + len(command) * 5.9
+
+
+def _entry_pill(x: float, y: float, command: str, tip: str) -> tuple[str, float]:
+    """A neutral pill with a play mark and the command; returns the SVG and its width."""
+    w = _pill_width(command)
+    mid = y + 7.5
+    svg = (
+        f'<g class="entry"><title>{esc(tip)}</title>'
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="15" rx="7.5" fill="#FFFFFF" '
+        f'stroke="{PILL_LINE}" stroke-width="1"/>'
+        f'<polygon points="{x + 7:.1f},{mid - 3.6:.1f} {x + 7:.1f},{mid + 3.6:.1f} '
+        f'{x + 13.2:.1f},{mid:.1f}" fill="{PILL_INK}"/>'
+        f'<text x="{x + 17:.1f}" y="{mid + 3.3:.1f}" font-size="9.5" font-weight="600" '
+        f'fill="{PILL_INK}">{esc(command)}</text></g>'
+    )
+    return svg, w
+
+
+def _entry_pills(layout: Layout) -> list[str]:
+    out: list[str] = []
+    for name, commands in ENTRY.items():
+        box = layout.boxes.get(name)
+        if box is None:
+            continue
+        x = box.x
+        for command in commands:
+            svg, w = _entry_pill(x, box.y - 19, command, f"start here: leitwerk {command}")
+            out.append(svg)
+            x += w + 6
+    return out
 
 
 def _short(value: int) -> str:
@@ -333,7 +457,48 @@ def _merge_box(box: Box, approved: int, deferred: int) -> str:
     )
 
 
-def _pill(kind: str, box: Box, total: int, note: str) -> str:
+def proposal_counts(discovery: DiscoveryStats) -> dict[str, int] | None:
+    """Open proposals per route (untriaged included) and the parked ones; None without GitHub."""
+    if not discovery.proposals_read:
+        return None
+    counts = dict(discovery.open_by_route)
+    counts["park"] = discovery.parked
+    return counts
+
+
+def _proposal_box(box: Box, counts: dict[str, int] | None) -> str:
+    _, border, text, tint = PROVIDER_STYLE["none"]
+    x, y = box.x, box.y
+    idle = not counts or not any(counts.values())
+    if counts is None:
+        rows = [("proposals not read", ""), ("(needs GitHub)", "")]
+        tip = "proposal | proposals not read, no GitHub access"
+    else:
+        routes = (*ROUTE_LABEL, (UNTRIAGED, UNTRIAGED))
+        rows = [(label, str(counts.get(route, 0))) for route, label in routes]
+        tip = "proposal | " + " | ".join(f"{label} {n}" for label, n in rows)
+    body = "".join(
+        f'<text x="{x + 12}" y="{y + 70 + i * 13.5}" font-size="10.5" fill="{INK}">'
+        f"{esc(label)}</text>"
+        f'<text x="{x + box.w - 12}" y="{y + 70 + i * 13.5}" text-anchor="end" font-size="10.5" '
+        f'font-weight="600" fill="{INK}">{esc(n)}</text>'
+        for i, (label, n) in enumerate(rows)
+    )
+    return (
+        f'<g class="role" data-role="{PROPOSAL}"{' opacity="0.55"' if idle else ""}>'
+        f"<title>{esc(tip)}</title>"
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{box.w}" height="{box.h}" rx="14" fill="{tint}" '
+        f'stroke="{border}" stroke-width="1.6"{' stroke-dasharray="5 4"' if idle else ""}/>'
+        f'<text x="{x + 12}" y="{y + 23}" font-size="12.5" font-weight="700" fill="{text}">'
+        "proposal</text>"
+        f'<text x="{x + 12}" y="{y + 40}" font-size="10.5" font-weight="600" fill="{text}">'
+        "open, by route</text>"
+        f'<line x1="{x + 12}" y1="{y + 52}" x2="{x + box.w - 12}" y2="{y + 52}" stroke="{border}" '
+        f'stroke-opacity="0.35"/>{body}</g>'
+    )
+
+
+def _pill(kind: str, box: Box, total: int, note: str, human: bool = False) -> str:
     color = KIND_COLOR[kind]
     idle = total == 0
     dash = {"halt": "5 3", "quota": "2 3"}.get(kind, "")
@@ -346,7 +511,9 @@ def _pill(kind: str, box: Box, total: int, note: str) -> str:
         f'<text x="{box.cx:.1f}" y="{box.y + 18:.1f}" text-anchor="middle" font-size="11.5" '
         f'font-weight="700" fill="{color}">{esc(STOP_NAME[kind])}  {total}</text>'
         f'<text x="{box.cx:.1f}" y="{box.y + 33:.1f}" text-anchor="middle" font-size="9.5" '
-        f'fill="{MUTED}">{esc(note)}</text></g>'
+        f'fill="{MUTED}">{esc(note)}</text>'
+        + (_hand_badge(box.right - 1, box.y + 3, f"waits for a human: {note}") if human else "")
+        + "</g>"
     )
 
 
@@ -398,6 +565,7 @@ def _edge_svg(
     data: str,
     smooth: bool = False,
     text: str = "",
+    dash: str = "",
 ) -> str:
     """A path that ends HEAD px before the target, an arrowhead, and the count label."""
     color = KIND_COLOR[kind]
@@ -408,7 +576,7 @@ def _edge_svg(
         dx, dy = (1.0 if x2 >= points[0][0] else -1.0), 0.0
     stub = (x2 - dx * HEAD, y2 - dy * HEAD)
     idle = count == 0
-    dash = {"halt": "6 3", "quota": "2 3"}.get(kind, "")
+    dash = dash or {"halt": "6 3", "quota": "2 3"}.get(kind, "")
     if idle:
         dash = "3 4"
     if smooth:
@@ -435,8 +603,9 @@ def _flow_edge(edge: Edge, boxes: dict[str, Box], count: int, peak: int, rework_
     width = _width(count, peak, 1.4, 6.0)
     data = f"{edge.src}>{edge.dst}"
     if edge.route == "down":
-        pts = [(s.cx, s.bottom), (t.cx, t.y)]
-        return _edge_svg(pts, count, width, edge.kind, (s.cx, (s.bottom + t.y) / 2), data)
+        sx = s.cx + edge.a
+        pts = [(sx, s.bottom), (sx, t.y)]
+        return _edge_svg(pts, count, width, edge.kind, (sx, (s.bottom + t.y) / 2), data)
     if edge.route == "right-back":
         y = s.cy + edge.a
         pts = [(s.x, y), (t.right, t.cy + edge.b)]
@@ -446,10 +615,47 @@ def _flow_edge(edge: Edge, boxes: dict[str, Box], count: int, peak: int, rework_
             f'<text x="{mid[0]:.1f}" y="{y + 20}" text-anchor="middle" font-size="10" '
             f'fill="{KIND_COLOR["rework"]}" font-weight="600">{esc(rework_note)}</text>'
         )
+    if edge.route == "bypass":  # down the left lane, under the slicer, into the planner
+        lane, y, tx = s.x - LANE / 2 - 4, max(s.bottom, t.bottom) + 18, t.cx - 58
+        pts = [(s.x, s.cy), (lane, s.cy), (lane, y), (tx, y), (tx, t.bottom)]
+        label = ((lane + tx) / 2, y)
+        return _edge_svg(
+            pts,
+            count,
+            width,
+            edge.kind,
+            label,
+            data,
+            text=f"contract unchanged {count}",
+            dash="7 4",
+        )
     pts = [(s.right, s.cy + edge.a), (t.x, t.cy + edge.b)]
     smooth = pts[0][1] != pts[1][1]
     mid = ((pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2)
     return _edge_svg(pts, count, width, edge.kind, mid, data, smooth=smooth)
+
+
+def _task_entry(layout: Layout, count: int, peak: int) -> str:
+    """Fast-track: from below-left straight into the implementer, past the planner."""
+    box = layout.boxes.get("implementer")
+    if box is None:
+        return ""
+    y = box.bottom + 46
+    x = box.x + 16
+    width = _width(count, peak, 1.4, 6.0)
+    start = box.x - 22
+    pill, _ = _entry_pill(
+        start - 6 - _pill_width(FAST_TRACK), y - 7.5, FAST_TRACK, "start here: leitwerk task"
+    )
+    edge = _edge_svg(
+        [(start, y), (x, y), (x, box.bottom)],
+        count,
+        width,
+        "flow",
+        (x, box.bottom + 31),
+        "task>implementer",
+    )
+    return edge + pill
 
 
 def _stop_edges(
@@ -521,25 +727,38 @@ def agent_flow(
     records: list[TicketRunMetric],
     runs: list[Run],
     tz: tzinfo = UTC,
+    discovery: DiscoveryStats | None = None,
 ) -> str:
-    """The SVG for the role map, from the records and runs inside the usage window."""
+    """The SVG for the role map, from the records and runs inside the usage window.
+
+    `discovery` carries the proposal numbers of the proposal node; they do not depend on the window.
+    """
     if not roles:
         return '<p class="muted">The project has no role cards in .agents/roles yet.</p>'
     info = {r.name: r for r in roles}
     layout = compute_layout(sorted(info))
     halts, pauses = halts_by_role(records), pauses_by_role(records)
     stats = role_stats(runs, halts)
-    known = {(e.src, e.dst) for e in EDGES if MERGE not in (e.src, e.dst)}
+    known = {(e.src, e.dst) for e in EDGES if not {MERGE, PROPOSAL} & {e.src, e.dst}}
     moves = count_transitions(runs, known)
     approved = sum(1 for r in runs if r.role == "reviewer" and r.status == "ok")
     counts = dict(moves.counts)
     counts.update({(e.src, e.dst): approved for e in EDGES if e.dst == MERGE})
+    proposals = proposal_counts(discovery or DiscoveryStats())
+    open_by_route = proposals or {}
+    # Untriaged proposals go to the discoverer too: triage is its first job.
+    counts[PROPOSAL, "discoverer"] = sum(
+        open_by_route.get(r, 0) for r in (UNTRIAGED, "discover", "shape", "baseline")
+    )
+    counts[PROPOSAL, "planner"] = open_by_route.get("ticket", 0)
+    tasks = sum(1 for r in records if r.kind == "task")  # fast-track runs: `leitwerk task`
     decisions = sum(1 for r in records if r.outcome == "decision")
     fixed = sum(1 for r in records if r.decision == "fix")
     deferred = sum(1 for r in records if r.decision == "defer")
 
     shown = set(layout.boxes)
     peak = max([counts.get((e.src, e.dst), 0) for e in EDGES], default=0)
+    peak_all = max(peak, tasks)
     rework_note = f"max {moves.rework_max} per ticket"
     edges: list[str] = []
     for edge in EDGES:
@@ -563,34 +782,73 @@ def agent_flow(
     for name, box in layout.boxes.items():
         if name == MERGE:
             boxes.append(_merge_box(box, approved, deferred))
+        elif name == PROPOSAL:
+            boxes.append(_proposal_box(box, proposals))
         else:
             boxes.append(_role_box(name, box, info[name], stats.get(name, RoleStats()), tz))
+    boxes += [
+        _hand_badge(layout.boxes[n].right - 6, layout.boxes[n].y + 6, tip)
+        for n, tip in (
+            (PROPOSAL, "waits for a human: accept, park or reject"),
+            (MERGE, "waits for a human: merge the pull request"),
+        )
+        if n in layout.boxes
+    ]
     pills = [
         _pill("quota", layout.pills["quota"], sum(pauses.values()), "paused, resumes later"),
-        _pill("halt", layout.pills["halt"], sum(halts.values()), "needs a human"),
-        _pill("decision", layout.pills["decision"], decisions, f"fix {fixed}, defer {deferred}"),
+        _pill("halt", layout.pills["halt"], sum(halts.values()), "needs a human", True),
+        _pill(
+            "decision",
+            layout.pills["decision"],
+            decisions,
+            f"fix {fixed}, defer {deferred}",
+            True,
+        ),
     ]
     heads = _column_heads(layout)
+    entries = _entry_pills(layout)
+    gate = layout.boxes.get("spec-auditor"), layout.boxes.get("ticket-slicer")
+    if gate[0] and gate[1]:
+        entries.append(
+            _entry_pill(
+                gate[0].cx + GATE_SHIFT - 16 - _pill_width(GATE_ENTRY),
+                gate[0].bottom + 5,
+                GATE_ENTRY,
+                "start here: leitwerk gate entry (the freeze)",
+            )[0]
+        )
+    task = _task_entry(layout, tasks, peak_all)
+    if task:
+        edges.append(task)
     aux_head = (
         f'<text class="colhead" x="{layout.boxes[layout.aux[0]].x}" y="{TOP - 10}">'
         "SUPPORT ROLES OUTSIDE THE TICKET LOOP</text>"
         if layout.aux
         else ""
     )
-    note_y = layout.main_y - BOX_H / 2 - ROW_PITCH[2] - BOX_H / 2 - 30
+    note_y = layout.main_y - BOX_H / 2 - ROW_PITCH[TEST_COL] - BOX_H / 2 - 30
     note = (
-        f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y - 14:.0f}" font-size="11" '
+        f'<text x="{layout.plan_x}" y="{note_y - 14:.0f}" font-size="11" '
         f'fill="{MUTED}">Arrow width and number: how often one role ran right after another. '
         "Box colour: maker of the models that ran.</text>"
-        f'<text x="{MARGIN + BOX_W + COL_GAPS[0]}" y="{note_y + 2:.0f}" font-size="11" '
+        f'<text x="{layout.plan_x}" y="{note_y + 2:.0f}" font-size="11" '
         f'fill="{MUTED}">Author and verifier should have different colours. '
         "Dashed boxes: no runs in the window.</text>"
+        f'<polygon points="{layout.plan_x:.1f},{note_y + 9:.1f} {layout.plan_x:.1f},'
+        f'{note_y + 19:.1f} {layout.plan_x + 8:.1f},{note_y + 14:.1f}" fill="{PILL_INK}"/>'
+        f'<text x="{layout.plan_x + 13:.1f}" y="{note_y + 18:.1f}" font-size="11" '
+        f'fill="{MUTED}">you can start here (command)</text>'
+        f'<g transform="translate({layout.plan_x + 187:.1f} {note_y + 5:.1f})">'
+        f"{hand_icon()}</g>"
+        f'<text x="{layout.plan_x + 206:.1f}" y="{note_y + 18:.1f}" font-size="11" '
+        f'fill="{MUTED}">waits for a human decision</text>'
     )
     return (
         f'<svg id="flow-svg" '
         f'viewBox="0 0 {layout.width:.0f} {layout.height:.0f}" role="img" '
         'aria-label="Agent roles with live numbers and the handoffs between them">'
-        f"{heads}{aux_head}{note}{''.join(edges)}{''.join(boxes)}{''.join(pills)}</svg>"
+        f"{heads}{aux_head}{note}{''.join(edges)}{''.join(boxes)}{''.join(pills)}"
+        f"{''.join(entries)}</svg>"
     )
 
 
@@ -602,8 +860,10 @@ def _column_heads(layout: Layout) -> str:
         ]
         if tops:
             top = min(b.y for b in tops)
+            names = [n for n, (c, _) in POSITIONS.items() if c == col and n in layout.boxes]
+            lift = 31 if any(n in ENTRY and layout.boxes[n].y == top for n in names) else 9
             out.append(
-                f'<text class="colhead" x="{tops[0].x}" y="{top - 9:.0f}">{esc(label)}</text>'
+                f'<text class="colhead" x="{tops[0].x}" y="{top - lift:.0f}">{esc(label)}</text>'
             )
     return "".join(out)
 

@@ -30,6 +30,9 @@ ROLE_COLORS = {
     "test author": "#ea580c",
     "holdout-test-author": "#9a3412",
     "holdout author": "#9a3412",
+    "discoverer": "#15803d",
+    "discovery-auditor": "#7c3aed",
+    "researcher": "#be185d",
 }
 _FALLBACK = ("#7c3aed", "#be123c", "#047857", "#b45309", "#4338ca", "#0f766e")
 

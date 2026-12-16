@@ -339,7 +339,7 @@ def agents(ctx: Ctx) -> str:
             f"{len(records)} records, {len(runs)} role runs."
             "</div>"
             + flow_legend(providers_in_use(ctx.snap.roles, runs))
-            + agent_flow(ctx.snap.roles, records, runs, ctx.tz)
+            + agent_flow(ctx.snap.roles, records, runs, ctx.tz, ctx.snap.discovery)
             + '<h2 class="sec">Role cards</h2>'
             + _role_cards_agents(ctx, records)
             + "</div>"
