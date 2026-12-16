@@ -10,9 +10,14 @@ import yaml
 from typer.testing import CliRunner
 
 from leitwerk.cli import app
-from leitwerk.config import ensure_discovery_roles, load_project_roles_config
+from leitwerk.config import (
+    ensure_discovery_roles,
+    ensure_researcher_role,
+    load_project_roles_config,
+)
 from leitwerk.discovery import count_open_markers, vision_is_empty
 from leitwerk.github import GhResult, IssueThread
+from leitwerk.modelprofile import effective_roles_config
 from leitwerk.models import RolesConfig
 from leitwerk.proposal import (
     ChangePackage,
@@ -612,6 +617,8 @@ def test_ensure_discovery_roles_migrates_an_old_roles_file(project: Path) -> Non
     roles.write_text(old, encoding="utf-8")
     assert ensure_discovery_roles(project) is True
     assert ensure_discovery_roles(project) is False
+    assert ensure_researcher_role(project) is True
+    assert ensure_researcher_role(project) is False
     config = load_project_roles_config(project)
     assert ("discoverer", "discovery-auditor") in config.distinct_pairs
     assert {"discoverer", "discovery-auditor"} <= set(config.roles)
@@ -629,6 +636,27 @@ def test_discoverer_and_auditor_must_differ(project: Path) -> None:
         },
     )
     assert any("discoverer" in e for e in same.independence_errors())
+
+
+def test_profile_without_researcher_keeps_the_project_model(project: Path) -> None:
+    profiles = project / ".leitwerk/config/model-profiles.toml"
+    profiles.write_text(
+        "\n".join(
+            line
+            for line in profiles.read_text("utf-8").splitlines()
+            if not line.startswith("researcher")
+        ),
+        encoding="utf-8",
+    )
+    from leitwerk.modelprofile import load_profiles
+
+    project_roles = load_project_roles_config(project)
+    for name in load_profiles(project / ".leitwerk")["profiles"]:
+        effective = effective_roles_config(
+            project_roles, load_profiles(project / ".leitwerk"), name
+        )
+        assert effective.roles["researcher"] == project_roles.roles["researcher"], name
+    assert validate_repo(project).ok
 
 
 def test_every_profile_keeps_discoverer_and_auditor_apart(project: Path) -> None:

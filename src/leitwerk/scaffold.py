@@ -13,10 +13,12 @@ from pathlib import Path
 from leitwerk import __version__
 from leitwerk.config import (
     ensure_discovery_roles,
+    ensure_researcher_role,
     ensure_usage_table,
     factory_state_dir,
     remove_family_keys,
 )
+from leitwerk.discovery import RENDERED_TEMPLATES
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import FACTORY_LABELS, init_github_labels
 from leitwerk.implementation import build_layered_images
@@ -118,6 +120,10 @@ def _ensure_claude_symlink(root: Path, report: ScaffoldReport, hashes: dict[str,
     hashes[CLAUDE_LINK] = _sha256_bytes(CLAUDE_LINK_TARGET.encode("utf-8"))
 
 
+def _is_project_template(path: Path) -> bool:
+    return path.is_file() and path.name not in RENDERED_TEMPLATES
+
+
 def _render_template(src: Path, tokens: dict[str, str]) -> bytes:
     raw = src.read_bytes()
     try:
@@ -202,7 +208,7 @@ def _collect_project_owned_templates() -> list[tuple[Path, str]]:
             rel = item.relative_to(specs_base).as_posix()
             pairs.append((item, f"specs/{rel}"))
     discovery_base = TEMPLATES_DIR / "discovery"
-    for item in sorted(p for p in discovery_base.rglob("*") if p.is_file()):
+    for item in sorted(p for p in discovery_base.rglob("*") if _is_project_template(p)):
         pairs.append((item, f"discovery/{item.relative_to(discovery_base).as_posix()}"))
     return pairs
 
@@ -609,7 +615,7 @@ def upgrade_project(
             report.created.append(dst_rel)
 
     discovery_base = TEMPLATES_DIR / "discovery"
-    for item in sorted(p for p in discovery_base.rglob("*") if p.is_file()):
+    for item in sorted(p for p in discovery_base.rglob("*") if _is_project_template(p)):
         rel_dst = f"discovery/{item.relative_to(discovery_base).as_posix()}"
         if not (root / rel_dst).is_file():
             (root / rel_dst).parent.mkdir(parents=True, exist_ok=True)
@@ -621,6 +627,9 @@ def upgrade_project(
 
     if (factory_state_dir(root) / "config/roles.toml").is_file() and ensure_discovery_roles(root):
         report.notes.append("Added the discoverer and discovery-auditor roles to roles.toml.")
+
+    if (factory_state_dir(root) / "config/roles.toml").is_file() and ensure_researcher_role(root):
+        report.notes.append("Added the researcher role to roles.toml.")
 
     legacy = legacy_files(factory_state_dir(root))
     if legacy:

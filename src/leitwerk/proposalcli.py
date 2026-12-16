@@ -71,10 +71,10 @@ def _title_from(text: str) -> str:
     return first if len(first) <= TITLE_LIMIT else first[: TITLE_LIMIT - 3].rstrip() + "..."
 
 
-def _discoverer_runner(
-    root: Path, number: int, *, dry_run: bool
+def _role_runner(
+    root: Path, role: str, skill: str, number: int | None, *, dry_run: bool
 ) -> Callable[[str], dict[str, Any] | None]:
-    """Run the discoverer on triage-proposal; the structured answer, None on a dry run."""
+    """Run a role headless on a skill; the structured answer, None on a dry run."""
 
     def run(prompt: str) -> dict[str, Any] | None:
         from leitwerk import cli  # imported late: cli registers this module
@@ -82,10 +82,10 @@ def _discoverer_runner(
         try:
             payload, _changed, _usage = cli._run_role(
                 root,
-                "discoverer",
+                role,
                 prompt,
-                skill="triage-proposal",
-                issue=str(number),
+                skill=skill,
+                issue=str(number) if number is not None else None,
                 dry_run=dry_run,
             )
         except AuthExpiredError as exc:
@@ -95,13 +95,19 @@ def _discoverer_runner(
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
             raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
-            raise ProposalError(f"the discoverer stopped: {exc}") from None
+            raise ProposalError(f"the {role} stopped: {exc}") from None
         if dry_run:
             typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
             return None
         return dict(payload)
 
     return run
+
+
+def _discoverer_runner(
+    root: Path, number: int, *, dry_run: bool
+) -> Callable[[str], dict[str, Any] | None]:
+    return _role_runner(root, "discoverer", "triage-proposal", number, dry_run=dry_run)
 
 
 def _triage_prompt(thread: github.IssueThread, *, model_empty: bool) -> str:
@@ -167,8 +173,21 @@ def _other_packages(root: Path, number: int) -> dict[int, ChangePackage]:
     return found
 
 
+def refresh_route(root: Path, package: ChangePackage) -> None:
+    """The tool, not the agent, decides the route and finds the overlaps of a package."""
+    package.route = choose_route(
+        package.levels, package.touches, model_empty=False, open_question=package.open_question
+    )
+    package.overlaps = find_overlaps(package, _other_packages(root, package.proposal))
+
+
 def _post_package(
-    root: Path, thread: github.IssueThread, prose: str, package: ChangePackage
+    root: Path,
+    thread: github.IssueThread,
+    prose: str,
+    package: ChangePackage,
+    *,
+    hint: bool = True,
 ) -> None:
     github.comment_issue(root, thread.number, package_comment(prose, package))
     if package.route == "park":
@@ -181,7 +200,8 @@ def _post_package(
     )
     if package.overlaps:
         typer.echo(f"Overlaps with {', '.join(package.overlaps)}.")
-    typer.echo("Next: " + ROUTE_HINTS[package.route].format(n=thread.number))
+    if hint:
+        typer.echo("Next: " + ROUTE_HINTS[package.route].format(n=thread.number))
 
 
 def run_triage(root: Path, number: int, *, dry_run: bool = False) -> None:
@@ -205,6 +225,8 @@ def run_triage(root: Path, number: int, *, dry_run: bool = False) -> None:
 def _guarded(action: Callable[[], None]) -> None:
     try:
         action()
+    except typer.Exit:
+        raise  # click's Exit is a RuntimeError: keep the PAUSED exit codes 3 and 4
     except (ProposalError, RuntimeError) as exc:
         raise _fail(str(exc)) from None
 
@@ -284,11 +306,7 @@ def proposal_package(
         if package.proposal != number:
             raise ProposalError(f"{file} is for proposal #{package.proposal}, not #{number}")
         thread = _proposal_thread(root, number)
-        touches = package.touches
-        package.route = choose_route(
-            package.levels, touches, model_empty=False, open_question=package.open_question
-        )
-        package.overlaps = find_overlaps(package, _other_packages(root, number))
+        refresh_route(root, package)
         _post_package(root, thread, "Change package from the discover session.", package)
 
     _guarded(action)

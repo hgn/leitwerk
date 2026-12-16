@@ -176,6 +176,7 @@ from leitwerk.scaffold import (
     upgrade_project,
 )
 from leitwerk.selftest import run_selftest
+from leitwerk.shapecli import research, shape
 from leitwerk.status import (
     collect_project_snapshot,
     format_status_markdown,
@@ -215,6 +216,8 @@ app.add_typer(report_app, name="report")
 app.add_typer(security_app, name="security")
 app.add_typer(proposal_app, name="proposal")
 app.command("discover")(discover)
+app.command("shape")(shape)
+app.command("research")(research)
 
 
 def _root(repo_root: Path | None) -> Path:
@@ -730,6 +733,8 @@ def validate(
     report = validate_repo(root)
     for line in report.info:
         typer.echo(f"INFO: {line}", err=True)
+    for line in report.warnings:
+        typer.echo(f"WARNING: {line}", err=True)
     if report.ok:
         typer.echo(f"OK: {report.checked_files} files checked, 0 violations.")
         return
@@ -1543,6 +1548,7 @@ def _run_role_once(
             prompt=full_prompt,
             schema_path=effective_schema,
             schema_json=schema_json,
+            tools=tuple(card.tools),
         )
     )
     commit_msg: str | None = None

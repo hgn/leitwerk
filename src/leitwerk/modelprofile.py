@@ -213,6 +213,11 @@ def migrate_files(state_dir: Path) -> list[Path]:
     return changed
 
 
+# Roles added after profiles were first written. A profile without them keeps the roles.toml
+# model, so an upgrade never makes an older profile file invalid.
+OPTIONAL_PROFILE_ROLES: frozenset[str] = frozenset({"researcher"})
+
+
 def effective_roles_config(project: RolesConfig, data: dict[str, Any], name: str) -> RolesConfig:
     """Apply a complete profile; refuses missing roles or broken independence."""
     roles = dict(project.roles)
@@ -224,7 +229,7 @@ def effective_roles_config(project: RolesConfig, data: dict[str, Any], name: str
             f"model profile '{name}' names unknown role '{unknown[0]}'. Known: {known}. Remove "
             "unknown assignments and define each listed project role once."
         )
-    missing = sorted(set(roles) - set(entries))
+    missing = sorted(set(roles) - set(entries) - OPTIONAL_PROFILE_ROLES)
     if missing:
         names = ", ".join(missing)
         raise ModelProfileError(

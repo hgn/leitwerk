@@ -2,8 +2,9 @@
 
 Status: **proposed**, 2026-12-16. This document describes the target design. Rollout step 1
 (`leitwerk proposal`, `leitwerk discover`, the templates, the schema and the `validate`
-checks) is built. `leitwerk shape` and the gate wiring are not built yet; the rollout plan is
-in [Rollout](#rollout).
+checks) and step 2 (`leitwerk shape`, `leitwerk research`, the `researcher` role, the brief
+and research templates and their `validate` checks) are built. The gate wiring is not built
+yet; the rollout plan is in [Rollout](#rollout).
 
 ![Leitwerk phases from proposal to release](../assets/leitwerk-phases.svg)
 

@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "required": ["role", "status", "summary", "findings", "gaps"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "researcher" },
+    "status": { "enum": ["ok", "halt"] },
+    "summary": { "type": "string", "minLength": 5 },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim", "source", "quote", "confidence"],
+        "additionalProperties": false,
+        "properties": {
+          "claim": { "type": "string", "minLength": 5 },
+          "source": { "type": "string", "minLength": 8 },
+          "quote": { "type": "string", "minLength": 3 },
+          "confidence": { "enum": ["high", "medium", "low"] }
+        }
+      }
+    },
+    "gaps": { "type": "array", "items": { "type": "string" } }
+  }
+}

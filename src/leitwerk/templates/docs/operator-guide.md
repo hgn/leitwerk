@@ -70,7 +70,7 @@ the touched IDs, the route and the overlaps with other open proposals.
 | Route | Meaning | Next step |
 |---|---|---|
 | `discover` | `discovery/vision.md` is still all `[OPEN]`: the model is empty | `leitwerk discover --proposal N` |
-| `shape` | Vision, HLR or ADR touched, or more than three REQs | Shape it (a later release); until then the specifier works from the package |
+| `shape` | Vision, HLR or ADR touched, or more than three REQs | `leitwerk shape N`, then the baseline candidate |
 | `baseline` | Only REQ, `spec.md`, glossary or events | Candidate for the next freeze |
 | `ticket` | The contract stays the same | `leitwerk task` after `accept` |
 | `park` | An open question blocks the classification | Answer it, then `leitwerk proposal triage N` |
@@ -87,8 +87,20 @@ the touched IDs, the route and the overlaps with other open proposals.
   rounds, lean event storming, glossary, the Baseline 1 scope cut and HLR drafts in the
   package. `--catch-up` derives vision and model from existing `specs/` first. Side ideas
   become proposals of their own.
+- `leitwerk shape N` runs the interactive session that turns a large proposal into a brief,
+  `discovery/initiatives/<slug>.md`: frame, placement, impact, 2 to 5 slices, a cost range and
+  exactly one recommendation (go, go with slice 1, spike first, more discovery, park, no). It
+  works on the branch `proposal/N-slug`, commits the brief there and posts the refined change
+  package with a link. No tickets. `--dry-run` runs the session in a scratch checkout and
+  keeps and posts nothing. Push the branch yourself.
+- `leitwerk research "<question>" [--topic slug]` checks `discovery/research/<slug>.md`
+  (valid, expired, missing, invalid) and runs the read-only `researcher` only when the file is
+  missing, expired or invalid. The tool writes the findings, each with a source URL, and the
+  expiry from `research_expiry_months` in `[discovery]` of `budgets.toml` (default 12).
 - `leitwerk validate` checks `discovery/events.yaml` (IDs, references, triggers, glossary
-  aliases) and reports the `[OPEN]` markers left in `vision.md`. The gate that requires an
+  aliases) and reports the `[OPEN]` markers left in `vision.md`. It also checks briefs (every section,
+  2 to 5 slices, one allowed recommendation, a change package block) and research files
+  (question, source URLs, `created`, `expires`; expired is a warning). The gate that requires an
   accepted proposal for every contract change follows in a later release.
 
 ## Handle review findings

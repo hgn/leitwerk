@@ -34,6 +34,20 @@ without guessing at answers you have not heard.
    shared understanding.
 5. Only then write the settled decisions into the files, in the same context.
 
+## External facts
+A frontier question may depend on an external fact: security, identity, privacy, accessibility,
+performance, regulation or a new library. Before such a round:
+1. Check whether `discovery/research/` holds a valid file for it, or whether an accepted ADR in
+   `specs/adr/` already answers it. If so, use it and cite it. Run nothing.
+2. Otherwise run `leitwerk research "<question>"` (the tool dispatches the read-only
+   `researcher` and writes the file) and read the file it names.
+3. Ask the questions that do not depend on the finding in this round. Ask the dependent ones
+   when the finding is in.
+4. A recommendation that rests on a finding cites it: `(RFC 9700 section 2.1.1, F1 in
+   discovery/research/oauth-pkce.md)`. A finding that contradicts the glossary, the model or an
+   accepted ADR is a question for the human, never a silent edit.
+Expired research is refreshed, not reused. Do not research a question the files already answer.
+
 ## Branches when the topic is a specification
 1. Purpose, target users and explicit non-goals
 2. Domain terms and one-to-one definitions (`specs/glossary.yaml`)
@@ -50,6 +64,7 @@ without guessing at answers you have not heard.
 - Asking a question that depends on an answer you have not heard yet.
 - A round without recommended answers.
 - Guessing a product decision instead of putting it to the human.
+- Answering an external fact from memory instead of a cited research file.
 - Writing files before the human confirmed the shared understanding.
 
 <!-- leitwerk:project-begin -->

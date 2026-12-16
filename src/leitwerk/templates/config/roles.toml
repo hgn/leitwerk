@@ -66,3 +66,7 @@ timeout_seconds = 600
 [roles.discovery-auditor]
 spec = "anthropic:claude-sonnet-5-5@high/claude"
 timeout_seconds = 600
+
+[roles.researcher]
+spec = "google:gemini-4-hydrogen@low/agy"
+timeout_seconds = 450

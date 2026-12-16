@@ -203,6 +203,13 @@ def create_issue(repo_root: Path, title: str, body: str, labels: list[str]) -> i
     return int(match.group(1))
 
 
+def repo_url(repo_root: Path) -> str | None:
+    """Web URL of the repository, or None when gh cannot tell."""
+    res = _run_gh(["repo", "view", "--json", "url", "--jq", ".url"], cwd=repo_root)
+    url = res.stdout.strip() if res.ok else ""
+    return url or None
+
+
 def comment_issue(repo_root: Path, number: int, body: str) -> None:
     res = _run_gh(["issue", "comment", str(number), "--body", body], cwd=repo_root)
     if not res.ok:
