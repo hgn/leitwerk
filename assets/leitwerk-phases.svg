@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 480" width="1240" height="480" role="img" aria-label="Leitwerk phases: every idea enters as a proposal, discovery builds the vision and the event model, the specification is written and frozen as a baseline, then sliced into tickets, built test-first with independent review and released through hidden acceptance tests. New ideas go back through a proposal. Over time the project moves from pilot to maintain through the pilot exit gate." font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif">
+<defs><marker id="h0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5e45c4"/></marker><marker id="h1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7d8ea6"/></marker><marker id="h2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0067b5"/></marker></defs>
+<rect width="1240" height="480" fill="#f4f6fa"/>
+<circle cx="42.0" cy="162.0" r="24" fill="#ffffff" stroke="#5e45c4" stroke-width="1.6"/>
+<text x="42.0" y="166.0" font-size="12" font-weight="700" fill="#5e45c4" text-anchor="middle" xml:space="preserve">idea</text>
+<line x1="67.0" y1="162.0" x2="86.0" y2="162.0" stroke="#5e45c4" stroke-width="1.6" marker-end="url(#h0)"/>
+<rect x="90.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="90.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#5e45c4"/>
+<circle cx="112.0" cy="112.0" r="12" fill="#ece6fd" stroke="#5e45c4" stroke-width="1.4"/>
+<text x="112.0" y="117.0" font-size="13" font-weight="700" fill="#5e45c4" text-anchor="middle" xml:space="preserve">1</text>
+<text x="132.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Propose</text>
+<text x="104.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">One entry, any idea</text>
+<text x="104.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Change package</text>
+<text x="104.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Shape large ones</text>
+<rect x="104.0" y="210.0" width="98.4" height="22.0" rx="11" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="153.2" y="225.0" font-size="11" font-weight="700" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">proposal new</text>
+<rect x="252.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="252.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#5e45c4"/>
+<circle cx="274.0" cy="112.0" r="12" fill="#ece6fd" stroke="#5e45c4" stroke-width="1.4"/>
+<text x="274.0" y="117.0" font-size="13" font-weight="700" fill="#5e45c4" text-anchor="middle" xml:space="preserve">2</text>
+<text x="294.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Discover</text>
+<text x="266.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Vision, non-goals</text>
+<text x="266.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Event model</text>
+<text x="266.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Glossary, hotspots</text>
+<rect x="266.0" y="210.0" width="71.6" height="22.0" rx="11" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="301.8" y="225.0" font-size="11" font-weight="700" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">discover</text>
+<line x1="243.0" y1="162.0" x2="250.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<rect x="414.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="414.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#8f5a00"/>
+<circle cx="436.0" cy="112.0" r="12" fill="#fbefd6" stroke="#8f5a00" stroke-width="1.4"/>
+<text x="436.0" y="117.0" font-size="13" font-weight="700" fill="#8f5a00" text-anchor="middle" xml:space="preserve">3</text>
+<text x="456.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Specify</text>
+<text x="428.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">HLR by the human</text>
+<text x="428.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">REQ, ADR, spec</text>
+<text x="428.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Second-model audit</text>
+<rect x="428.0" y="210.0" width="51.5" height="22.0" rx="11" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="453.8" y="225.0" font-size="11" font-weight="700" fill="#8f5a00" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">grill</text>
+<line x1="405.0" y1="162.0" x2="412.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<rect x="576.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="576.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#8f5a00"/>
+<circle cx="598.0" cy="112.0" r="12" fill="#fbefd6" stroke="#8f5a00" stroke-width="1.4"/>
+<text x="598.0" y="117.0" font-size="13" font-weight="700" fill="#8f5a00" text-anchor="middle" xml:space="preserve">4</text>
+<text x="618.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Freeze</text>
+<text x="590.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">SHA-256 lock</text>
+<text x="590.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Baseline N</text>
+<text x="590.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Discovery as origin</text>
+<rect x="590.0" y="210.0" width="85.0" height="22.0" rx="11" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="632.5" y="225.0" font-size="11" font-weight="700" fill="#8f5a00" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">gate entry</text>
+<line x1="567.0" y1="162.0" x2="574.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<rect x="738.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="738.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#0067b5"/>
+<circle cx="760.0" cy="112.0" r="12" fill="#dbecfa" stroke="#0067b5" stroke-width="1.4"/>
+<text x="760.0" y="117.0" font-size="13" font-weight="700" fill="#0067b5" text-anchor="middle" xml:space="preserve">5</text>
+<text x="780.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Slice</text>
+<text x="752.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Vertical tickets</text>
+<text x="752.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Component tests</text>
+<text x="752.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Hidden holdout tests</text>
+<rect x="752.0" y="210.0" width="105.1" height="22.0" rx="11" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="804.5" y="225.0" font-size="11" font-weight="700" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">create-issues</text>
+<line x1="729.0" y1="162.0" x2="736.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<rect x="900.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="900.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#0067b5"/>
+<circle cx="922.0" cy="112.0" r="12" fill="#dbecfa" stroke="#0067b5" stroke-width="1.4"/>
+<text x="922.0" y="117.0" font-size="13" font-weight="700" fill="#0067b5" text-anchor="middle" xml:space="preserve">6</text>
+<text x="942.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Build</text>
+<text x="914.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Test-first tickets</text>
+<text x="914.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Author ≠ reviewer</text>
+<text x="914.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Merge gate</text>
+<rect x="914.0" y="210.0" width="98.4" height="22.0" rx="11" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="963.2" y="225.0" font-size="11" font-weight="700" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">ticket · fly</text>
+<line x1="891.0" y1="162.0" x2="898.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<rect x="1062.0" y="78.0" width="152.0" height="168.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="1062.0" y="78.0" width="152.0" height="6.0" rx="3" fill="#0067b5"/>
+<circle cx="1084.0" cy="112.0" r="12" fill="#dbecfa" stroke="#0067b5" stroke-width="1.4"/>
+<text x="1084.0" y="117.0" font-size="13" font-weight="700" fill="#0067b5" text-anchor="middle" xml:space="preserve">7</text>
+<text x="1104.0" y="118.0" font-size="16" font-weight="700" fill="#0e1a2b" text-anchor="start" xml:space="preserve">Release</text>
+<text x="1076.0" y="150.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Holdout tests run</text>
+<text x="1076.0" y="171.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Release gate</text>
+<text x="1076.0" y="192.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">Tag and publish</text>
+<rect x="1076.0" y="210.0" width="78.3" height="22.0" rx="11" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="1115.2" y="225.0" font-size="11" font-weight="700" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">gate exit</text>
+<line x1="1053.0" y1="162.0" x2="1060.0" y2="162.0" stroke="#7d8ea6" stroke-width="1.6" marker-end="url(#h1)"/>
+<path d="M166.0 78 L166.0 36 L976.0 36 L976.0 75" fill="none" stroke="#0067b5" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#h2)"/>
+<rect x="425.0" y="24.0" width="292.0" height="24.0" rx="4" fill="#f4f6fa"/>
+<text x="571.0" y="40.0" font-size="12.5" font-weight="600" fill="#0067b5" text-anchor="middle" xml:space="preserve">contract unchanged: straight to a ticket</text>
+<path d="M1138.0 246 L1138.0 292 L166.0 292 L166.0 249" fill="none" stroke="#5e45c4" stroke-width="1.6" marker-end="url(#h0)"/>
+<path d="M976.0 246 L976.0 292" fill="none" stroke="#5e45c4" stroke-width="1.6"/>
+<rect x="336.6" y="280.0" width="468.8" height="24.0" rx="4" fill="#f4f6fa"/>
+<text x="571.0" y="296.0" font-size="12.5" font-weight="600" fill="#5e45c4" text-anchor="middle" xml:space="preserve">new ideas, clarifications and spec gaps go back through a proposal</text>
+<text x="20.0" y="358.0" font-size="11" font-weight="700" fill="#6e7e93" text-anchor="start" letter-spacing="1" xml:space="preserve">PROJECT PHASE</text>
+<rect x="20.0" y="372.0" width="750.0" height="40.0" rx="20" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="40.0" y="397.0" font-size="14" font-weight="700" fill="#0067b5" text-anchor="start" xml:space="preserve">pilot</text>
+<text x="92.0" y="397.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">light review, corner cases deferred, breaking changes free</text>
+<path d="M800 374 L818 392 L800 410 L782 392 Z" fill="#fbefd6" stroke="#8f5a00" stroke-width="1.4"/>
+<text x="800.0" y="430.0" font-size="11.5" font-weight="700" fill="#8f5a00" text-anchor="middle" xml:space="preserve">pilot exit gate</text>
+<rect x="830.0" y="372.0" width="384.0" height="40.0" rx="20" fill="#dcf3e9" stroke="#0a7a55" stroke-width="1"/>
+<text x="850.0" y="397.0" font-size="14" font-weight="700" fill="#0a7a55" text-anchor="start" xml:space="preserve">maintain</text>
+<text x="926.0" y="397.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">full rigor, hardening</text>
+<rect x="20.0" y="445.0" width="26.0" height="14.0" rx="4" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="56.0" y="457.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">discovery/ and proposals, living</text>
+<rect x="350.0" y="445.0" width="26.0" height="14.0" rx="4" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="386.0" y="457.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">specs/, the frozen contract</text>
+<rect x="680.0" y="445.0" width="26.0" height="14.0" rx="4" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="716.0" y="457.0" font-size="12.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">delivery, one ticket at a time</text>
+<text x="1214.0" y="457.0" font-size="12" font-weight="400" fill="#6e7e93" text-anchor="end" xml:space="preserve">pills: leitwerk &lt;command&gt;</text>
+</svg>
