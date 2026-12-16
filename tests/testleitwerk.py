@@ -7262,3 +7262,21 @@ def test_bwrap_binds_host_rustup_toolchains(
     (cargo_home / "bin" / "rustup").unlink()
     plain = build_bwrap_command(card, staged, ["true"])
     assert "/leitwerk-rustup" not in plain
+
+
+def test_readme_has_no_line_limit(demo_project: Path) -> None:
+    readme = demo_project / "README.md"
+    readme.write_text("# Product\n" + "A line of product documentation.\n" * 500, encoding="utf-8")
+    report = validate_repo(demo_project)
+    assert not any("README.md" in e for e in report.errors), report.errors
+    assert "readme_md" not in (TEMPLATES / "config/budgets.toml").read_text(encoding="utf-8")
+
+
+def test_legacy_readme_md_key_in_budgets_still_loads(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8")
+    assert "readme_md" not in text
+    budgets.write_text(text.replace("[line_limits]\n", "[line_limits]\nreadme_md = 50\n"), "utf-8")
+    assert "readme_md = 50" in budgets.read_text(encoding="utf-8")
+    assert load_budgets_config(demo_project).line_limits.agents_md == 80
+    assert validate_repo(demo_project).ok
