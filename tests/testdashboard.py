@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,9 @@ from typer.testing import CliRunner
 from leitwerk.cli import app as cli_app
 from leitwerk.dashboard import render_dashboard_html
 from leitwerk.dashlinks import Links, icon
-from leitwerk.dashmodel import state_of
+from leitwerk.dashmodel import milestone_groups, state_of
 from leitwerk.github import DataError, GhResult, fetch_github
-from leitwerk.status import collect_project_snapshot
+from leitwerk.status import MilestoneInfo, collect_project_snapshot
 
 
 def _issue(number: int, labels: tuple[str, ...] = (), state: str = "open") -> dict[str, Any]:
@@ -216,3 +217,44 @@ def test_render_is_byte_identical_for_the_same_snapshot_and_clock() -> None:
     first = render_dashboard_html(snap, now=now)
     assert first == render_dashboard_html(snap, now=now)
     assert "flow-svg" in first
+
+
+def _milestone_snapshot(layout: dict[str, tuple[int, str]]) -> Any:
+    """Snapshot with one ticket per milestone: title -> (number, ticket status)."""
+    base = _sample_snapshot()
+    template = base.tickets[0]
+    tickets = tuple(
+        replace(
+            template,
+            number=str(i + 1),
+            status=status,
+            closed=status == "done",
+            milestone=title,
+        )
+        for i, (title, (_, status)) in enumerate(layout.items())
+    )
+    infos = tuple(
+        MilestoneInfo(number=number, title=title, state="open", url="")
+        for title, (number, _) in layout.items()
+    )
+    return replace(base, tickets=tickets, work_items=(), internal_items=(), milestones=infos)
+
+
+def test_current_milestone_is_the_lowest_open_one() -> None:
+    snap = _milestone_snapshot(
+        {"baseline-4": (5, "open"), "baseline-5": (6, "open"), "baseline-6": (7, "open")}
+    )
+    kinds = {g.title: g.kind for g in milestone_groups(snap)}
+    assert kinds["baseline-4"] == "current"
+    assert kinds["baseline-5"] == "open"
+    assert kinds["baseline-6"] == "open"
+
+
+def test_finished_lowest_milestone_hands_current_to_the_next() -> None:
+    snap = _milestone_snapshot(
+        {"baseline-4": (5, "done"), "baseline-5": (6, "open"), "baseline-6": (7, "open")}
+    )
+    kinds = {g.title: g.kind for g in milestone_groups(snap)}
+    assert kinds["baseline-4"] == "finished"
+    assert kinds["baseline-5"] == "current"
+    assert kinds["baseline-6"] == "open"
