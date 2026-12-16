@@ -68,7 +68,7 @@ class MilestoneGroup:
 
 
 def milestone_groups(snap: ProjectSnapshot) -> list[MilestoneGroup]:
-    """Current first, then other open ones, finished ones, backlog, and issues without any."""
+    """Newest milestone first, then backlog, then issues without any milestone."""
     by_title: dict[str, list[TicketStatus]] = {}
     for item in all_items(snap):
         by_title.setdefault(item.milestone, []).append(item)
@@ -94,8 +94,8 @@ def milestone_groups(snap: ProjectSnapshot) -> list[MilestoneGroup]:
         else:
             kind = "finished"
         groups.append(MilestoneGroup(title, kind, infos.get(title), items))
-    order = {"current": 0, "open": 1, "finished": 2, "backlog": 3}
-    groups.sort(key=lambda g: order[g.kind])
+    # Newest number first whatever the kind; sort is stable, backlog goes behind the numbered ones.
+    groups.sort(key=lambda g: g.kind == "backlog")
     groups.append(MilestoneGroup("No milestone", "none", None, tuple(by_title.get("", ()))))
     return groups
 
