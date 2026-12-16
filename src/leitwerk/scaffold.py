@@ -41,6 +41,7 @@ from leitwerk.projectblocks import (
     merge_project_parts,
     migrate_role_card,
 )
+from leitwerk.proposalgate import ensure_gate_keys
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -410,6 +411,9 @@ def init_project(
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
 
+    if ensure_gate_keys(root):
+        report.notes.append("Stored the proposal gate switch day in budgets.toml (warn, 14 days).")
+
     _write_version_toml(
         root,
         project_name=resolved_name,
@@ -647,6 +651,11 @@ def upgrade_project(
             report.notes.append("Added [phase] table to budgets.toml (default: pilot).")
         if ensure_usage_table(root):
             report.notes.append("Added [usage] table to budgets.toml (default: 30 days).")
+        if ensure_gate_keys(root):
+            report.notes.append(
+                "Stored the proposal gate switch day in budgets.toml: contract changes without "
+                "an accepted proposal warn for 14 days, then fail."
+            )
 
     _write_version_toml(
         root,

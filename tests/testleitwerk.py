@@ -4233,7 +4233,7 @@ def test_upgrade_migrates_legacy_build_phase_and_keeps_formatting(demo_project: 
     assert 'current   =   "pilot"   # keep this comment\npilot_review_rounds = 3\n' in text
     assert "# pilot: fast feature work" in text
     assert "\n# tail\n" in text
-    assert text.endswith("\n" + USAGE_TABLE)
+    assert "\n" + USAGE_TABLE in text
     assert load_budgets_config(demo_project).usage.days == 30
     assert upgrade_project(demo_project, leitwerk_ref="v0.10.0") is not None
     assert budgets.read_text(encoding="utf-8").count("[usage]") == 1

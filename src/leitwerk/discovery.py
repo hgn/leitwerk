@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 from pydantic import Field
 
-from leitwerk.models import GlossaryFile, StrictModel
+from leitwerk.models import GlossaryFile, HlrFile, RequirementsFile, StrictModel
 
 DISCOVERY_DIR = "discovery"
 OPEN_MARKER = "[OPEN]"
@@ -257,3 +257,92 @@ def validate_discovery(root: Path) -> tuple[list[str], list[str]]:
     open_spots = sum(1 for h in model.hotspots if h.status == "open")
     info.append(f"discovery/events.yaml: {open_spots} open hotspot(s)")
     return errors, info
+
+
+_GOAL_ID = re.compile(r"\bVIS-G(\d+)\b")
+_SOURCE_FORMS = (
+    re.compile(r"VIS-G\d+"),
+    re.compile(r"PROP-\d+"),
+    re.compile(r"INIT-[a-z0-9]+(?:-[a-z0-9]+)*"),
+)
+_DOMAIN_FORMS = re.compile(r"(?:CMD|EVT)-\S+")
+
+
+def vision_goal_ids(root: Path) -> set[str]:
+    """Anchors `VIS-G<n>` written in the Goals section of vision.md."""
+    path = root / DISCOVERY_DIR / "vision.md"
+    if not path.is_file():
+        return set()
+    goals: list[str] = []
+    in_goals = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            in_goals = line[3:].strip().lower() == "goals"
+        elif in_goals:
+            goals.append(line)
+    return {f"VIS-G{n}" for n in _GOAL_ID.findall("\n".join(goals))}
+
+
+def load_event_model(root: Path) -> EventModel | None:
+    """The parsed events.yaml, or None when it is absent or invalid (validate reports that)."""
+    path = root / DISCOVERY_DIR / "events.yaml"
+    if not path.is_file():
+        return None
+    try:
+        return EventModel.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+    except (yaml.YAMLError, ValueError):
+        return None
+
+
+def check_contract_links(root: Path, hlr_file: HlrFile, req_file: RequirementsFile) -> list[str]:
+    """Resolve `source` of HLRs and `domain_ref` of REQs. PROP-<n> is checked by format only."""
+    errors: list[str] = []
+    goals = vision_goal_ids(root)
+    initiatives = {p.stem for p in (root / INITIATIVES_DIR).glob("*.md")}
+    for hlr in hlr_file.hlr:
+        for ref in hlr.source:
+            if not any(form.fullmatch(ref) for form in _SOURCE_FORMS):
+                errors.append(f"{hlr.id}: source '{ref}' must be VIS-G<n>, PROP-<n> or INIT-<slug>")
+            elif ref.startswith("VIS-G") and ref not in goals:
+                errors.append(f"{hlr.id}: source '{ref}' has no anchor in the goals of vision.md")
+            elif ref.startswith("INIT-") and ref.removeprefix("INIT-") not in initiatives:
+                errors.append(f"{hlr.id}: source '{ref}' has no brief {INITIATIVES_DIR}/<slug>.md")
+    model: EventModel | None = None
+    loaded = False
+    for req in req_file.requirements:
+        for ref in req.domain_ref:
+            if not _DOMAIN_FORMS.fullmatch(ref):
+                errors.append(f"{req.id}: domain_ref '{ref}' must be CMD-<name> or EVT-<name>")
+                continue
+            if not loaded:
+                model, loaded = load_event_model(root), True
+            known = (
+                {c.id for c in model.commands} | {e.id for e in model.events} if model else set()
+            )
+            if ref not in known:
+                errors.append(f"{req.id}: domain_ref '{ref}' is not in discovery/events.yaml")
+    return errors
+
+
+def open_hotspots(model: EventModel) -> list[Hotspot]:
+    return [spot for spot in model.hotspots if spot.status == "open"]
+
+
+def hotspots_touching(
+    model: EventModel, hlr_file: HlrFile, req_file: RequirementsFile
+) -> dict[str, list[str]]:
+    """HLR ID to the open hotspots that touch it.
+
+    A hotspot touches an HLR when its text names the HLR, or when one of its refs is the
+    `domain_ref` of a REQ derived from that HLR.
+    """
+    refs_by_hlr: dict[str, set[str]] = {}
+    for req in req_file.requirements:
+        refs_by_hlr.setdefault(req.parent_id, set()).update(req.domain_ref)
+    found: dict[str, list[str]] = {}
+    for hlr in hlr_file.hlr:
+        for spot in open_hotspots(model):
+            named = hlr.id in spot.question or hlr.id in (spot.resolution or "")
+            if named or set(spot.refs) & refs_by_hlr.get(hlr.id, set()):
+                found.setdefault(hlr.id, []).append(spot.id)
+    return found

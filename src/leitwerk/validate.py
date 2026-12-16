@@ -25,6 +25,7 @@ from leitwerk.discovery import (
     DISCOVERY_DIR,
     INITIATIVES_DIR,
     RESEARCH_DIR,
+    check_contract_links,
     validate_discovery,
 )
 from leitwerk.modelprofile import load_profiles, profile_file_errors
@@ -283,6 +284,8 @@ def validate_specs(
             )
         else:
             covered_hlrs.add(req.parent_id)
+
+    report.errors.extend(check_contract_links(repo_root, hlr_file, req_file))
 
     if req_file.requirements:
         for missing in sorted(hlr_ids - covered_hlrs):
