@@ -40,7 +40,7 @@ from leitwerk.models import (
     HlrFile,
     RequirementsFile,
 )
-from leitwerk.projectblocks import count_lines
+from leitwerk.projectblocks import count_lines, project_block_lines
 
 IGNORED_DIRS: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES)
 ALLOWED_UNDERSCORE_NAMES: frozenset[str] = frozenset(
@@ -141,6 +141,13 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
     limits = budgets.line_limits
 
     _check_line_limit(repo_root / "AGENTS.md", limits.agents_md, report)
+    agents_md = repo_root / "AGENTS.md"
+    if agents_md.is_file():
+        used = project_block_lines(agents_md.read_text(encoding="utf-8"))
+        if used > limits.agents_md_project:
+            report.errors.append(
+                f"Project blocks in AGENTS.md have {used} > {limits.agents_md_project} lines"
+            )
     legacy_factory_readme = repo_root / "factory/README.md"
     if legacy_factory_readme.is_file() and limits.factory_readme_md is not None:
         _check_line_limit(legacy_factory_readme, limits.factory_readme_md, report)

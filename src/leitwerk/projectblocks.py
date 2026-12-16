@@ -15,6 +15,10 @@ BEGIN = "<!-- leitwerk:project-begin -->"
 END = "<!-- leitwerk:project-end -->"
 EMPTY_BLOCK = f"{BEGIN}\n{END}\n"
 
+# The factory part of AGENTS.md (everything outside the project blocks) has its own budget,
+# checked by a test, so projects keep room for their blocks.
+FACTORY_AGENTS_MD_LINES = 80
+
 LIST_KEYS = ("mount_ro", "mount_rw", "hidden", "skills")
 PROJECT_KEYS = tuple(f"project_{key}" for key in LIST_KEYS)
 
@@ -26,6 +30,11 @@ _LAYOUT_HEADING = "## Layout and Boundaries"
 def count_lines(text: str) -> int:
     """Line count for the line caps: marker lines are factory overhead, not content."""
     return sum(1 for line in text.splitlines() if line not in (BEGIN, END))
+
+
+def project_block_lines(text: str) -> int:
+    """Content lines of all project blocks together, markers not counted."""
+    return sum(len(content.splitlines()) for content in block_contents(text))
 
 
 def _frontmatter_span(lines: list[str]) -> int | None:

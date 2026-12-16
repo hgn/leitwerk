@@ -205,6 +205,8 @@ class ContainerBudget(StrictModel):
 
 class LineLimits(StrictModel):
     agents_md: int = Field(ge=20)
+    # Content lines of all project blocks in AGENTS.md together (markers not counted).
+    agents_md_project: int = Field(default=40, ge=5)
     # Legacy key: the README.md cap was dropped in 0.21.2. Accepted so old budgets.toml still load.
     readme_md: int | None = Field(default=None, exclude=True)
     rule_md: int = Field(ge=20)

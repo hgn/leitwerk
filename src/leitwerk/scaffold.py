@@ -12,6 +12,7 @@ from pathlib import Path
 
 from leitwerk import __version__
 from leitwerk.config import (
+    ensure_agents_md_project_key,
     ensure_discovery_roles,
     ensure_researcher_role,
     ensure_usage_table,
@@ -651,6 +652,11 @@ def upgrade_project(
             report.notes.append("Added [phase] table to budgets.toml (default: pilot).")
         if ensure_usage_table(root):
             report.notes.append("Added [usage] table to budgets.toml (default: 30 days).")
+        if ensure_agents_md_project_key(root):
+            report.notes.append(
+                "Added agents_md_project = 40 to [line_limits] in budgets.toml "
+                "(cap for the AGENTS.md project blocks)."
+            )
         if ensure_gate_keys(root):
             report.notes.append(
                 "Stored the proposal gate switch day in budgets.toml: contract changes without "

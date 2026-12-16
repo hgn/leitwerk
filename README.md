@@ -105,7 +105,7 @@ leitwerk upgrade
 ### Project changes to managed files
 `leitwerk upgrade` skips a managed file that you changed, so template updates never reach it. Put project changes into the parts that upgrade keeps. There are two mechanisms.
 
-**Protected blocks** (Markdown files: `AGENTS.md`, rules, skills, role cards). Write your text between the two marker lines. Upgrade renders the new template and puts your block text back. A file whose only changes are inside blocks counts as unmodified and is updated.
+**Protected blocks** (Markdown files: `AGENTS.md`, rules, skills, role cards). Write your text between the two marker lines. Upgrade renders the new template and puts your block text back. `AGENTS.md` may have 120 lines in total and all its project blocks together 40 (`[line_limits] agents_md_project`); Leitwerk keeps its own part under 80 lines so your blocks keep their room. A file whose only changes are inside blocks counts as unmodified and is updated.
 
 ```markdown
 - `.agents/`: Rules (`rules/`), role cards (`roles/`), skills (`skills/`).
@@ -263,7 +263,7 @@ Suppose you are building a small offline CSV validator CLI:
 
 ```text
 your-project/                       # Branch: main
-├── AGENTS.md                       # <= 80 lines: entry point, precedence, standard commands
+├── AGENTS.md                       # <= 120 lines, project blocks <= 40: entry point, standard commands
 ├── README.md                       # Product overview
 ├── .agents/                        # Managed core rules/roles/skills + your project-specific skills
 │   ├── rules/                      # 4 always-on base rules (<= 50 lines/file)
