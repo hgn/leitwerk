@@ -81,7 +81,7 @@ def milestone_groups(snap: ProjectSnapshot) -> list[MilestoneGroup]:
         and any(not i.closed for i in by_title.get(t, []))
         and (infos[t].state == "open" if t in infos else True)
     ]
-    current = max(unfinished, key=lambda t: _number(infos.get(t)), default="")
+    current = min(unfinished, key=lambda t: _number(infos.get(t)), default="")
     groups: list[MilestoneGroup] = []
     for title in sorted(titles, key=lambda t: -_number(infos.get(t))):
         items = tuple(by_title.get(title, ()))
