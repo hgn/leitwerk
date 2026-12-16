@@ -215,7 +215,9 @@ def migrate_files(state_dir: Path) -> list[Path]:
 
 # Roles added after profiles were first written. A profile without them keeps the roles.toml
 # model, so an upgrade never makes an older profile file invalid.
-OPTIONAL_PROFILE_ROLES: frozenset[str] = frozenset({"researcher"})
+OPTIONAL_PROFILE_ROLES: frozenset[str] = frozenset(
+    {"researcher", "discoverer", "discovery-auditor"}
+)
 
 
 def effective_roles_config(project: RolesConfig, data: dict[str, Any], name: str) -> RolesConfig:

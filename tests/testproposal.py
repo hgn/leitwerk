@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from leitwerk.config import (
 )
 from leitwerk.discovery import count_open_markers, vision_is_empty
 from leitwerk.github import GhResult, IssueThread
-from leitwerk.modelprofile import effective_roles_config
+from leitwerk.modelprofile import effective_roles_config, load_profiles
 from leitwerk.models import RolesConfig
 from leitwerk.proposal import (
     ChangePackage,
@@ -664,6 +665,48 @@ def test_profile_without_researcher_keeps_the_project_model(project: Path) -> No
         )
         assert effective.roles["researcher"] == project_roles.roles["researcher"], name
     assert validate_repo(project).ok
+
+
+def test_profiles_predating_the_discovery_roles_stay_valid(project: Path) -> None:
+    older = ("researcher", "discoverer", "discovery-auditor")
+    profiles = project / ".leitwerk/config/model-profiles.toml"
+    profiles.write_text(
+        "\n".join(
+            line for line in profiles.read_text("utf-8").splitlines() if not line.startswith(older)
+        ),
+        encoding="utf-8",
+    )
+    project_roles = load_project_roles_config(project)
+    data = load_profiles(project / ".leitwerk")
+    assert data["profiles"]
+    for name in data["profiles"]:
+        effective = effective_roles_config(project_roles, data, name)
+        for role in older:
+            assert effective.roles[role] == project_roles.roles[role], (name, role)
+    assert validate_repo(project).ok
+
+
+def test_fallback_that_breaks_independence_still_errors(project: Path) -> None:
+    profiles = project / ".leitwerk/config/model-profiles.toml"
+    profiles.write_text(
+        "\n".join(
+            line
+            for line in profiles.read_text("utf-8").splitlines()
+            if not line.startswith(("discoverer", "discovery-auditor"))
+        ),
+        encoding="utf-8",
+    )
+    roles = project / ".leitwerk/config/roles.toml"
+    text = roles.read_text("utf-8")
+    discoverer = re.search(r'\[roles\.discoverer\]\s*spec = "([^"]+)"', text)
+    assert discoverer
+    text = re.sub(
+        r'(\[roles\.discovery-auditor\]\s*spec = )"[^"]+"', rf'\1"{discoverer.group(1)}"', text
+    )
+    roles.write_text(text, encoding="utf-8")
+    result = validate_repo(project)
+    assert not result.ok
+    assert any("independence" in e for e in result.errors)
 
 
 def test_every_profile_keeps_discoverer_and_auditor_apart(project: Path) -> None:
