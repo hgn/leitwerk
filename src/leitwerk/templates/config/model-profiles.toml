@@ -19,6 +19,7 @@ role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 discoverer = "anthropic:claude-opus-5-5@high/claude"
 discovery-auditor = "openai:gpt-6.2-astra@high/codex"
+researcher = "anthropic:claude-haiku-5-5@low/claude"
 
 [profiles.balanced-openai-gemini]
 specifier = "openai:gpt-6.2-astra@high/codex"
@@ -34,6 +35,7 @@ role-auditor = "openai:gpt-6-luna@low/codex"
 exploratory-qa = "google:gemini-4-hydrogen@low/agy"
 discoverer = "openai:gpt-6.2-astra@high/codex"
 discovery-auditor = "openai:gpt-6-luna@medium/codex"
+researcher = "google:gemini-4-hydrogen@low/agy"
 
 [profiles.openai-heavy]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -49,6 +51,7 @@ role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 discoverer = "anthropic:claude-opus-5-5@high/claude"
 discovery-auditor = "openai:gpt-6.2-astra@high/codex"
+researcher = "openai:gpt-6-luna@low/codex"
 
 [profiles.claude-heavy]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -64,6 +67,7 @@ role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
 discoverer = "anthropic:claude-opus-5-5@high/claude"
 discovery-auditor = "openai:gpt-6.2-astra@high/codex"
+researcher = "anthropic:claude-haiku-5-5@low/claude"
 
 [profiles.claude-only]
 specifier = "anthropic:claude-opus-5-5@high/claude"
@@ -79,6 +83,7 @@ role-auditor = "anthropic:claude-sonnet-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-sonnet-5-5@medium/claude"
 discoverer = "anthropic:claude-opus-5-5@high/claude"
 discovery-auditor = "anthropic:claude-sonnet-5-5@high/claude"
+researcher = "anthropic:claude-haiku-5-5@low/claude"
 
 [profiles.openai-only]
 specifier = "openai:gpt-6.2-sol@high/codex"
@@ -94,6 +99,7 @@ role-auditor = "openai:gpt-6.2-astra@medium/codex"
 exploratory-qa = "openai:gpt-6.2-astra@medium/codex"
 discoverer = "openai:gpt-6.2-sol@high/codex"
 discovery-auditor = "openai:gpt-6.2-astra@high/codex"
+researcher = "openai:gpt-6-luna@low/codex"
 
 [profiles.cheap]
 specifier = "anthropic:claude-sonnet-5-5@medium/claude"
@@ -109,4 +115,5 @@ role-auditor = "anthropic:claude-haiku-5-5@medium/claude"
 exploratory-qa = "anthropic:claude-haiku-5-5@medium/claude"
 discoverer = "anthropic:claude-sonnet-5-5@medium/claude"
 discovery-auditor = "openai:gpt-6.2-astra@medium/codex"
+researcher = "anthropic:claude-haiku-5-5@low/claude"
 

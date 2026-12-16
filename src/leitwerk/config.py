@@ -190,3 +190,18 @@ def ensure_discovery_roles(repo_root: Path) -> bool:
         text = f"[independence]\ndistinct_pairs = [\n{pair}\n]\n\n{text}"
     path.write_text(text.rstrip("\n") + "\n" + DISCOVERY_ROLES, encoding="utf-8")
     return True
+
+
+RESEARCHER_ROLE = (
+    '\n[roles.researcher]\nspec = "google:gemini-4-hydrogen@low/agy"\ntimeout_seconds = 450\n'
+)
+
+
+def ensure_researcher_role(repo_root: Path) -> bool:
+    """Add the researcher role to a roles.toml that predates it. Profiles stay as they are."""
+    path = factory_state_dir(repo_root) / "config/roles.toml"
+    text = path.read_text(encoding="utf-8")
+    if "[roles.researcher]" in text:
+        return False
+    path.write_text(text.rstrip("\n") + "\n" + RESEARCHER_ROLE, encoding="utf-8")
+    return True

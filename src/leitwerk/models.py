@@ -82,6 +82,9 @@ class AdrFrontmatter(StrictModel):
         return value
 
 
+TOOL_NAMES: tuple[str, ...] = ("read", "write", "shell", "web-search", "web-fetch")
+
+
 class RoleCard(StrictModel):
     role: str = Field(min_length=2)
     trigger: str = Field(min_length=2)
@@ -90,6 +93,10 @@ class RoleCard(StrictModel):
     hidden: list[str] = Field(default_factory=list)
     network: Literal["none", "unrestricted"] = "unrestricted"
     skills: list[str] = Field(default_factory=list)
+    # Tools the role may use. Empty means the harness default; a card that lists tools gets
+    # exactly these (see TOOL_NAMES). "write" and "shell" are left out on purpose for read-only
+    # roles such as the researcher.
+    tools: list[str] = Field(default_factory=list)
     # Project additions to the template lists. `leitwerk upgrade` never touches them.
     project_mount_ro: list[str] = Field(default_factory=list)
     project_mount_rw: list[str] = Field(default_factory=list)
@@ -241,6 +248,8 @@ class GitConfig(StrictModel):
 class DiscoveryConfig(StrictModel):
     # Aggregates and bounded contexts in events.yaml, for business applications only.
     aggregates: bool = False
+    # Months a research file in discovery/research/ stays valid before it is flagged expired.
+    research_expiry_months: int = Field(default=12, ge=1, le=120)
 
 
 class GithubConfig(StrictModel):

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -20,10 +21,16 @@ from leitwerk.config import (
     load_roles_config,
     parse_yaml_frontmatter,
 )
-from leitwerk.discovery import DISCOVERY_DIR, validate_discovery
+from leitwerk.discovery import (
+    DISCOVERY_DIR,
+    INITIATIVES_DIR,
+    RESEARCH_DIR,
+    validate_discovery,
+)
 from leitwerk.modelprofile import load_profiles, profile_file_errors
 from leitwerk.models import (
     DEFAULT_STAGING_EXCLUDES,
+    TOOL_NAMES,
     AdrFrontmatter,
     BaselineLock,
     ErrorClassesRegistry,
@@ -54,6 +61,7 @@ _UNSAFE_SKILL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 class ValidationReport:
     errors: list[str] = field(default_factory=list)
     info: list[str] = field(default_factory=list)  # facts that never fail the check
+    warnings: list[str] = field(default_factory=list)  # problems that do not fail the check
     checked_files: int = 0
 
     @property
@@ -100,7 +108,12 @@ def validate_prose_hygiene(repo_root: Path, report: ValidationReport) -> None:
         repo_root / "README.md",
         *sorted((repo_root / ".agents").rglob("*.md")),
         *sorted((repo_root / "specs").rglob("*.md")),
-        *sorted((repo_root / DISCOVERY_DIR).rglob("*.md")),
+        # Research files quote fetched sources, which keep their own punctuation.
+        *(
+            p
+            for p in sorted((repo_root / DISCOVERY_DIR).rglob("*.md"))
+            if not p.is_relative_to(repo_root / RESEARCH_DIR)
+        ),
         *sorted((repo_root / "factory").glob("*.md")),
     ]
     for path in targets:
@@ -188,6 +201,10 @@ def validate_agents_and_budgets(repo_root: Path, report: ValidationReport) -> No
             report.errors.append(f"Role card '{role_name}' has no assigned skills")
         for path in sorted(set(card.mount_ro) & set(card.mount_rw)):
             report.errors.append(f"Role card '{role_name}' mounts '{path}' read-only and writable")
+        for tool in sorted(set(card.tools) - set(TOOL_NAMES)):
+            report.errors.append(f"Role card '{role_name}' lists unknown tool '{tool}'")
+        if card.tools and "write" not in card.tools and card.mount_rw:
+            report.errors.append(f"Role card '{role_name}' has no write tool but mounts rw paths")
         for path in sorted(set(card.hidden) & {*card.mount_ro, *card.mount_rw}):
             report.errors.append(f"Role card '{role_name}' hides and mounts '{path}'")
         for skill in card.skills:
@@ -323,6 +340,10 @@ def validate_specs(
 
 
 def check_discovery(repo_root: Path, report: ValidationReport) -> None:
+    # Imported here: brief and research reach github, which imports this module.
+    from leitwerk.brief import validate_briefs
+    from leitwerk.research import validate_research
+
     if not (repo_root / DISCOVERY_DIR).is_dir():
         return
     errors, info = validate_discovery(repo_root)
@@ -331,6 +352,19 @@ def check_discovery(repo_root: Path, report: ValidationReport) -> None:
     )
     report.errors.extend(errors)
     report.info.extend(info)
+    briefs = sorted((repo_root / INITIATIVES_DIR).glob("*.md"))
+    report.checked_files += len(briefs)
+    report.errors.extend(validate_briefs(repo_root))
+    research_files = sorted((repo_root / RESEARCH_DIR).glob("*.md"))
+    report.checked_files += len(research_files)
+    research_errors, research_warnings = validate_research(repo_root, today())
+    report.errors.extend(research_errors)
+    report.warnings.extend(research_warnings)
+
+
+def today() -> date:
+    """Calendar day for expiry checks; a function so tests can pin it."""
+    return date.today()
 
 
 def validate_registries(repo_root: Path, report: ValidationReport) -> None:

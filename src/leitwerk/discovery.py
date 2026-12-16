@@ -12,6 +12,22 @@ from leitwerk.models import GlossaryFile, StrictModel
 
 DISCOVERY_DIR = "discovery"
 OPEN_MARKER = "[OPEN]"
+INITIATIVES_DIR = f"{DISCOVERY_DIR}/initiatives"
+RESEARCH_DIR = f"{DISCOVERY_DIR}/research"
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates" / DISCOVERY_DIR
+# Templates the tool renders itself. They are never copied into a project.
+RENDERED_TEMPLATES: frozenset[str] = frozenset({"initiative.md", "research.md"})
+
+
+def read_template(name: str) -> str:
+    return (TEMPLATE_DIR / name).read_text(encoding="utf-8")
+
+
+def fill_template(template: str, values: dict[str, str]) -> str:
+    for key, value in values.items():
+        template = template.replace(f"{{{{{key}}}}}", value)
+    return template
+
 
 PREFIXES: dict[str, str] = {
     "events": "EVT-",

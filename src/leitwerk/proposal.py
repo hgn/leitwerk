@@ -31,7 +31,7 @@ SHAPE_REQ_LIMIT = 3
 
 ROUTE_HINTS: dict[str, str] = {
     "discover": "run `leitwerk discover --proposal {n}` (empty model: vision, events, glossary)",
-    "shape": "large change: shape it first (`leitwerk shape` follows in a later release)",
+    "shape": "large change: `leitwerk shape {n}` writes the brief, then the baseline candidate",
     "baseline": "baseline candidate: `leitwerk proposal accept {n}`, the specifier takes it",
     "ticket": "contract unchanged: `leitwerk proposal accept {n}`, then `leitwerk task`",
     "park": "parked on an open question: answer it, then `leitwerk proposal triage {n}`",
@@ -221,6 +221,26 @@ def _hlr_text(path: Path, package: ChangePackage) -> str:
     return header + dumped
 
 
+def add_branch_worktree(root: Path, branch: str, path: Path, *, detach: bool = False) -> None:
+    """Check out the proposal branch in a new worktree; create it from origin/main if needed.
+
+    With `detach` the worktree starts detached from the branch (or the base) and creates
+    nothing in the repository, so whatever happens inside it can be thrown away.
+    """
+    exists = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+    has_origin_main = _git(root, "rev-parse", "--verify", "--quiet", "origin/main").returncode == 0
+    base = branch if exists else ("origin/main" if has_origin_main else "HEAD")
+    if detach:
+        args = ["worktree", "add", "--detach", str(path), base]
+    elif exists:
+        args = ["worktree", "add", str(path), branch]
+    else:
+        args = ["worktree", "add", "-b", branch, str(path), base]
+    result = _git(root, *args)
+    if result.returncode:
+        raise ProposalError(f"cannot create worktree for {branch}: {result.stderr.strip()}")
+
+
 def write_hlr_drafts(root: Path, thread: IssueThread, package: ChangePackage) -> str:
     """Commit the accepted drafts verbatim on the proposal branch; return the branch name.
 
@@ -228,19 +248,9 @@ def write_hlr_drafts(root: Path, thread: IssueThread, package: ChangePackage) ->
     human stays where it is.
     """
     branch = branch_name(thread)
-    exists = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
-    has_origin_main = _git(root, "rev-parse", "--verify", "--quiet", "origin/main").returncode == 0
-    base = "origin/main" if has_origin_main else "HEAD"
     with tempfile.TemporaryDirectory(prefix="leitwerk-proposal-") as tmp:
         wt = Path(tmp) / "wt"
-        add = (
-            ["worktree", "add", str(wt), branch]
-            if exists
-            else ["worktree", "add", "-b", branch, str(wt), base]
-        )
-        result = _git(root, *add)
-        if result.returncode:
-            raise ProposalError(f"cannot create worktree for {branch}: {result.stderr.strip()}")
+        add_branch_worktree(root, branch, wt)
         try:
             hlr_path = wt / "specs/hlr.yaml"
             hlr_path.write_text(_hlr_text(hlr_path, package), encoding="utf-8")

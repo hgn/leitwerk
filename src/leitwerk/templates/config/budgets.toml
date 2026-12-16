@@ -59,6 +59,8 @@ off_hours = false
 [discovery]
 # Aggregates and bounded contexts in discovery/events.yaml (business applications only).
 aggregates = false
+# Months until a file in discovery/research/ expires and has to be refreshed.
+research_expiry_months = 12
 
 [github]
 # Check names required by 'leitwerk protect' (plus leitwerk/review, always required).

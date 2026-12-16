@@ -81,6 +81,21 @@ class InvocationSpec:
     prompt: str
     schema_path: Path | None = None
     schema_json: str | None = None
+    # Generic tool names the role keeps (RoleCard.tools); empty means no restriction.
+    tools: tuple[str, ...] = ()
+
+
+# What a harness has to switch off when a role card leaves a generic tool out.
+_CLAUDE_DENIED: dict[str, tuple[str, ...]] = {
+    "shell": ("Bash",),
+    "write": ("Edit", "Write", "NotebookEdit"),
+}
+
+
+def claude_denied_tools(tools: tuple[str, ...]) -> list[str]:
+    if not tools:
+        return []
+    return [name for tool, names in _CLAUDE_DENIED.items() if tool not in tools for name in names]
 
 
 @dataclass(frozen=True)
@@ -364,10 +379,13 @@ class ClaudeAdapter(_BaseJsonAdapter):
             spec.model_cfg.model,
             "--effort",
             spec.model_cfg.effort,
-            "--output-format",
-            "json",
-            "--no-session-persistence",
         ]
+        denied = claude_denied_tools(spec.tools)
+        if denied:
+            # Variadic option: the next flag ends its list, so it must not be the last one
+            # before the positional prompt.
+            cmd.extend(["--disallowedTools", *denied])
+        cmd.extend(["--output-format", "json", "--no-session-persistence"])
         if spec.schema_json is not None:
             compact = json.dumps(json.loads(spec.schema_json), separators=(",", ":"))
             cmd.extend(["--json-schema", compact])
