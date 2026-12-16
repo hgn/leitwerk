@@ -40,6 +40,7 @@ from leitwerk.flowdata import PROJECT_STREAM
 from leitwerk.metrics import format_cache_hit, latest_efforts, usage_by_role_model
 from leitwerk.status import TicketStatus
 
+UNFINISHED = ("current", "open")
 _PR_TEXT = {"merged": "merged", "open": "open", "closed": "closed"}
 
 
@@ -163,7 +164,7 @@ def milestones(ctx: Ctx) -> str:
             f'<span class="mspills">{count_pills(counts)}</span>'
         )
         end = f'<span class="msmx">{metrics_text(cost, seconds, count)}</span>'
-        opened = ""  # every group starts collapsed; #milestones/<slug> opens one
+        opened = " open" if g.kind in UNFINISHED else ""  # #milestones/<slug> opens any
         blocks.append(
             f'<details class="ms" id="ms-{slug(g.title)}"{opened}>'
             f'{_group_head(ctx, g, middle, end)}<div class="ms-body">'
@@ -343,7 +344,7 @@ def ticket_flow(ctx: Ctx) -> str:
         middle = f'<span class="msnum">{n_runs} of {len(g.items)} issues with runs</span>'
         end = f'<span class="msmx big">{metrics_text(cost, seconds, count)}</span>'
         body = rows or '<div class="nodata">No ticket rows in this milestone.</div>'
-        opened = " open" if g.kind == "current" else ""
+        opened = " open" if g.kind in UNFINISHED else ""
         blocks.append(
             f'<details class="ms"{opened}>{_group_head(ctx, g, middle, end)}'
             f'<div class="ms-body">{body}</div></details>'

@@ -258,3 +258,54 @@ def test_finished_lowest_milestone_hands_current_to_the_next() -> None:
     assert kinds["baseline-4"] == "finished"
     assert kinds["baseline-5"] == "current"
     assert kinds["baseline-6"] == "open"
+
+
+def _order_snapshot():
+    snap = _milestone_snapshot(
+        {
+            "baseline-3": (4, "done"),
+            "baseline-4": (5, "open"),
+            "baseline-5": (6, "open"),
+            "baseline-6": (7, "open"),
+            "backlog": (8, "open"),
+        }
+    )
+    return snap
+
+
+def test_milestones_sorted_by_number_newest_first_backlog_and_none_last() -> None:
+    groups = milestone_groups(_order_snapshot())
+    assert [g.title for g in groups] == [
+        "baseline-6",
+        "baseline-5",
+        "baseline-4",
+        "baseline-3",
+        "backlog",
+        "No milestone",
+    ]
+    assert [g.kind for g in groups] == [
+        "open",
+        "open",
+        "current",
+        "finished",
+        "backlog",
+        "none",
+    ]
+
+
+def test_unfinished_milestones_render_expanded_finished_collapsed() -> None:
+    import re
+
+    html = render_dashboard_html(_order_snapshot())
+    board = re.findall(r'<details class="ms" id="ms-([^"]+)"( open)?>', html)
+    opened = {name: bool(flag) for name, flag in board}
+    assert opened == {
+        "baseline-6": True,
+        "baseline-5": True,
+        "baseline-4": True,
+        "baseline-3": False,
+        "backlog": False,
+        "no-milestone": False,
+    }
+    flow = re.findall(r'<details class="ms"( open)?>', html)
+    assert sum(1 for flag in flow if flag) == 3
