@@ -1,10 +1,9 @@
 # Discovery and proposals
 
-Status: **proposed**, 2026-12-16. This document describes the target design. Rollout step 1
-(`leitwerk proposal`, `leitwerk discover`, the templates, the schema and the `validate`
-checks) and step 2 (`leitwerk shape`, `leitwerk research`, the `researcher` role, the brief
-and research templates and their `validate` checks) are built. The gate wiring is not built
-yet; the rollout plan is in [Rollout](#rollout).
+Status: **accepted**, 2026-12-16. Rollout steps 1 to 3 are built: `leitwerk proposal`,
+`leitwerk discover`, `leitwerk shape`, `leitwerk research`, the templates, the schema and the
+`validate` checks (steps 1 and 2), and the wiring into the contract, the lock, the entry gate,
+`pr-gate`, status and the dashboard (step 3). The later steps are in [Rollout](#rollout).
 
 ![Leitwerk phases from proposal to release](../assets/leitwerk-phases.svg)
 
@@ -84,8 +83,9 @@ discovery/
 
 `discovery/` lives outside `specs/` because it has to keep evolving after a freeze without
 forcing a new baseline. To keep the link provable, `leitwerk gate entry` records the Git tree
-hash of `discovery/` in `baseline.lock.json` as **origin**. It is not verified; it documents
-which discovery state the baseline rests on.
+hash of `discovery/` in `baseline.lock.json` as **origin** (`discovery_tree`, computed from the
+working copy, sha1 or sha256 as the repository uses). It is not verified; it documents which
+discovery state the baseline rests on.
 
 **Precedence.** `discovery/` is not part of the contract precedence. If an HLR contradicts the
 vision, the HLR wins and a hotspot or `clarification` issue is opened. HALT works as today.
@@ -105,7 +105,13 @@ vision, the HLR wins and a hotspot or `clarification` issue is opened. HALT work
   ...
 ```
 
-Both are optional in `pilot` and required for new entries in `maintain`.
+Both fields are optional and `leitwerk validate` resolves them: `VIS-G<n>` against the goal
+anchors in `vision.md` (a list item `- VIS-G1: ...` under Goals), `INIT-<slug>` against
+`discovery/initiatives/<slug>.md`, `CMD-` and `EVT-` against `events.yaml`. `PROP-<n>` is checked
+by format only, because validation stays offline. The entry gate asks for `source` on every HLR
+that is new in the baseline: a warning in `pilot`, an error in `maintain`. `domain_ref` stays a
+hint. `proposal accept` writes `source: [PROP-N]` into the HLR drafts, next to the origins the
+draft names.
 
 ## The proposal gate
 
@@ -187,17 +193,30 @@ affects, and `leitwerk proposal triage N` classifies one again.
 | `leitwerk proposal park N` | Parks it with its open question |
 | `leitwerk proposal reject N` | Rejects it with a reason |
 | `leitwerk proposal list` | Open, parked, accepted and rejected proposals |
+| `leitwerk proposal package N --file F` | Posts a change package written by a discover or shape session; route and overlaps are recomputed |
 
 `accept` is a human command. When the package contains HLR drafts, `accept` writes the accepted
-text verbatim into `specs/hlr.yaml` on the proposal branch, as a commit by the human who ran it.
+text verbatim into `specs/hlr.yaml` on the proposal branch, as a commit by the human who ran it,
+with `source: [PROP-N]`.
 Agents still cannot edit `hlr.yaml`: the human decides the wording, the tool only types it.
 
 ### Enforcement
 
 **Must pass the gate:** every change to `specs/hlr.yaml`, `specs/requirements.yaml`,
 `specs/spec.md`, `specs/adr/`, `specs/glossary.yaml` and `discovery/vision.md`. `pr-gate` checks
-this without an LLM: a PR that changes one of these files must name `Proposal: #N`, and issue N
-must carry the label `accepted`. Otherwise the check fails. This applies to humans too.
+this without an LLM (`leitwerk proposal-guard --base --head --pr`): a PR that changes one of
+these files must name `Proposal: #N` at the start of a line in the PR body or in a commit
+message, and issue N must carry the label `accepted`. Only a label set by someone with write
+access counts (owner, member or collaborator, read from the label events and the permission of
+the person who set it); a later removal ends it. Otherwise the check fails. This applies to
+humans too. A diff that changes only `specs/baseline.lock.json` touches no contract file and
+passes.
+
+`[discovery] proposal_gate` is `warn` or `enforce`. `init` and `upgrade` store the day in
+`proposal_gate_since`; `warn` reports the problem for two weeks from that day and then fails,
+`enforce` fails at once, and the `maintain` phase always fails. The mode is read from the base
+branch, so a PR cannot loosen its own gate. The workflow also runs on `edited`, so adding the
+line to the PR body is enough.
 
 The check runs at merge, not at write. Work on a proposal happens on its own branch
 (`proposal/<N>-<slug>`), and discovery may write the glossary or `events.yaml` there while the
@@ -215,11 +234,12 @@ Y", the operator runs `leitwerk proposal new` first and does not write into `spe
 **Links from other flows.**
 
 - A `clarification` issue whose answer changes `specs/` is resolved through
-  `leitwerk proposal new --from N`.
+  `leitwerk proposal new --from N`. The clarification and defect templates and the text of
+  the clarification issue say so.
 - A `defect-analyst` finding that the contract itself is wrong (not the code) opens a proposal
   instead of a fix ticket.
-- A fast-track task that grows into a spec change halts as today and points to
-  `leitwerk proposal new --from N`.
+- A fast-track task that grows into a spec change halts as today, and the halt message points
+  to `leitwerk proposal new --from N`.
 
 ## Discover: a project with nothing yet
 
@@ -277,12 +297,12 @@ needs a new ADR. The human can also ask for it directly.
 | New or changed | Kind | Task | Writes | Model |
 |---|---|---|---|---|
 | `discoverer` | new role | Runs triage, discover and shape with the human | `discovery/`, `specs/glossary.yaml`, change packages | The interactive session model, because it grills the human live |
-| `researcher` | new role | Reads web and repository, writes nothing; findings are data | nothing (the session writes `research/`) | A cheap model |
+| `researcher` | new role | Reads web and repository, writes nothing; findings are data | nothing (`leitwerk research` writes `research/`) | A cheap model |
 | `discovery-auditor` | new role, like `review-hlr` | Checks vision, model and briefs for gaps, contradictions and technology in the glossary | report | A different model than `discoverer` |
 | `grilling` | replaces `grill-me` | Rounds over the frontier, numbered, a recommendation per question | | |
 | `triage-proposal`, `event-storming`, `shape`, `research` | new skills | as described above | | |
-| `specifier` | changed | Reads `discovery/` and the accepted packages, sets `source` and `domain_ref` | | |
-| `consistency-check` | changed | Reports HLRs without `source`, REQ terms missing from the glossary, open hotspots in scope | | |
+| `specifier` | changed | Reads `discovery/` and the accepted packages, merges overlapping packages, sets `domain_ref` on REQs; `source` on HLRs comes from `proposal accept`, because the specifier cannot edit `hlr.yaml` | | |
+| `consistency-check` | changed | Reports HLRs without `source`, REQ terms missing from the glossary, open hotspots in scope (the `spec-auditor` mounts `discovery/` read-only for it) | | |
 
 Author ≠ verifier holds here too: whoever runs the discovery does not audit it.
 
@@ -305,10 +325,15 @@ Author ≠ verifier holds here too: whoever runs the discovery does not audit it
 | No open hotspot touches an HLR in scope | warning | error |
 | Every new HLR has `source` | warning | error |
 | `events.yaml` is valid | error | error |
-| Every changed contract file traces to an accepted proposal | warning for two weeks, then error | error |
 
-The dashboard gains a discovery tile: open proposals by route, parked proposals, open hotspots,
-`[OPEN]` markers in the vision, HLRs without origin, retro proposals, expired research.
+An open hotspot touches an HLR when its question or resolution names the HLR ID, or when one
+of its refs is the `domain_ref` of a REQ derived from that HLR. A new HLR is one that the last
+committed baseline did not have. The proposal trace is not part of this table: `pr-gate`
+checks it per PR (see Enforcement), warning for two weeks and then failing.
+`leitwerk status` and the dashboard show the same numbers: open proposals by route, parked
+proposals (and those a model change affects: a named hotspot is resolved now, or a glossary term
+the package adds exists now), open hotspots, `[OPEN]` markers in the vision, HLRs without
+origin, retro proposals, expired research.
 
 ## Walkthroughs
 
