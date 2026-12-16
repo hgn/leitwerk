@@ -170,3 +170,49 @@ def test_ids_are_text_with_icon_links_and_chevrons() -> None:
     num = html.index('class="num"')
     assert html.index('class="ico ico-gh"') > num
     assert doc.count("<script") == 1 and "<link" not in doc and " src=" not in doc
+
+
+def _tree_digest(root: Path) -> dict[str, bytes]:
+    """Every file below root by relative path with its content; .git internals are not data."""
+    return {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and ".git" not in p.relative_to(root).parts
+    }
+
+
+def test_dashboard_command_writes_only_its_output_file(
+    demo_project: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = tmp_path / "store"
+    run_dir = store / "demo-project"
+    run_dir.mkdir(parents=True)
+    (run_dir / "metrics.jsonl").write_text(
+        _metric_line("1", "2026-01-01T10:00:00Z") + "\n", encoding="utf-8"
+    )
+    (run_dir / "cache.json").write_text('{"keep": true}\n', encoding="utf-8")
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", store)
+    out = tmp_path / "out" / "dashboard.html"
+    before = (_tree_digest(store), _tree_digest(demo_project))
+    res = CliRunner().invoke(
+        cli_app,
+        ["dashboard", "--offline", "--repo-root", str(demo_project), "--out-file", str(out)],
+    )
+    assert res.exit_code == 0, res.output
+    assert out.is_file()
+    assert (_tree_digest(store), _tree_digest(demo_project)) == before
+
+
+def test_render_is_byte_identical_for_the_same_snapshot_and_clock() -> None:
+    import dataclasses
+    from datetime import UTC, datetime
+
+    from testflow import ROLES, _loop
+
+    snap = dataclasses.replace(_sample_snapshot(), roles=ROLES, metrics=tuple(_loop()))
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    first = render_dashboard_html(snap, now=now)
+    assert first == render_dashboard_html(snap, now=now)
+    assert "flow-svg" in first
