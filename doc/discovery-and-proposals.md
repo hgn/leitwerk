@@ -1,8 +1,9 @@
 # Discovery and proposals
 
-Status: **proposed**, 2026-12-16. This document describes the target design. The commands
-named here (`leitwerk proposal`, `leitwerk discover`, `leitwerk shape`) are not built yet;
-the rollout plan is in [Rollout](#rollout).
+Status: **proposed**, 2026-12-16. This document describes the target design. Rollout step 1
+(`leitwerk proposal`, `leitwerk discover`, the templates, the schema and the `validate`
+checks) is built. `leitwerk shape` and the gate wiring are not built yet; the rollout plan is
+in [Rollout](#rollout).
 
 ![Leitwerk phases from proposal to release](../assets/leitwerk-phases.svg)
 

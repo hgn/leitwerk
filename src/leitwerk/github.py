@@ -38,12 +38,17 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("gate:decision", "d4c5f9", "Review round limit reached; operator decides how to proceed"),
     ("deferred", "ededed", "Non-blocking review finding, part of the hardening backlog"),
     ("pilot-exit", "0e8a16", "Pilot exit review: gate, findings and tracking issue"),
-    ("accepted", "c5def5", "Deferred finding whose risk a human accepted"),
+    ("accepted", "c5def5", "Human accepted it: a deferred finding's risk or a proposal"),
     ("run:agent", "c2e0c6", "Trigger isolated agent container run"),
     ("role:implementer", "c5def5", "PR opened by implementer role"),
     ("severity:escape", "d93f0b", "Escaped defect; escape analysis required"),
     ("ratchet:human-override", "f9d0c4", "Approved human ratchet baseline override"),
     ("security", "d93f0b", "Security advisory finding from the nightly scan"),
+    ("proposal", "1d76db", "Proposal: the one entry for every change"),
+    ("baseline-next", "0e8a16", "Accepted proposal that waits for the next baseline freeze"),
+    ("parked", "ededed", "Proposal parked on an open question"),
+    ("rejected", "cccccc", "Proposal rejected with a reason"),
+    ("retro", "fef2c0", "Proposal that records a change which was already made"),
 )
 
 
@@ -127,6 +132,102 @@ def ensure_label(repo_root: Path, name: str) -> None:
                 raise RuntimeError(f"cannot create label '{name}': {res.stderr.strip()}")
             return
     raise ValueError(f"unknown factory label '{name}'.")
+
+
+@dataclass(frozen=True)
+class IssueThread:
+    """An issue with its comment bodies, oldest first."""
+
+    number: int
+    title: str
+    body: str
+    labels: tuple[str, ...]
+    state: str
+    comments: tuple[str, ...]
+
+
+def _thread(data: dict[str, Any]) -> IssueThread:
+    return IssueThread(
+        number=int(data["number"]),
+        title=str(data["title"]),
+        body=str(data.get("body") or ""),
+        labels=tuple(str(item["name"]) for item in data.get("labels", [])),
+        state=str(data.get("state", "OPEN")).upper(),
+        comments=tuple(str(item.get("body", "")) for item in data.get("comments", [])),
+    )
+
+
+_THREAD_FIELDS = "number,title,body,labels,state,comments"
+
+
+def fetch_thread(repo_root: Path, number: int) -> IssueThread:
+    res = _run_gh(["issue", "view", str(number), "--json", _THREAD_FIELDS], cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot read issue #{number}: {res.stderr.strip()}")
+    return _thread(json.loads(res.stdout))
+
+
+def list_threads(repo_root: Path, label: str) -> list[IssueThread]:
+    """Every issue with the label, open and closed, ordered by number."""
+    res = _run_gh(
+        [
+            "issue",
+            "list",
+            "--label",
+            label,
+            "--state",
+            "all",
+            "--limit",
+            "500",
+            "--json",
+            _THREAD_FIELDS,
+        ],
+        cwd=repo_root,
+    )
+    if not res.ok:
+        raise RuntimeError(f"cannot list issues with label '{label}': {res.stderr.strip()}")
+    return sorted((_thread(item) for item in json.loads(res.stdout)), key=lambda t: t.number)
+
+
+def create_issue(repo_root: Path, title: str, body: str, labels: list[str]) -> int:
+    """Create an issue and return its number."""
+    args = ["issue", "create", "--title", title, "--body", body]
+    for label in labels:
+        args.extend(["--label", label])
+    res = _run_gh(args, cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot create issue: {res.stderr.strip()}")
+    match = re.search(r"/issues/(\d+)\s*$", res.stdout.strip())
+    if match is None:
+        raise RuntimeError(f"cannot read the issue number from: {res.stdout.strip()!r}")
+    return int(match.group(1))
+
+
+def comment_issue(repo_root: Path, number: int, body: str) -> None:
+    res = _run_gh(["issue", "comment", str(number), "--body", body], cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot comment on issue #{number}: {res.stderr.strip()}")
+
+
+def edit_issue_labels(
+    repo_root: Path, number: int, *, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()
+) -> None:
+    if not add and not remove:
+        return
+    args = ["issue", "edit", str(number)]
+    for label in add:
+        args.extend(["--add-label", label])
+    for label in remove:
+        args.extend(["--remove-label", label])
+    res = _run_gh(args, cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot edit labels of issue #{number}: {res.stderr.strip()}")
+
+
+def close_issue(repo_root: Path, number: int) -> None:
+    res = _run_gh(["issue", "close", str(number)], cwd=repo_root)
+    if not res.ok:
+        raise RuntimeError(f"cannot close issue #{number}: {res.stderr.strip()}")
 
 
 def list_deferred_issues(repo_root: Path) -> list[tuple[str, str]]:

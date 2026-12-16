@@ -1,0 +1,260 @@
+"""Proposals: change packages, routing, overlaps and the accepted HLR drafts.
+
+A proposal is a GitHub issue with the label `proposal`. Triage answers one question per level
+and ends in a change package, posted as an issue comment with a machine-readable YAML block.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import Field, ValidationError
+
+from leitwerk.gitcommit import git_commit, off_hours_enabled
+from leitwerk.github import IssueThread
+from leitwerk.models import HlrFile, StrictModel
+
+PACKAGE_MARKER = "# leitwerk:change-package"
+_PACKAGE_RE = re.compile(r"```yaml\n" + re.escape(PACKAGE_MARKER) + r"\n(.*?)```", re.DOTALL)
+
+# Order of the eight level questions of the triage.
+LEVELS: tuple[str, ...] = ("vision", "hlr", "req", "spec", "adr", "glossary", "events", "ticket")
+# Levels that live in the contract or the vision. A change there waits for the next freeze.
+CONTRACT_LEVELS: frozenset[str] = frozenset({"vision", "hlr", "req", "spec", "adr", "glossary"})
+ROUTES: tuple[str, ...] = ("discover", "shape", "baseline", "ticket", "park")
+SHAPE_REQ_LIMIT = 3
+
+ROUTE_HINTS: dict[str, str] = {
+    "discover": "run `leitwerk discover --proposal {n}` (empty model: vision, events, glossary)",
+    "shape": "large change: shape it first (`leitwerk shape` follows in a later release)",
+    "baseline": "baseline candidate: `leitwerk proposal accept {n}`, the specifier takes it",
+    "ticket": "contract unchanged: `leitwerk proposal accept {n}`, then `leitwerk task`",
+    "park": "parked on an open question: answer it, then `leitwerk proposal triage {n}`",
+}
+
+
+class ProposalError(RuntimeError):
+    """A proposal command cannot continue; the message says what to do."""
+
+
+class Touch(StrictModel):
+    # `add` is a count or the names of the new items (new glossary terms, for example).
+    add: int | list[str] = 0
+    change: list[str] = Field(default_factory=list)
+
+
+class HlrDraft(StrictModel):
+    id: str | None = None
+    title: str = Field(min_length=3)
+    statement: str = Field(min_length=5)
+
+
+class ChangePackage(StrictModel):
+    proposal: int
+    levels: list[str] = Field(default_factory=list)
+    touches: dict[str, Touch] = Field(default_factory=dict)
+    route: str
+    overlaps: list[str] = Field(default_factory=list)  # PROP-N of open proposals on the same IDs
+    hlr_drafts: list[HlrDraft] = Field(default_factory=list)
+    non_goals: list[str] = Field(default_factory=list)
+    open_question: str = ""
+
+    @property
+    def touches_contract(self) -> bool:
+        return bool(CONTRACT_LEVELS & set(self.levels)) or bool(self.hlr_drafts)
+
+    def touched(self) -> set[str]:
+        """IDs and (level, name) pairs of new items this package touches, for overlap checks."""
+        found: set[str] = set()
+        for level, touch in self.touches.items():
+            found.update(touch.change)
+            if isinstance(touch.add, list):
+                found.update(f"{level}:{name}" for name in touch.add)
+        found.update(draft.id for draft in self.hlr_drafts if draft.id)
+        return found
+
+
+def _count(touch: Touch) -> int:
+    return (touch.add if isinstance(touch.add, int) else len(touch.add)) + len(touch.change)
+
+
+def choose_route(
+    levels: list[str], touches: dict[str, Touch], *, model_empty: bool, open_question: str
+) -> str:
+    """The highest level touched and the size pick the path (design: Route)."""
+    if model_empty:
+        return "discover"
+    if open_question.strip():
+        return "park"
+    touched = set(levels)
+    req_size = _count(touches["req"]) if "req" in touches else 0
+    if {"vision", "hlr", "adr"} & touched or req_size > SHAPE_REQ_LIMIT:
+        return "shape"
+    if {"req", "spec", "glossary", "events"} & touched:
+        return "baseline"
+    return "ticket"
+
+
+def find_overlaps(package: ChangePackage, others: dict[int, ChangePackage]) -> list[str]:
+    mine = package.touched()
+    return [
+        f"PROP-{number}"
+        for number, other in sorted(others.items())
+        if number != package.proposal and mine & other.touched()
+    ]
+
+
+def render_package(package: ChangePackage) -> str:
+    """The fenced YAML block: short facts in flow style, the HLR drafts in block style."""
+
+    def flow(value: Any) -> str:
+        return yaml.safe_dump(
+            value, default_flow_style=True, allow_unicode=True, width=10_000
+        ).strip()
+
+    lines = [
+        f"proposal: {package.proposal}",
+        f"levels: {flow(package.levels)}",
+        "touches:" if package.touches else "touches: {}",
+        *(
+            f"  {level}: {flow(touch.model_dump(mode='json'))}"
+            for level, touch in package.touches.items()
+        ),
+        f"route: {package.route}",
+        f"overlaps: {flow(package.overlaps)}",
+    ]
+    text = "\n".join(lines) + "\n"
+    extra: dict[str, Any] = {}
+    if package.hlr_drafts:
+        extra["hlr_drafts"] = [
+            d.model_dump(mode="json", exclude_none=True) for d in package.hlr_drafts
+        ]
+    if package.non_goals:
+        extra["non_goals"] = package.non_goals
+    if package.open_question:
+        extra["open_question"] = package.open_question
+    if extra:
+        text += yaml.safe_dump(extra, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    return f"```yaml\n{PACKAGE_MARKER}\n{text}```"
+
+
+def parse_package(comment: str) -> ChangePackage | None:
+    """The change package of a comment, or None when it carries no package block."""
+    match = _PACKAGE_RE.search(comment)
+    if match is None:
+        return None
+    try:
+        return ChangePackage.model_validate(yaml.safe_load(match.group(1)))
+    except (yaml.YAMLError, ValidationError) as exc:
+        raise ProposalError(f"the change package block is invalid: {exc}") from None
+
+
+def latest_package(thread: IssueThread) -> ChangePackage | None:
+    """The newest valid package comment: a later triage replaces the earlier one."""
+    for comment in reversed(thread.comments):
+        package = parse_package(comment)
+        if package is not None:
+            return package
+    return None
+
+
+def package_comment(prose: str, package: ChangePackage) -> str:
+    return f"{prose.strip()}\n\n{render_package(package)}\n"
+
+
+def proposal_state(thread: IssueThread) -> str:
+    for label in ("rejected", "accepted", "parked"):
+        if label in thread.labels:
+            return label
+    return "closed" if thread.state == "CLOSED" else "open"
+
+
+def slugify(title: str, limit: int = 40) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:limit].strip("-")
+    return slug or "change"
+
+
+def branch_name(thread: IssueThread) -> str:
+    return f"proposal/{thread.number}-{slugify(thread.title)}"
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+    )
+
+
+def _next_hlr_number(existing: list[str]) -> int:
+    numbers = [int(i.split("-")[1]) for i in existing if re.fullmatch(r"HLR-\d{4}", i)]
+    return max(numbers, default=0) + 1
+
+
+def _hlr_text(path: Path, package: ChangePackage) -> str:
+    """specs/hlr.yaml with the accepted drafts appended; leading comments stay."""
+    raw = path.read_text(encoding="utf-8")
+    header = "".join(line + "\n" for line in raw.splitlines() if line.startswith("#"))
+    current = HlrFile.model_validate(yaml.safe_load(raw) or {})
+    taken = [item.id for item in current.hlr]
+    entries = [item.model_dump() for item in current.hlr]
+    number = _next_hlr_number(taken)
+    for draft in package.hlr_drafts:
+        if draft.id is None:
+            draft_id = f"HLR-{number:04d}"
+            number += 1
+        else:
+            draft_id = draft.id
+        if draft_id in taken:
+            raise ProposalError(f"{draft_id} of the draft already exists in specs/hlr.yaml")
+        taken.append(draft_id)
+        entries.append({"id": draft_id, "title": draft.title, "statement": draft.statement})
+    non_goals = [*current.non_goals, *(g for g in package.non_goals if g not in current.non_goals)]
+    body: dict[str, Any] = {"hlr": entries}
+    if non_goals:
+        body["non_goals"] = non_goals
+    HlrFile.model_validate(body)
+    dumped = yaml.safe_dump(body, sort_keys=False, allow_unicode=True, width=100)
+    return header + dumped
+
+
+def write_hlr_drafts(root: Path, thread: IssueThread, package: ChangePackage) -> str:
+    """Commit the accepted drafts verbatim on the proposal branch; return the branch name.
+
+    The commit is made by the local Git user in a temporary worktree, so the checkout of the
+    human stays where it is.
+    """
+    branch = branch_name(thread)
+    exists = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+    has_origin_main = _git(root, "rev-parse", "--verify", "--quiet", "origin/main").returncode == 0
+    base = "origin/main" if has_origin_main else "HEAD"
+    with tempfile.TemporaryDirectory(prefix="leitwerk-proposal-") as tmp:
+        wt = Path(tmp) / "wt"
+        add = (
+            ["worktree", "add", str(wt), branch]
+            if exists
+            else ["worktree", "add", "-b", branch, str(wt), base]
+        )
+        result = _git(root, *add)
+        if result.returncode:
+            raise ProposalError(f"cannot create worktree for {branch}: {result.stderr.strip()}")
+        try:
+            hlr_path = wt / "specs/hlr.yaml"
+            hlr_path.write_text(_hlr_text(hlr_path, package), encoding="utf-8")
+            _git(wt, "add", "specs/hlr.yaml")
+            message = (
+                f"specs: add HLRs accepted in proposal #{thread.number}\n\n"
+                "The human accepted the HLR drafts of the change package. The text is the\n"
+                "accepted wording, typed by `leitwerk proposal accept`.\n\n"
+                f"Proposal: #{thread.number}\n"
+            )
+            try:
+                git_commit(wt, ["-s", "-m", message], off_hours=off_hours_enabled(root))
+            except subprocess.CalledProcessError as exc:
+                raise ProposalError(f"git commit failed: {exc.stderr.strip()}") from None
+        finally:
+            _git(root, "worktree", "remove", "--force", str(wt))
+    return branch

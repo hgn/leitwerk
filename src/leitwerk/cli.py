@@ -156,6 +156,7 @@ from leitwerk.podman import (
     stage_workspace,
 )
 from leitwerk.progress import ProgressReporter
+from leitwerk.proposalcli import discover, proposal_app
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import review_base, stage_review_context
@@ -212,6 +213,8 @@ app.add_typer(gate_app, name="gate")
 app.add_typer(ratchet_app, name="ratchet")
 app.add_typer(report_app, name="report")
 app.add_typer(security_app, name="security")
+app.add_typer(proposal_app, name="proposal")
+app.command("discover")(discover)
 
 
 def _root(repo_root: Path | None) -> Path:
@@ -363,7 +366,7 @@ def init(
     if effective_setup_forge is None:
         if interactive and resolved_forge == "github":
             effective_setup_forge = typer.confirm(
-                "Configure all 15 Leitwerk GitHub labels on origin now?",
+                "Configure all Leitwerk GitHub labels on origin now?",
                 default=False,
             )
         else:
@@ -725,6 +728,8 @@ def validate(
 ) -> None:
     root = _root(repo_root)
     report = validate_repo(root)
+    for line in report.info:
+        typer.echo(f"INFO: {line}", err=True)
     if report.ok:
         typer.echo(f"OK: {report.checked_files} files checked, 0 violations.")
         return
@@ -1245,8 +1250,9 @@ def grill(
     starter_prompt = (
         "Act as the `specifier` role (.agents/roles/specifier.md). "
         "Read specs/hlr.yaml and existing files in specs/. "
-        "Run the `grill-me` skill: interview me one question at a time with your "
-        "recommended answer across all 9 design-tree branches. "
+        "Run the `grilling` skill: interview me in rounds over the frontier of the "
+        "design tree, numbered questions with your recommended answer each, across all 9 "
+        "specification branches. "
         "Do not edit any file until I confirm shared understanding. "
         "Then, in this same context, populate specs/glossary.yaml, specs/adr/, "
         "specs/requirements.yaml (via `derive-requirements`), and specs/spec.md "
@@ -1274,7 +1280,7 @@ def bootstrap_skills(
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Run a guided grill-me session to add stack, security, testing, and token-saving skills."""
+    """Run a guided grilling session to add stack, security, testing, and token-saving skills."""
     root = _root(repo_root)
     spec_cfg = load_roles_config(root).roles["specifier"]
     state_dir = factory_state_dir(root)
