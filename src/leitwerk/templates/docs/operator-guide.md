@@ -217,6 +217,8 @@ For role card lists use `project_mount_ro`, `project_mount_rw`, `project_hidden`
 `project_skills` in the front matter, for example `project_skills: [rust-idioms]`. Upgrade keeps
 both and moves old extra list entries into the project keys. Extra lines in the `AGENTS.md`
 layout section: `leitwerk upgrade --adopt-extra-lines` moves them into the block.
+`AGENTS.md` may have 120 lines in total, and all project blocks together may have 40 lines
+(`[line_limits] agents_md_project`). Leitwerk keeps its own part small.
 
 ## Handle gate:decision
 

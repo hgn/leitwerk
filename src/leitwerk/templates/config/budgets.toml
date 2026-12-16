@@ -24,7 +24,10 @@ max_fix_rounds = 2
 timeout_minutes = 30
 
 [line_limits]
-agents_md = 80
+# Total cap for AGENTS.md. The project blocks inside it have their own cap below, so a
+# longer factory part after an upgrade does not eat the project's room.
+agents_md = 120
+agents_md_project = 40
 rule_md = 50
 role_md = 40
 skill_md = 150

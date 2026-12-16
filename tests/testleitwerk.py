@@ -113,7 +113,7 @@ from leitwerk.podman import (
     persist_adapter_auth,
     stage_workspace,
 )
-from leitwerk.projectblocks import BEGIN, END, count_lines
+from leitwerk.projectblocks import BEGIN, END, FACTORY_AGENTS_MD_LINES, count_lines
 from leitwerk.regression import run_fail_to_pass_probe
 from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
 from leitwerk.runtime import (
@@ -7282,5 +7282,44 @@ def test_legacy_readme_md_key_in_budgets_still_loads(demo_project: Path) -> None
     assert "readme_md" not in text
     budgets.write_text(text.replace("[line_limits]\n", "[line_limits]\nreadme_md = 50\n"), "utf-8")
     assert "readme_md = 50" in budgets.read_text(encoding="utf-8")
-    assert load_budgets_config(demo_project).line_limits.agents_md == 80
+    assert load_budgets_config(demo_project).line_limits.agents_md == 120
     assert validate_repo(demo_project).ok
+
+
+def test_factory_part_of_agents_md_stays_within_its_own_budget() -> None:
+    # The factory part has its own budget so projects keep room for their blocks.
+    rendered = (TEMPLATES / "root/AGENTS.md").read_text(encoding="utf-8")
+    assert count_lines(rendered) <= FACTORY_AGENTS_MD_LINES
+
+
+def test_project_blocks_over_budget_fail_validate(demo_project: Path) -> None:
+    agents = demo_project / "AGENTS.md"
+    text = agents.read_text(encoding="utf-8")
+    filler = "".join(f"Project note {n}.\n" for n in range(41))
+    agents.write_text(text.replace(f"{BEGIN}\n", f"{BEGIN}\n{filler}", 1), encoding="utf-8")
+    report = validate_repo(demo_project)
+    assert "Project blocks in AGENTS.md have 41 > 40 lines" in report.errors
+    assert not any("Line limit exceeded" in e and "AGENTS.md" in e for e in report.errors)
+
+
+def test_budgets_without_agents_md_project_load_with_default(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8")
+    budgets.write_text(text.replace("agents_md_project = 40\n", ""), encoding="utf-8")
+    assert load_budgets_config(demo_project).line_limits.agents_md_project == 40
+    assert validate_repo(demo_project).ok
+
+
+def test_upgrade_adds_agents_md_project_and_keeps_other_values(demo_project: Path) -> None:
+    from leitwerk.config import ensure_agents_md_project_key
+
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8")
+    old = text.replace("agents_md_project = 40\n", "").replace("agents_md = 120", "agents_md = 80")
+    budgets.write_text(old, encoding="utf-8")
+    assert ensure_agents_md_project_key(demo_project)
+    new = budgets.read_text(encoding="utf-8")
+    assert new.replace("agents_md_project = 40\n", "") == old
+    limits = load_budgets_config(demo_project).line_limits
+    assert (limits.agents_md, limits.agents_md_project) == (80, 40)
+    assert not ensure_agents_md_project_key(demo_project)

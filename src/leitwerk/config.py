@@ -155,6 +155,28 @@ def ensure_usage_table(repo_root: Path) -> bool:
     return True
 
 
+_LINE_LIMITS_SECTION = re.compile(r"^\[line_limits\][ \t]*\n.*?(?=^\[|\Z)", flags=re.M | re.S)
+_AGENTS_MD_PROJECT = "agents_md_project"
+
+
+def ensure_agents_md_project_key(repo_root: Path) -> bool:
+    """Add `agents_md_project = 40` to [line_limits] when missing; other values stay as they are."""
+    path = factory_state_dir(repo_root) / "config/budgets.toml"
+    text = path.read_text(encoding="utf-8")
+    section = _LINE_LIMITS_SECTION.search(text)
+    if section is None or re.search(rf"^{_AGENTS_MD_PROJECT}\s*=", section.group(0), flags=re.M):
+        return False
+    body = section.group(0)
+    content = body.rstrip("\n")
+    separator = body[len(content) :][1:]  # blank lines before the next table
+    path.write_text(
+        f"{text[: section.start()]}{content}\n{_AGENTS_MD_PROJECT} = 40\n{separator}"
+        f"{text[section.end() :]}",
+        encoding="utf-8",
+    )
+    return True
+
+
 _FAMILY_LINE = re.compile(r"^family[ \t]*=.*\n", flags=re.M)
 
 

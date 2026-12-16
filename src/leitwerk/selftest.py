@@ -307,7 +307,7 @@ def run_selftest(repo_root: Path, *, allow_no_podman: bool = False) -> list[Self
     with tempfile.TemporaryDirectory(prefix="factory-antirot-") as tmp:
         tmp_repo = Path(tmp)
         _clone_minimal_repo(repo_root, tmp_repo)
-        (tmp_repo / "AGENTS.md").write_text("\n".join(["x"] * 120) + "\n", encoding="utf-8")
+        (tmp_repo / "AGENTS.md").write_text("\n".join(["x"] * 150) + "\n", encoding="utf-8")
         (tmp_repo / "specs/bad_name.txt").write_text("bad\n", encoding="utf-8")
         (tmp_repo / "implementation/parser_test.go").write_text("package main\n", encoding="utf-8")
         (tmp_repo / "specs/glossary.yaml").write_text(
