@@ -1,7 +1,7 @@
 ---
 name: bootstrap-skills
 description: >-
-  Run a guided grill-me onboarding interview after the implementation tech stack ADR
+  Run a guided grilling onboarding interview after the implementation tech stack ADR
   is chosen to add minimal, audited language, security, domain, testing, and
   token-saving skills without skill bloat.
 ---

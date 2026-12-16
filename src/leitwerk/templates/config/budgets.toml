@@ -56,6 +56,10 @@ require_human_merge = true
 # Stamp weekday commits made inside 07:00-21:00 local time with an evening time (opt-in).
 off_hours = false
 
+[discovery]
+# Aggregates and bounded contexts in discovery/events.yaml (business applications only).
+aggregates = false
+
 [github]
 # Check names required by 'leitwerk protect' (plus leitwerk/review, always required).
 required_checks = ["governance / governance", "verify / verify"]

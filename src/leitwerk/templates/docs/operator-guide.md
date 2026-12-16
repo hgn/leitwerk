@@ -30,6 +30,8 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
   file under `tests/component`; with `contract_paths` set, only for PRs that touch them. The
   label `test-first:waived` on the issue skips trigger and gate. The ratchet metric
   `blind_component_requirements` may not decrease.
+- `leitwerk proposal new "text"`: the entry for every new idea or change request. Triage
+  classifies it. See Proposals below.
 - `leitwerk task "text"` or `leitwerk task --issue N`: fast track for a small bugfix or
   maintenance change.
 - `leitwerk run <role> --prompt "text"`: run one role once. Add `--skill NAME` for a skill
@@ -55,6 +57,39 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
 - `leitwerk upgrade`: update managed files. Run `leitwerk validate` after it.
 
 Use `leitwerk <command> --help` for all options.
+
+## Proposals: the entry for every change
+
+When the human says "let us change X" or "we need Y", do not edit `specs/` and do not guess
+the level (vision, HLR, REQ, `spec.md`, ADR, ticket). Run
+`leitwerk proposal new "<one sentence>"`. It opens a GitHub issue with the label `proposal`
+and runs triage with the `discoverer` role. Triage posts a change package as an issue comment:
+one draft per level and a machine-readable `# leitwerk:change-package` block with the levels,
+the touched IDs, the route and the overlaps with other open proposals.
+
+| Route | Meaning | Next step |
+|---|---|---|
+| `discover` | `discovery/vision.md` is still all `[OPEN]`: the model is empty | `leitwerk discover --proposal N` |
+| `shape` | Vision, HLR or ADR touched, or more than three REQs | Shape it (a later release); until then the specifier works from the package |
+| `baseline` | Only REQ, `spec.md`, glossary or events | Candidate for the next freeze |
+| `ticket` | The contract stays the same | `leitwerk task` after `accept` |
+| `park` | An open question blocks the classification | Answer it, then `leitwerk proposal triage N` |
+
+- `leitwerk proposal accept N` is the human's command. It adds the label `accepted`, and
+  `baseline-next` when the package touches the contract. HLR drafts of the package are written
+  verbatim to `specs/hlr.yaml` on the branch `proposal/N-slug` as a commit of the local Git
+  user with `Proposal: #N`. Review and merge that branch like any other.
+- `leitwerk proposal park N --question "..."` and `reject N --reason "..."` need the text.
+- `leitwerk proposal list` shows the proposals by state and route.
+- `leitwerk proposal new --from N` turns a clarification, defect or fast-track issue into a
+  proposal. `--retro` records a change that was already made.
+- `leitwerk discover` runs the interactive session for an empty model: grill the vision in
+  rounds, lean event storming, glossary, the Baseline 1 scope cut and HLR drafts in the
+  package. `--catch-up` derives vision and model from existing `specs/` first. Side ideas
+  become proposals of their own.
+- `leitwerk validate` checks `discovery/events.yaml` (IDs, references, triggers, glossary
+  aliases) and reports the `[OPEN]` markers left in `vision.md`. The gate that requires an
+  accepted proposal for every contract change follows in a later release.
 
 ## Handle review findings
 
