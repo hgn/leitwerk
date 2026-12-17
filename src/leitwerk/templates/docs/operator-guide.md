@@ -194,11 +194,13 @@ going down and up again costs nothing.
   green.
 - `develop` to `maintain` needs the quality check. It covers every built REQ without a valid
   quality pass and every change merged after a review in `develop` that names no REQ (the
-  newest 100 merged pull requests). For each REQ the reviewer reviews at full depth (skill
-  `review-quality`), the test author adds boundary and error tests, and the `deferred`
-  follow-ups of the REQ must be closed or labeled `accepted`. Each blocker and major finding
-  becomes a ticket labeled `quality`. A REQ gets its pass as soon as it has no open finding, so
-  progress stays between runs. The pull request is `phase: quality check`.
+  newest 100 merged pull requests). It triages first: one reviewer run rates the tests of up to
+  20 REQs (skill `rate-test-maturity`). `sufficient` passes at once without a full code review,
+  `gaps` and `none` get the full check: the reviewer reviews at full depth (skill
+  `review-quality`) and the test author adds boundary and error tests. The `deferred`
+  follow-ups of the REQ must be closed or labeled `accepted` in every case. Each blocker and
+  major finding becomes a ticket labeled `quality`. A REQ gets its pass as soon as it has no
+  open finding, so progress stays between runs. The pull request is `phase: quality check`.
 - `concept` to `maintain` needs both checks, concept first.
 
 A `quality` ticket is reviewed at `maintain` depth even in `develop`, and it keeps the quality
@@ -208,6 +210,8 @@ carries this bookkeeping in its own pull request.
 
 `leitwerk phase` without an argument shows the phase and what each switch needs, without calling
 an agent: for example `To maintain: quality check open for 156 REQs, 3 changes without REQ`.
+Once REQs are rated it adds the split: `(rated: 120 sufficient, 30 gaps, 6 none; 36 need a full
+check)`.
 Offline it shows `unknown (GitHub not reachable)`. `leitwerk status` marks each built REQ
 `[done ✓]` or `[done ○]`. `leitwerk gate pilot-exit` is gone: it stops and names
 `leitwerk phase maintain`.

@@ -42,10 +42,11 @@ check files findings as issues, opens a PR with `.leitwerk/phase-checks.yaml`: f
 - Concept check: new or changed elements are audited, test cases derived as text (no test
   code), a changed contract gets a new baseline. Contradictions and REQs without a test case
   block.
-- Quality check: per built REQ a full review (skill `review-quality`), boundary tests, its
-  `deferred` follow-ups closed or `accepted`. Findings become `quality` tickets: reviewed at
-  `maintain` depth even in `develop`, they keep the pass. A ticket reviewed in `develop` takes the
-  pass of its REQs, in `maintain` it gives it. A REQ text change voids it.
+- Quality check: first the tests of the REQs are rated in batches (skill `rate-test-maturity`).
+  `sufficient` passes, `gaps` and `none` get a full review (skill `review-quality`) and boundary
+  tests. `deferred` follow-ups must be closed or `accepted`. Findings become `quality` tickets:
+  reviewed at `maintain` depth even in `develop`, they keep the pass. A ticket reviewed in
+  `develop` takes the pass of its REQs, in `maintain` it gives it. A REQ text change voids it.
 
 <!-- leitwerk:project-begin -->
 <!-- leitwerk:project-end -->

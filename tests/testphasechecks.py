@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -169,8 +170,34 @@ class Roles:
         self.write_tests = wt_tests
         self.auto_cases = auto_cases
         self.pause_on: str | None = None
+        # The test maturity rating (its calls are kept apart from the full check calls).
+        self.rating_calls: list[str] = []
+        self.rating = "none"
+        self.ratings: dict[str, str] = {}
+        self.missing: dict[str, list[str]] = {}
+        self.pause_rating_after: int | None = None
+
+    def _rate(self, prompt: str) -> dict[str, Any]:
+        if (
+            self.pause_rating_after is not None
+            and len(self.rating_calls) >= self.pause_rating_after
+        ):
+            raise CheckPauseError("quota", 3)
+        self.rating_calls.append(prompt)
+        rows = [
+            {
+                "req_id": rid,
+                "rating": self.ratings.get(rid, self.rating),
+                "reason": f"{rid} is judged.",
+                "missing": self.missing.get(rid, []),
+            }
+            for rid in re.findall(r"^## (REQ-\d{4}):", prompt, flags=re.M)
+        ]
+        return {"status": "ok", "summary": "rated", "ratings": rows}
 
     def __call__(self, wt: Path, role: str, skill: str, prompt: str) -> dict[str, Any]:
+        if skill == "rate-test-maturity":
+            return self._rate(prompt)
         self.calls.append((role, skill, prompt))
         if self.pause_on and self.pause_on in prompt:
             raise CheckPauseError("quota", 3)
@@ -788,7 +815,7 @@ def test_quota_pause_keeps_the_progress_of_finished_reqs(
     assert "stopped early" in "\n".join(result.lines)
 
 
-def test_quality_check_with_nothing_to_record_opens_no_pr(
+def test_quality_check_records_the_rating_even_when_every_review_has_findings(
     monkeypatch: pytest.MonkeyPatch, maintain_repo: Path, gh: FakeGh
 ) -> None:
     _built(monkeypatch, {"REQ-0002": "2"})
@@ -797,8 +824,12 @@ def test_quality_check_with_nothing_to_record_opens_no_pr(
     result = ensure_quality_check(
         maintain_repo, target="maintain", runner=roles, say=lambda _t: None
     )
-    assert gh.created_prs == [] and "nothing to record" in "\n".join(result.lines)
+    assert len(gh.created_prs) == 1 and "0 REQ(s) passed, 1 with findings" in result.lines[0]
     assert len(gh.titles("quality")) == 1
+    record = _git(
+        maintain_repo, "show", f"origin/{gh.created_prs[0]['branch']}:.leitwerk/phase-checks.yaml"
+    )
+    assert "ratings:" in record and "REQ-0002" in record.split("ratings:")[1]
 
 
 # ---- upgrade ----------------------------------------------------------------------------

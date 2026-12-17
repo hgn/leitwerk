@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "required": ["role", "status", "kind", "summary", "ratings"],
+  "additionalProperties": false,
+  "properties": {
+    "role": { "const": "reviewer" },
+    "status": { "enum": ["ok", "halt"] },
+    "kind": { "const": "audit" },
+    "summary": { "type": "string", "minLength": 5 },
+    "ratings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["req_id", "rating", "reason", "missing"],
+        "additionalProperties": false,
+        "properties": {
+          "req_id": { "type": "string" },
+          "rating": { "enum": ["sufficient", "gaps", "none"] },
+          "reason": { "type": "string", "minLength": 3 },
+          "missing": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

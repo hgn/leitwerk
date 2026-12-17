@@ -46,6 +46,8 @@ poll_interval_seconds = 30
 # Review round limits per phase. The phase itself is per checkout: leitwerk phase <name>.
 develop_review_rounds = 2
 maintain_review_rounds = 4
+# Quality check: REQs that one agent run rates for test maturity.
+quality_batch_size = 20
 
 [fast_track]
 # Guardrails for one-shot maintenance tasks ('leitwerk task').
