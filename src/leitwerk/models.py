@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import datetime as dt
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -501,10 +502,70 @@ class ImplementationCommands(StrictModel):
         )
 
 
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _check_bind_path(value: str) -> str:
+    if not (value.startswith("/") or value.startswith("~/")):
+        msg = f"{value!r}: use an absolute path or one starting with ~/ (the home of the operator)"
+        raise ValueError(msg)
+    return value
+
+
+class ImplementationCache(StrictModel):
+    """Build caches that live in the project: env var name -> directory in the main checkout."""
+
+    env: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("env")
+    @classmethod
+    def _check_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, rel in value.items():
+            parts = PurePosixPath(rel).parts
+            if not _ENV_NAME.match(name):
+                raise ValueError(f"{name!r} is not an environment variable name")
+            if (
+                not rel
+                or rel.startswith("/")
+                or ".." in parts
+                or PurePosixPath(rel).as_posix() != rel
+            ):
+                raise ValueError(f"{name}: {rel!r} must be a plain path inside the project")
+        return value
+
+
+class ImplementationRuntime(StrictModel):
+    """Extra host paths and settings for the `bwrap` runtime.
+
+    Paths start with `/` (same path in the sandbox) or `~/` (the operator's home on the host,
+    /home/agent in the sandbox). A host path that does not exist is skipped.
+    """
+
+    bwrap_binds: list[str] = Field(default_factory=list)  # read-only
+    bwrap_rw_binds: list[str] = Field(default_factory=list)
+    path_prepend: list[str] = Field(default_factory=list)  # sandbox paths, front of PATH
+    env: dict[str, str] = Field(default_factory=dict)  # values may start with ~/
+
+    @field_validator("bwrap_binds", "bwrap_rw_binds", "path_prepend")
+    @classmethod
+    def _check_paths(cls, value: list[str]) -> list[str]:
+        return [_check_bind_path(item) for item in value]
+
+    @field_validator("env")
+    @classmethod
+    def _check_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name in value:
+            if not _ENV_NAME.match(name):
+                raise ValueError(f"{name!r} is not an environment variable name")
+        return value
+
+
 class ImplementationProfile(StrictModel):
     implementation: ImplementationMeta
     staging: ImplementationStaging = Field(default_factory=ImplementationStaging)
     commands: ImplementationCommands = Field(default_factory=ImplementationCommands)
+    cache: ImplementationCache = Field(default_factory=ImplementationCache)
+    runtime: ImplementationRuntime = Field(default_factory=ImplementationRuntime)
 
 
 class RatchetMetric(StrictModel):

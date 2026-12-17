@@ -223,6 +223,19 @@ it ran in, in the `leitwerk/review` status and in the ticket metrics.
 The phase shows in the header line of `ticket`, `task`, `run`, `fly`, `baseline` and `release`, in
 `leitwerk status` and in the dashboard.
 
+## Build caches and worktrees
+
+- Build caches are project config. `[cache] env` in `.leitwerk/config/implementation.toml` maps an
+  environment variable to a directory in the main checkout, for example
+  `{ CARGO_TARGET_DIR = ".cache/cargo-target" }` or `{ UV_CACHE_DIR = ".cache/uv" }`. Leitwerk
+  creates it under `.cache/` (gitignored), binds it into the verify container and the `bwrap`
+  sandbox and sets the variable. No entry, no cache. `[runtime]` lists host toolchain binds
+  (`bwrap_binds`, `bwrap_rw_binds`), `path_prepend` and `env` for `bwrap`.
+- `leitwerk upgrade` adds both tables to a project that uses cargo and reports its old cache
+  under `~/.cache/leitwerk/cargo-target`. Delete that directory by hand when you like.
+- Ticket worktrees live in `<parent of the checkout>/<repo name>-worktrees/`. Leitwerk removes
+  them once the pull request of their branch is merged or closed, and warns when it cannot.
+
 ## Model profiles
 
 Which model runs a role is chosen per workstation. The profiles are in the committed file

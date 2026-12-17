@@ -468,9 +468,35 @@ Where `leitwerk fitness` runs automatically:
 - **In GitHub Actions (`reusable-pr-gate.yml` and `reusable-ci.yml`):** Blocks every PR that leaks secrets, exceeds file limits, or breaks an ADR boundary with zero AI cost.
 - **With real coverage/mutation ratchets:** Feed JSON metrics from any language's coverage or mutation tool into `leitwerk ratchet check --metrics-file coverage.json` and `leitwerk ratchet update --metrics-file coverage.json`.
 
+### Build caches
+
+Leitwerk knows no language, so the project declares its build caches in `.leitwerk/config/implementation.toml`:
+
+```toml
+[cache]
+env = { CARGO_TARGET_DIR = ".cache/cargo-target" }   # Rust
+# env = { UV_CACHE_DIR = ".cache/uv" }               # Python with uv
+```
+
+Each key is an environment variable, each value a directory relative to the main checkout (for a linked worktree, the checkout it belongs to). Leitwerk creates the directory under `<main checkout>/.cache/<dir>/<runtime>` (one subdirectory for the verify container, one for `bwrap`, because the toolchains differ), binds it into the verify container and the `bwrap` sandbox at `/leitwerk-cache/<VARIABLE>` and sets the variable to that path. Without an entry nothing is cached. `init` and `leitwerk upgrade` add `.cache/` to `.gitignore`. The podman role runtime does not bind caches.
+
+The `bwrap` runtime also needs host toolchains that live outside the system directories. The project lists them in `[runtime]`:
+
+```toml
+[runtime]
+bwrap_binds = ["~/.rustup", "~/.cargo/bin"]            # read-only
+bwrap_rw_binds = ["~/.cargo/registry", "~/.cargo/git"] # read-write
+path_prepend = ["~/.cargo/bin"]                        # front of PATH in the sandbox
+env = { RUSTUP_HOME = "~/.rustup" }
+```
+
+A path starts with `/` (the same path in the sandbox) or with `~/` (your home on the host, `/home/agent` in the sandbox). A host path that does not exist is skipped. A new `implementation.toml` carries both tables as commented examples.
+
+**Upgrade from 0.25.x.** Before 0.26.0 Leitwerk kept a Cargo target directory under `~/.cache/leitwerk/cargo-target` and bound the host rustup toolchain on its own. `leitwerk upgrade` writes the equivalent `[cache]` and `[runtime]` tables into `implementation.toml` of a project that runs `cargo` in its commands or has a `Cargo.toml` under `implementation/`. It appends only tables that are missing and leaves every other byte alone, so review and commit the result. An explicit `[cache]` with `env = {}` keeps it empty. The upgrade also reports the old cache of the project once (`old build cache, safe to delete: <path> (<size>)`). Leitwerk never deletes it. A custom `RUSTUP_HOME` or `CARGO_HOME` is not read any more: edit the paths in `[runtime]`.
+
 ### Local verify gate in the ticket flow
 
-After each implementer round, `leitwerk ticket` commits changes in the role's writable paths, including new files Git does not ignore. Local verify runs the CI container checks on a clean checkout of that commit. Cargo builds use a shared per-repository target cache under `${XDG_CACHE_HOME:-$HOME/.cache}/leitwerk/cargo-target`.
+After each implementer round, `leitwerk ticket` commits changes in the role's writable paths, including new files Git does not ignore. Local verify runs the CI container checks on a clean checkout of that commit. Build caches come from the project (see [Build caches](#build-caches)).
 
 If a check fails, the implementer gets up to about 4 KB of error context and log tail. By default, up to two fix rounds can produce new commits for verification. If the checks stay red, the run halts with exit code 2 and names the failing stage. The stopped-run path can save the work to a draft PR. A passing result appears as `Local verify` in the PR body, and Leitwerk pushes the commit it checked. The gate prints a notice when no container runtime or implementation commands are available. Configure the gate in `.leitwerk/config/budgets.toml`.
 
@@ -587,7 +613,9 @@ leitwerk flight-level manual                    # return to safe single-ticket m
 
 `leitwerk ticket`, `leitwerk decide` and `leitwerk fly` run every ticket in its own git worktree (any runtime), based on `ticket/gh-N` when it exists and otherwise on `origin/main`. The main checkout is never switched. Commit changes to `.leitwerk/config` first: the worktree sees only committed files, plus a copy of `.leitwerk/local.toml`.
 
-Worktrees default to `${XDG_CACHE_HOME:-$HOME/.cache}/leitwerk/worktrees`. Set `LEITWERK_WORKTREE_DIR` to choose another base directory. To resume a halted ticket from its saved checkout, pass the printed path with `--repo-root`.
+Worktrees default to `<parent of the main checkout>/<repo name>-worktrees/` (mode 0700), for example `~/src/demo-worktrees/` next to `~/src/demo`. Set `LEITWERK_WORKTREE_DIR` to choose another base directory. To resume a halted ticket from its saved checkout, pass the printed path with `--repo-root`.
+
+Leitwerk removes the worktrees it created (`leitwerk-ticket-*` and `leitwerk-task-*`) when the pull request of their branch is merged or closed. It checks at the start of `ticket`, `fly` and `task` and in `leitwerk status` (not with `--offline`). A worktree stays when its ticket lock is held, when git refuses to remove it (for example uncommitted files), or when GitHub does not answer. Each case prints one warning. The old location `${XDG_CACHE_HOME:-$HOME/.cache}/leitwerk/worktrees` is cleaned by the same rule. Leitwerk touches nothing else there.
 
 ---
 
@@ -619,7 +647,7 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ### Project Phases: concept, develop and maintain
 
-The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.25.1 does.
+The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.26.0 does.
 
 **Command names (since 0.25.0).** The gates have new names: `leitwerk baseline freeze` (was `gate entry`), `leitwerk baseline check` (was `gate ticket`) and `leitwerk release check` (was `gate exit`). Options, output and exit codes stay as they were. The old `leitwerk gate ...` commands are hidden from the help. Each prints one line that names the new command and exits with code 2. There are no aliases.
 

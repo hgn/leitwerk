@@ -12,7 +12,9 @@ from leitwerk.modelprofile import apply_active_profile
 from leitwerk.models import (
     BudgetsConfig,
     FitnessConfig,
+    ImplementationCache,
     ImplementationProfile,
+    ImplementationRuntime,
     RatchetBaseline,
     RoleCard,
     RoleModelConfig,
@@ -87,6 +89,14 @@ def load_implementation_profile(repo_root: Path) -> ImplementationProfile:
     path = factory_state_dir(repo_root) / "config/implementation.toml"
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
     return ImplementationProfile.model_validate(raw)
+
+
+def load_cache_runtime(repo_root: Path) -> tuple[ImplementationCache, ImplementationRuntime]:
+    """The `[cache]` and `[runtime]` tables; both are empty without implementation.toml."""
+    if not (factory_state_dir(repo_root) / "config/implementation.toml").is_file():
+        return ImplementationCache(), ImplementationRuntime()
+    profile = load_implementation_profile(repo_root)
+    return profile.cache, profile.runtime
 
 
 def load_fitness_config(repo_root: Path) -> FitnessConfig:

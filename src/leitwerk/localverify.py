@@ -82,7 +82,7 @@ def run_local_verify(
                     in_container=True,
                     capture_output=True,
                     build_image=build_now,
-                    cache_cargo=True,
+                    use_cache=True,
                     timeout_seconds=timeout_minutes * 60,
                 )
         except ContainerRuntimeUnavailableError as exc:

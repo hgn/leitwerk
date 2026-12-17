@@ -86,7 +86,7 @@ def shape_prompt(*, number: int, brief_rel: str, branch: str, dry_run: bool) -> 
 
 
 def _worktree_path(root: Path, number: int) -> Path:
-    return worktree_base_dir() / f"{slugify(root.name)}-proposal-{number}"
+    return worktree_base_dir(root) / f"{slugify(root.name)}-proposal-{number}"
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

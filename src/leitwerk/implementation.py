@@ -13,8 +13,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from leitwerk.cache import cargo_target_dir
-from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
+from leitwerk.cache import cache_mounts
+from leitwerk.config import (
+    factory_state_dir,
+    load_budgets_config,
+    load_cache_runtime,
+    load_implementation_profile,
+)
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES
 from leitwerk.validate import validate_changed_paths
 
@@ -177,6 +182,11 @@ def collect_implementation_steps(
     return collected
 
 
+def _project_cache_mounts(repo_root: Path) -> list[tuple[str, Path, str]]:
+    cache, _runtime = load_cache_runtime(repo_root)
+    return cache_mounts(repo_root, cache.env, "podman")
+
+
 def build_implementation_check_container_cmd(
     repo_root: Path,
     *,
@@ -184,7 +194,7 @@ def build_implementation_check_container_cmd(
     verify_image: str,
     steps: list[tuple[str, list[str]]],
     allow_network: bool,
-    cargo_target: Path | None = None,
+    caches: list[tuple[str, Path, str]] | None = None,
     container_name: str | None = None,
 ) -> list[str]:
     cmd: list[str] = [runtime, "run", "--rm"]
@@ -196,9 +206,8 @@ def build_implementation_check_container_cmd(
         cmd.extend(["-u", f"{os.getuid()}:{os.getgid()}"])
     if not allow_network:
         cmd.append("--network=none")
-    if cargo_target is not None:
-        cmd.extend(["-v", f"{cargo_target}:/leitwerk-cargo-target:rw"])
-        cmd.extend(["-e", "CARGO_TARGET_DIR=/leitwerk-cargo-target"])
+    for name, host_dir, mount in caches or []:
+        cmd.extend(["-v", f"{host_dir}:{mount}:rw", "-e", f"{name}={mount}"])
     cmd.extend(
         [
             "--cap-drop=ALL",
@@ -255,12 +264,13 @@ def run_implementation_checks(
     build_image: bool = False,
     runtime: str = "auto",
     capture_output: bool = False,
-    cache_cargo: bool = False,
+    use_cache: bool = False,
     timeout_seconds: float | None = None,
 ) -> ImplementationCheckReport:
     """Run the polyglot commands from implementation.toml locally or in the verify container.
 
-    In container mode, `capture_output` collects logs and `cache_cargo` persists Cargo's target.
+    In container mode, `capture_output` collects logs and `use_cache`
+    binds the `[cache]` directories of implementation.toml.
     `timeout_seconds` limits the container run, including startup.
     """
     steps = collect_implementation_steps(repo_root, stages)
@@ -271,7 +281,7 @@ def run_implementation_checks(
         build_image=build_image,
         runtime=runtime,
         capture_output=capture_output,
-        cache_cargo=cache_cargo,
+        use_cache=use_cache,
         timeout_seconds=timeout_seconds,
     )
 
@@ -284,7 +294,7 @@ def run_steps(
     build_image: bool = False,
     runtime: str = "auto",
     capture_output: bool = False,
-    cache_cargo: bool = False,
+    use_cache: bool = False,
     timeout_seconds: float | None = None,
     allow_network: bool | None = None,
 ) -> ImplementationCheckReport:
@@ -351,7 +361,7 @@ def run_steps(
         verify_image=budgets.container.image_verify,
         steps=steps,
         allow_network=allow_network,
-        cargo_target=cargo_target_dir(repo_root) if cache_cargo else None,
+        caches=_project_cache_mounts(repo_root) if use_cache else None,
         container_name=name,
     )
     t0 = time.monotonic()

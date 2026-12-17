@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leitwerk import __version__
+from leitwerk.cachemigrate import migrate_build_cache
 from leitwerk.config import (
     ensure_agents_md_project_key,
     ensure_discovery_roles,
@@ -171,6 +172,7 @@ def _is_git_repo(target_dir: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
+CACHE_GITIGNORE_LINE = ".cache/"
 CLAUDE_LINK = "CLAUDE.md"
 CLAUDE_LINK_TARGET = "AGENTS.md"
 
@@ -221,14 +223,16 @@ def _ensure_operator_journal(root: Path, report: ScaffoldReport) -> None:
 
 
 def _ensure_local_ignored(root: Path, report: ScaffoldReport) -> None:
-    """The model profile selection of a workstation must never be committed."""
+    """Workstation state must never be committed: the model profile and the local build caches."""
     path = root / ".gitignore"
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if GITIGNORE_LINE in text.splitlines():
-        return
-    sep = "" if not text or text.endswith("\n") else "\n"
-    path.write_text(f"{text}{sep}{GITIGNORE_LINE}\n", encoding="utf-8")
-    report.notes.append(f"Added {GITIGNORE_LINE} to .gitignore.")
+    for line in (GITIGNORE_LINE, CACHE_GITIGNORE_LINE):
+        have = text.splitlines()
+        if line in have or (line == CACHE_GITIGNORE_LINE and f"/{line}" in have):
+            continue
+        text += ("" if not text or text.endswith("\n") else "\n") + f"{line}\n"
+        path.write_text(text, encoding="utf-8")
+        report.notes.append(f"Added {line} to .gitignore.")
 
 
 def _collect_managed_templates() -> list[tuple[Path, str]]:
@@ -738,6 +742,7 @@ def upgrade_project(
             )
 
     _seed_phase_checks(root, old_phase, report)
+    report.notes.extend(migrate_build_cache(root))
 
     _write_version_toml(
         root,

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from leitwerk.cache import worktree_base_dir
+from leitwerk.cache import legacy_worktree_base, worktree_base_dir, worktree_base_path
 from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
 from leitwerk.gitcommit import commit_env, git_commit, off_hours_enabled, unsaved_work
 from leitwerk.models import DEFAULT_STAGING_EXCLUDES, RoleCard
@@ -530,9 +530,9 @@ def _ref_exists(repo_root: Path, ref: str) -> bool:
 
 def is_leitwerk_ticket_worktree(path: Path, issue_number: str) -> bool:
     path = path.resolve()
-    return path.parent == worktree_base_dir().resolve() and path.name.startswith(
-        f"leitwerk-ticket-{issue_number}-"
-    )
+    # Worktrees created before 0.26.0 sit in the old cache location and still count.
+    bases = {worktree_base_path(path), legacy_worktree_base().resolve()}
+    return path.parent in bases and path.name.startswith(f"leitwerk-ticket-{issue_number}-")
 
 
 def _existing_ticket_worktree(repo_root: Path, issue_number: str) -> Path | None:
@@ -587,7 +587,9 @@ def checkout_ticket_worktree(
     git = ["git", "-C", str(repo_root)]
     subprocess.run([*git, "fetch", "--quiet", "origin", branch], capture_output=True, check=False)
     wt_dir = Path(
-        tempfile.mkdtemp(prefix=f"leitwerk-ticket-{issue_number}-", dir=worktree_base_dir())
+        tempfile.mkdtemp(
+            prefix=f"leitwerk-ticket-{issue_number}-", dir=worktree_base_dir(repo_root)
+        )
     )
     if _ref_exists(repo_root, f"refs/heads/{branch}"):
         add = ["worktree", "add", str(wt_dir), branch]
