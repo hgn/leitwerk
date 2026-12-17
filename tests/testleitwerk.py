@@ -97,6 +97,7 @@ from leitwerk.models import (
     AdrFrontmatter,
     HlrFile,
     ImplementationCommands,
+    ImplementationRuntime,
     RoleModelConfig,
     RuntimeBackend,
     strip_ticket_prefix,
@@ -120,6 +121,7 @@ from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
 from leitwerk.runtime import (
     UNBOXED_WARNING,
     build_bwrap_command,
+    build_runtime_plan,
     build_unboxed_plan,
     bwrap_available,
     make_writable_tree,
@@ -5309,7 +5311,7 @@ def test_upgrade_creates_missing_profiles_file_and_keeps_edits(demo_project: Pat
     (demo_project / ".gitignore").write_text("build/", encoding="utf-8")
     report = upgrade_project(demo_project)
     assert ".leitwerk/config/model-profiles.toml" in report.created
-    assert (demo_project / ".gitignore").read_text() == "build/\n.leitwerk/local.toml\n"
+    assert (demo_project / ".gitignore").read_text() == "build/\n.leitwerk/local.toml\n.cache/\n"
     _write_profiles(demo_project, "# mine\n[profiles.mine]\n")
     upgrade_project(demo_project)
     assert _profiles_file(demo_project).read_text(encoding="utf-8") == "# mine\n[profiles.mine]\n"
@@ -6081,7 +6083,6 @@ def test_local_verify_timeout_kills_named_container_and_requests_fix(
         encoding="utf-8",
     )
     monkeypatch.setattr("leitwerk.implementation.resolve_container_runtime", lambda _rt: runtime)
-    monkeypatch.setattr("leitwerk.implementation.cargo_target_dir", lambda root: root / "target")
     calls: list[list[str]] = []
     fixes: list[tuple[str, str, int]] = []
 
@@ -6132,7 +6133,8 @@ def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
     with (root / ".gitignore").open("a", encoding="utf-8") as file:
         file.write("\n/implementation/target/\n")
     (root / ".leitwerk/config/implementation.toml").write_text(
-        '[implementation]\nname = "demo"\n[commands]\nbuild = ["cargo", "build"]\n',
+        '[implementation]\nname = "demo"\n[commands]\nbuild = ["cargo", "build"]\n'
+        '[cache]\nenv = { CARGO_TARGET_DIR = ".cache/cargo-target" }\n',
         encoding="utf-8",
     )
     (root / "implementation/app.rs").write_text("original\n", encoding="utf-8")
@@ -6169,7 +6171,10 @@ def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
                 (implementation / "target/uncommitted-artifact").touch()
         return {"status": "ok"}, [], UsageMetrics()
 
-    def container_cmd(repo: Path, *, cargo_target: Path, **_kw: object) -> list[str]:
+    def container_cmd(
+        repo: Path, *, caches: list[tuple[str, Path, str]], **_kw: object
+    ) -> list[str]:
+        ((_name, cargo_target, _mount),) = caches
         checked.append((repo, _git_out(repo, "rev-parse", "HEAD"), cargo_target))
         assert repo.parent.parent == base
         assert _git_out(repo, "status", "--porcelain") == ""
@@ -6177,17 +6182,18 @@ def test_ticket_verifies_and_pushes_each_final_commit_from_clean_source(
         assert (implementation / "accessibility.rs").is_file()
         assert (implementation / "navigation.rs").is_file()
         assert not (implementation / "target").exists()
-        assert cargo_target.is_dir() and not cargo_target.is_relative_to(base)
+        # the cache lives in the main checkout, not in the throwaway worktree
+        assert cargo_target == root / ".cache/cargo-target/podman" and cargo_target.is_dir()
         argv = build_implementation_check_container_cmd(
             repo,
             runtime="podman",
             verify_image="verify",
             steps=[],
             allow_network=False,
-            cargo_target=cargo_target,
+            caches=caches,
         )
-        assert f"{cargo_target}:/leitwerk-cargo-target:rw" in argv
-        assert "CARGO_TARGET_DIR=/leitwerk-cargo-target" in argv
+        assert f"{cargo_target}:/leitwerk-cache/CARGO_TARGET_DIR:rw" in argv
+        assert "CARGO_TARGET_DIR=/leitwerk-cache/CARGO_TARGET_DIR" in argv
         code = 1 if len(checked) == 1 else 0
         return [sys.executable, "-c", f"print('==> [build] cargo build'); raise SystemExit({code})"]
 
@@ -6637,7 +6643,7 @@ def test_ticket_runs_in_a_worktree_and_leaves_the_main_checkout_alone(
     assert work != root
     assert head == main_head
     assert had_local
-    assert work.parent == tmp_path / "cache/leitwerk/worktrees"
+    assert work.parent == root.parent / f"{root.name}-worktrees"
     assert work.is_dir()
     assert _git_out(root, "branch", "--show-current") == "main"
 
@@ -7378,36 +7384,74 @@ def test_followups_comment_on_an_open_issue_with_the_same_location_or_rule(
     assert not any(c[:2] == ["issue", "create"] for c in calls)
 
 
-def test_bwrap_binds_host_rustup_toolchains(
+def test_bwrap_binds_come_from_the_runtime_config(
     demo_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rustup_home = tmp_path / "rustup"
-    (rustup_home / "toolchains").mkdir(parents=True)
-    cargo_home = tmp_path / "cargo"
-    (cargo_home / "bin").mkdir(parents=True)
-    (cargo_home / "bin" / "rustup").write_text("", encoding="utf-8")
-    (cargo_home / "registry").mkdir()
-    target = tmp_path / "target"
-    target.mkdir()
-    monkeypatch.setenv("RUSTUP_HOME", str(rustup_home))
-    monkeypatch.setenv("CARGO_HOME", str(cargo_home))
+    home = tmp_path / "home"
+    (home / ".rustup/toolchains").mkdir(parents=True)
+    (home / ".cargo/bin").mkdir(parents=True)
+    (home / ".cargo/registry").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cfg = ImplementationRuntime(
+        bwrap_binds=["~/.rustup", "~/.cargo/bin", "~/.cargo/missing"],
+        bwrap_rw_binds=["~/.cargo/registry", "~/.cargo/git"],
+        path_prepend=["~/.cargo/bin"],
+        env={"RUSTUP_HOME": "~/.rustup"},
+    )
     card = load_role_cards(demo_project)["implementer"]
     staged = stage_workspace(demo_project, card)
-    cmd = build_bwrap_command(card, staged, ["true"], cargo_target=target)
+    cmd = build_bwrap_command(
+        card,
+        staged,
+        ["true"],
+        cache_binds=[("CARGO_TARGET_DIR", cache, "/leitwerk-cache/CARGO_TARGET_DIR")],
+        runtime_cfg=cfg,
+    )
     joined = " ".join(cmd)
-    assert f"--ro-bind {rustup_home} /leitwerk-rustup" in joined
-    assert f"--bind {cargo_home / 'registry'} /home/agent/.cargo/registry" in joined
-    assert "/home/agent/.cargo/git" not in joined
-    assert f"--bind {target} /leitwerk-cargo-target" in joined
-    assert "--setenv CARGO_TARGET_DIR /leitwerk-cargo-target" in joined
-    assert f"--ro-bind {cargo_home / 'bin'} /leitwerk-cargo-bin" in joined
-    assert "--setenv RUSTUP_HOME /leitwerk-rustup" in joined
+    assert f"--ro-bind {home / '.rustup'} /home/agent/.rustup" in joined
+    assert f"--ro-bind {home / '.cargo/bin'} /home/agent/.cargo/bin" in joined
+    assert f"--bind {home / '.cargo/registry'} /home/agent/.cargo/registry" in joined
+    assert "/home/agent/.cargo/git" not in joined and "missing" not in joined
+    assert "--setenv RUSTUP_HOME /home/agent/.rustup" in joined
+    assert f"--bind {cache} /leitwerk-cache/CARGO_TARGET_DIR" in joined
+    assert "--setenv CARGO_TARGET_DIR /leitwerk-cache/CARGO_TARGET_DIR" in joined
     path_value = cmd[cmd.index("PATH") + 1]
-    assert path_value.split(":")[1] == "/leitwerk-cargo-bin"
+    assert path_value.split(":")[:2] == ["/leitwerk-bin", "/home/agent/.cargo/bin"]
 
-    (cargo_home / "bin" / "rustup").unlink()
-    plain = build_bwrap_command(card, staged, ["true"])
-    assert "/leitwerk-rustup" not in plain
+
+def test_bwrap_without_config_binds_no_caches_and_toolchains(
+    demo_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / ".rustup/toolchains").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    joined = " ".join(build_bwrap_command(card, staged, ["true"]))
+    assert ".rustup" not in joined and "leitwerk-cache" not in joined
+    plan = build_runtime_plan(demo_project, card, staged, ["true"], backend="bwrap")
+    assert "leitwerk-cache" not in " ".join(plan.argv)
+    assert not (demo_project / ".cache").exists()
+
+
+def test_bwrap_plan_binds_the_cache_dirs_of_the_project(
+    demo_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = demo_project / ".leitwerk/config/implementation.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + '\n[cache]\nenv = { UV_CACHE_DIR = ".cache/uv" }\n',
+        encoding="utf-8",
+    )
+    card = load_role_cards(demo_project)["implementer"]
+    staged = stage_workspace(demo_project, card)
+    plan = build_runtime_plan(demo_project, card, staged, ["true"], backend="bwrap")
+    host = demo_project / ".cache/uv/bwrap"
+    assert host.is_dir()
+    joined = " ".join(plan.argv)
+    assert f"--bind {host} /leitwerk-cache/UV_CACHE_DIR" in joined
+    assert "--setenv UV_CACHE_DIR /leitwerk-cache/UV_CACHE_DIR" in joined
 
 
 def test_readme_has_no_line_limit(demo_project: Path) -> None:

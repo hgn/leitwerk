@@ -87,7 +87,9 @@ def check_worktree(root: Path, kind: str) -> Iterator[tuple[Path, str]]:
     """
     sync_main(root)
     branch = f"phase/{kind}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    with tempfile.TemporaryDirectory(prefix=f"leitwerk-{kind}-", dir=worktree_base_dir()) as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix=f"leitwerk-{kind}-", dir=worktree_base_dir(root)
+    ) as tmp:
         wt = Path(tmp) / "worktree"
         done = git(root, "worktree", "add", "--no-track", "-b", branch, str(wt), "origin/main")
         if done.returncode != 0:

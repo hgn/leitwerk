@@ -28,6 +28,7 @@ from leitwerk.adapters import (
 )
 from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
 from leitwerk.checkflow import QUALITY_LABEL, CheckError, CheckPauseError, CheckResult, RoleRunner
+from leitwerk.cleanup import remove_finished_worktrees
 from leitwerk.conceptcheck import ensure_concept_check
 from leitwerk.config import (
     factory_state_dir,
@@ -234,6 +235,14 @@ app.command("research")(research)
 
 def _root(repo_root: Path | None) -> Path:
     return repo_root.resolve() if repo_root is not None else find_repo_root()
+
+
+def _tidy_worktrees(root: Path) -> None:
+    """Remove ticket worktrees whose pull request is merged or closed. Never fails a command."""
+    try:
+        remove_finished_worktrees(root, keep=root)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        typer.echo(f"WARNING: could not tidy old worktrees: {exc}", err=True)
 
 
 def _is_interactive() -> bool:
@@ -1970,6 +1979,7 @@ def ticket(
     _implementation_phase(_root(repo_root))
     if not dry_run and not no_github:
         _check_owner(_root(repo_root), issue)
+        _tidy_worktrees(_root(repo_root))
     _run_ticket(
         issue,
         dry_run=dry_run,
@@ -3241,6 +3251,8 @@ def status(
 ) -> None:
     """Show current phase, HLR/REQ/slice progress, KPIs, and the single next recommended command."""
     root = _root(repo_root)
+    if not offline:
+        _tidy_worktrees(root)
     snap = collect_project_snapshot(root, include_github=not offline)
     typer.echo(f"Work mode: {get_work_mode(root)} (project-wide status below)")
     typer.echo("Preview your assigned work with: leitwerk fly --dry-run")
@@ -3357,6 +3369,8 @@ def task(
     """Run a fast-track one-shot bugfix or maintenance task (implement -> fitness -> review)."""
     root = _root(repo_root)
     phase = _implementation_phase(root)
+    if not dry_run and not local_only:
+        _tidy_worktrees(root)
     roles_cfg = load_roles_config(root)
     budgets = load_budgets_config(root)
     runtime_name = budgets.container.runtime
@@ -3616,6 +3630,8 @@ def fly(
     """Run ready DAG slices automatically in 'queue' (sequential) or 'fleet' (parallel) mode."""
     root = _root(repo_root)
     _implementation_phase(root)
+    if not dry_run:
+        _tidy_worktrees(root)
     phase = _phase_name(root)
     typer.echo(f"==> Flight [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
     try:

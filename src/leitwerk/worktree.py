@@ -93,7 +93,7 @@ def ticket_worktree(repo_root: Path, issue: str, *, require_branch: bool = False
 
 @contextmanager
 def committed_worktree(repo_root: Path, sha: str, *, prefix: str) -> Iterator[Path]:
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=worktree_base_dir()) as temp_dir:
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=worktree_base_dir(repo_root)) as temp_dir:
         wt_dir = Path(temp_dir) / "worktree"
         result = _git(repo_root, "worktree", "add", "--detach", str(wt_dir), sha)
         if result.returncode:

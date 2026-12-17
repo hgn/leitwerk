@@ -37,3 +37,23 @@ build = []
 unit_test = []
 component_test = []
 holdout_test = []
+
+# Build caches that live in the project, in <main checkout>/.cache/ (gitignored). Each entry
+# is an environment variable and a directory relative to the main checkout. Leitwerk creates the
+# directory (one subdirectory per runtime), binds it into the verify container and the bwrap
+# sandbox, and sets the variable there. Without an entry nothing is cached.
+# Rust:
+# [cache]
+# env = { CARGO_TARGET_DIR = ".cache/cargo-target" }
+# Python with uv:
+# [cache]
+# env = { UV_CACHE_DIR = ".cache/uv" }
+
+# Host toolchains and tool homes the bwrap runtime needs. A path starts with / (same path in
+# the sandbox) or ~/ (your home on the host, /home/agent in the sandbox). Paths that do not
+# exist are skipped. Rust with rustup:
+# [runtime]
+# bwrap_binds = ["~/.rustup", "~/.cargo/bin"]
+# bwrap_rw_binds = ["~/.cargo/registry", "~/.cargo/git"]
+# path_prepend = ["~/.cargo/bin"]
+# env = { RUSTUP_HOME = "~/.rustup" }

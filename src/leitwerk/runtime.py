@@ -10,9 +10,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from leitwerk.cache import cargo_target_dir
-from leitwerk.config import factory_state_dir, load_budgets_config
-from leitwerk.models import RoleCard, RuntimeBackend
+from leitwerk.cache import cache_mounts
+from leitwerk.config import factory_state_dir, load_budgets_config, load_cache_runtime
+from leitwerk.models import ImplementationRuntime, RoleCard, RuntimeBackend
 from leitwerk.podman import (
     FORBIDDEN_ENV_KEYS,
     StagedWorkspace,
@@ -136,23 +136,14 @@ def prepare_unboxed_workspace(staged: StagedWorkspace) -> Path:
     return ws
 
 
-BWRAP_RUSTUP_HOME = "/leitwerk-rustup"
-BWRAP_CARGO_BIN = "/leitwerk-cargo-bin"
-BWRAP_CARGO_TARGET = "/leitwerk-cargo-target"
+SANDBOX_HOME = "/home/agent"
 
 
-def _host_rustup_mounts() -> tuple[Path, Path] | None:
-    """Return the host rustup home and cargo bin dir when rustup manages the toolchains.
-
-    A project may need a newer Rust than the distribution compiler in /usr/bin. Binding the
-    host rustup tree read-only lets the sandbox use the same toolchains as the operator, and
-    RUSTUP_TOOLCHAIN from the operator environment still selects one.
-    """
-    rustup_home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
-    cargo_bin = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
-    if (rustup_home / "toolchains").is_dir() and (cargo_bin / "rustup").exists():
-        return rustup_home, cargo_bin
-    return None
+def _bind_pair(spec: str) -> tuple[Path, str]:
+    """Host path and sandbox path of a `[runtime]` entry: `~/x` maps to /home/agent/x."""
+    if spec.startswith("~/"):
+        return Path.home() / spec[2:], f"{SANDBOX_HOME}/{spec[2:]}"
+    return Path(spec), spec
 
 
 def build_bwrap_command(
@@ -161,7 +152,8 @@ def build_bwrap_command(
     inner_cmd: list[str],
     *,
     extra_env: dict[str, str] | None = None,
-    cargo_target: Path | None = None,
+    cache_binds: list[tuple[str, Path, str]] | None = None,
+    runtime_cfg: ImplementationRuntime | None = None,
 ) -> list[str]:
     """Build a Linux Bubblewrap kernel-sandboxed command (no OCI image build required)."""
     _validate_extra_env(extra_env)
@@ -203,22 +195,20 @@ def build_bwrap_command(
         cmd.extend(["--dir", "/home/agent"])
 
     path_parts = ["/leitwerk-bin", "/usr/local/bin", "/usr/bin", "/bin"]
-    rustup_mounts = _host_rustup_mounts()
-    if rustup_mounts is not None:
-        rustup_home, cargo_bin = rustup_mounts
-        cmd.extend(["--ro-bind", str(rustup_home), BWRAP_RUSTUP_HOME])
-        cmd.extend(["--ro-bind", str(cargo_bin), BWRAP_CARGO_BIN])
-        cmd.extend(["--setenv", "RUSTUP_HOME", BWRAP_RUSTUP_HOME])
-        path_parts.insert(1, BWRAP_CARGO_BIN)
-        # Reuse the host crate cache and a persistent target dir: a cold build of a large
-        # crate graph takes long enough that agent CLIs move it into the background and stop.
-        cargo_home = cargo_bin.parent
-        for sub in ("registry", "git"):
-            if (cargo_home / sub).is_dir():
-                cmd.extend(["--bind", str(cargo_home / sub), f"/home/agent/.cargo/{sub}"])
-        if cargo_target is not None:
-            cmd.extend(["--bind", str(cargo_target), BWRAP_CARGO_TARGET])
-            cmd.extend(["--setenv", "CARGO_TARGET_DIR", BWRAP_CARGO_TARGET])
+    runtime_cfg = runtime_cfg or ImplementationRuntime()
+    for bind_flag, specs in (
+        ("--ro-bind", runtime_cfg.bwrap_binds),
+        ("--bind", runtime_cfg.bwrap_rw_binds),
+    ):
+        for spec in specs:
+            host, inside = _bind_pair(spec)
+            if host.exists():
+                cmd.extend([bind_flag, str(host), inside])
+    path_parts[1:1] = [_bind_pair(spec)[1] for spec in runtime_cfg.path_prepend]
+    for name, value in sorted(runtime_cfg.env.items()):
+        cmd.extend(["--setenv", name, _bind_pair(value)[1]])
+    for name, host_dir, inside in cache_binds or []:
+        cmd.extend(["--bind", str(host_dir), inside, "--setenv", name, inside])
     if staged.cli_binary is not None:
         host_bin, container_bin = staged.cli_binary
         bin_name = Path(container_bin).name
@@ -312,10 +302,14 @@ def build_runtime_plan(
         )
         return RuntimePlan(backend="podman", argv=argv, persist_auth=True)
     if chosen == "bwrap":
-        cargo_target = cargo_target_dir(repo_root) / "bwrap"
-        cargo_target.mkdir(mode=0o700, exist_ok=True)
+        cache, runtime_cfg = load_cache_runtime(repo_root)
         argv = build_bwrap_command(
-            card, staged, inner_cmd, extra_env=extra_env, cargo_target=cargo_target
+            card,
+            staged,
+            inner_cmd,
+            extra_env=extra_env,
+            cache_binds=cache_mounts(repo_root, cache.env, "bwrap"),
+            runtime_cfg=runtime_cfg,
         )
         return RuntimePlan(backend="bwrap", argv=argv, persist_auth=True)
     return build_unboxed_plan(staged, inner_cmd, extra_env=extra_env)
