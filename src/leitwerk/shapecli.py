@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -40,7 +41,9 @@ from leitwerk.proposalcli import (
     _proposal_thread,
     _role_runner,
     _root,
+    record_discovery_run,
     refresh_route,
+    run_session,
 )
 from leitwerk.research import (
     SLUG,
@@ -59,11 +62,6 @@ NEXT_STEPS: dict[str, str] = {
     "park": "`leitwerk proposal park {n} --question ...` keeps it with its open question",
     "no": "`leitwerk proposal reject {n} --reason ...` closes it",
 }
-
-
-def run_session(cmd: list[str], cwd: Path) -> int:
-    """The interactive agent session; a seam so tests never start a real harness."""
-    return subprocess.run(cmd, cwd=str(cwd), check=False).returncode
 
 
 def shape_prompt(*, number: int, brief_rel: str, branch: str, dry_run: bool) -> str:
@@ -159,7 +157,16 @@ def _run_shape(root: Path, number: int, *, dry_run: bool) -> None:
             encoding="utf-8",
         )
     typer.echo(f"Shaping #{number} on {branch} in {wt}", err=True)
+    started = time.monotonic()
     code = run_session(cmd, wt)
+    record_discovery_run(
+        root,
+        "discoverer",
+        "shape",
+        number,
+        "error" if code else "ok",
+        time.monotonic() - started,
+    )
     if code != 0:
         typer.echo(
             f"The session ended with exit code {code}; the worktree stays at {wt}.", err=True
@@ -190,7 +197,7 @@ def _shape_dry_run(
                 ),
                 encoding="utf-8",
             )
-            code = run_session(cmd, scratch)
+            code = run_session(cmd, scratch, dry_run=True)
         finally:
             _git(root, "worktree", "remove", "--force", str(scratch))
     if code != 0:

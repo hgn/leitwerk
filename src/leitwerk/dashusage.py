@@ -173,10 +173,14 @@ def usage(ctx: Ctx) -> str:
         ]
     )
     where = icon(ctx.links.disk(c.metrics_base) if c.metrics_base else "", "metrics directory")
+    missing_usage = sum(not step.usage_available for record in records for step in record.steps)
+    usage_note = (
+        f" Token and cost data are unavailable for {missing_usage} calls." if missing_usage else ""
+    )
     note = (
         '<div class="note">Cost is only tracked for harnesses that report it. Runs of other '
         f"harnesses show n/a, so the total understates real spend. Source: {len(c.metric_files)} "
-        f"metric files{where}, merged from the main directory and its worktrees.</div>"
+        f"metric files{where}, merged from the main directory and its worktrees.{usage_note}</div>"
     )
     switch = "".join(
         f'<button data-act="metric" data-v="{k}"{" class=on" if k == "tokens" else ""}>{v}</button>'

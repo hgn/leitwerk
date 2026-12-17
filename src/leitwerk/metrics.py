@@ -49,6 +49,7 @@ class StepMetric:
     # Empty for lines written before 0.19.5.
     sha: str = ""
     url: str = ""
+    usage_available: bool = True
 
     def __post_init__(self) -> None:
         """Map aliases and Gemini effort suffixes, so old and new steps group together."""
@@ -132,6 +133,7 @@ class TicketRunMetric:
                     "cached_input_tokens": s.cached_input_tokens,
                     "cache_creation_tokens": s.cache_creation_tokens,
                     "cost_usd": round(s.cost_usd, 6),
+                    "usage_available": s.usage_available,
                     "ended_at": s.ended_at,
                     "sha": s.sha,
                     "url": s.url,
@@ -156,10 +158,11 @@ class TicketRunMetric:
                 cost_usd=float(item.get("cost_usd", 0.0)),
                 cached_input_tokens=int(item.get("cached_input_tokens", 0)),
                 cache_creation_tokens=int(item.get("cache_creation_tokens", 0)),
-                cache_tracked="cached_input_tokens" in item,
+                cache_tracked="cached_input_tokens" in item and item.get("usage_available", True),
                 ended_at=str(item.get("ended_at", "")),
                 sha=str(item.get("sha", "")),
                 url=str(item.get("url", "")),
+                usage_available=bool(item.get("usage_available", True)),
             )
             for item in raw_steps
             if isinstance(item, dict)
@@ -180,7 +183,8 @@ class TicketRunMetric:
             kind=str(raw.get("kind", "ticket") or "ticket"),
             cached_input_tokens=int(raw.get("cached_input_tokens", 0)),
             cache_creation_tokens=int(raw.get("cache_creation_tokens", 0)),
-            cache_tracked="cached_input_tokens" in raw,
+            cache_tracked="cached_input_tokens" in raw
+            and (not steps or any(s.usage_available for s in steps)),
             model_profile=str(raw.get("model_profile", "")),
             decision=str(raw.get("decision", "")),
             paused_role=str(raw.get("paused_role", "")),
@@ -321,6 +325,7 @@ def build_ticket_metric(
         kind=kind,
         cached_input_tokens=sum(s.cached_input_tokens for s in steps),
         cache_creation_tokens=sum(s.cache_creation_tokens for s in steps),
+        cache_tracked=any(s.cache_tracked for s in steps),
         model_profile=model_profile,
         decision=decision,
         paused_role=paused_role,

@@ -10,6 +10,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from leitwerk.adapters import UsageMetrics
 from leitwerk.cli import app
 from leitwerk.config import (
     ensure_discovery_roles,
@@ -18,6 +19,7 @@ from leitwerk.config import (
 )
 from leitwerk.discovery import count_open_markers, vision_is_empty
 from leitwerk.github import GhResult, IssueThread
+from leitwerk.metrics import load_ticket_metrics
 from leitwerk.modelprofile import effective_roles_config, load_profiles
 from leitwerk.models import RolesConfig
 from leitwerk.proposal import (
@@ -131,7 +133,7 @@ def fake_triage(
         assert kwargs["skill"] == "triage-proposal"
         if prompts is not None:
             prompts.append(prompt)
-        return payload, [], None
+        return payload, [], UsageMetrics(input_tokens=12, output_tokens=4, cost_usd=0.01)
 
     monkeypatch.setattr("leitwerk.cli._run_role", run_role)
 
@@ -475,6 +477,28 @@ def test_triage_dry_run_starts_nothing(project: Path, forge: FakeForge) -> None:
     assert result.exit_code == 0, result.output
     assert "DRY-RUN:" in result.output
     assert forge.issues[5]["comments"] == []
+    assert load_ticket_metrics(project) == []
+
+
+def test_triage_records_usage_in_main_checkout(
+    project: Path, forge: FakeForge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = project.parent / "arbitrary-checkout"
+    git(project, "worktree", "add", "--detach", str(checkout))
+    fill_vision(checkout)
+    forge.add(5, "Idea", ["proposal"])
+    fake_triage(monkeypatch, answer())
+    result = invoke(checkout, "proposal", "triage", "5")
+    assert result.exit_code == 0, result.output
+    assert load_ticket_metrics(checkout) == []
+    (record,) = load_ticket_metrics(project)
+    assert (record.issue_number, record.issue_title, record.outcome) == (
+        "5",
+        "discoverer/triage-proposal",
+        "ok",
+    )
+    (step,) = record.steps
+    assert (step.input_tokens, step.output_tokens, step.cost_usd) == (12, 4, 0.01)
 
 
 def test_accept_writes_hlr_drafts_verbatim_on_a_branch(project: Path, forge: FakeForge) -> None:
@@ -676,6 +700,32 @@ def test_discover_greenfield_dry_run_keeps_the_scope_cut(project: Path) -> None:
     assert "Baseline 1 scope cut" in result.output
     assert "draft 4 to 8 HLRs" in result.output
     assert "leitwerk proposal package 3" in result.output
+    assert load_ticket_metrics(project) == []
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_discover_records_interactive_outcome(
+    project: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    def run_session(cmd: list[str], cwd: Path) -> int:
+        assert cmd[0] == "agy"
+        assert cwd == project
+        return exit_code
+
+    monkeypatch.setattr("leitwerk.proposalcli.run_session", run_session)
+    result = invoke(project, "discover", "--catch-up", "--proposal", "3")
+    assert result.exit_code == exit_code, result.output
+    (record,) = load_ticket_metrics(project)
+    (step,) = record.steps
+    assert (record.issue_number, record.issue_title, step.role, step.adapter) == (
+        "3",
+        "discoverer/discover",
+        "discoverer",
+        "agy",
+    )
+    assert record.outcome == step.status == ("error" if exit_code else "ok")
+    assert step.elapsed_seconds >= 0
+    assert not step.usage_available and step.cache_hit_rate is None
 
 
 def test_discover_can_catch_up_without_a_proposal(project: Path) -> None:
