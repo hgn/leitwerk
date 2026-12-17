@@ -889,3 +889,46 @@ def test_accept_keeps_the_origins_of_a_draft_and_adds_the_proposal(
     assert invoke(project, "proposal", "accept", "2").exit_code == 0
     hlr = yaml.safe_load(git(project, "show", "proposal/2-compare:specs/hlr.yaml"))
     assert hlr["hlr"][0]["source"] == ["VIS-G1", "PROP-2"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code", "step_status"),
+    [("stopped", 1, "error"), ("preflight", 1, None), ("auth", 4, "auth"), ("quota", 3, "paused")],
+)
+def test_triage_accounts_for_started_failures(
+    project: Path,
+    forge: FakeForge,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    exit_code: int,
+    step_status: str | None,
+) -> None:
+    from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
+    from leitwerk.fasttrack import AgentStoppedError
+
+    forge.add(5, "Idea", ["proposal"])
+
+    def fail(_root: Path, *_args: str, **_kwargs: object) -> None:
+        raise {
+            "stopped": AgentStoppedError("bad output", usage=UsageMetrics(input_tokens=42)),
+            "preflight": RuntimeError("runtime not installed"),
+            "auth": AuthExpiredError("please log in"),
+            "quota": QuotaExceededError("usage limit reached", "claude"),
+        }[failure]
+
+    monkeypatch.setattr("leitwerk.cli._run_role", fail)
+    result = invoke(project, "proposal", "triage", "5")
+    assert result.exit_code == exit_code, result.output
+    records = load_ticket_metrics(project)
+    if step_status is None:
+        assert records == []
+    else:
+        (record,) = records
+        (step,) = record.steps
+        assert (record.issue_title, step.role, step.status) == (
+            "discoverer/triage-proposal",
+            "discoverer",
+            step_status,
+        )
+        assert step.usage_available == (failure == "stopped")
+        assert step.input_tokens == (42 if failure == "stopped" else 0)

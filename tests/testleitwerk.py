@@ -19,6 +19,7 @@ from ghfake import fake_github_data
 from typer.testing import CliRunner, Result
 
 from leitwerk.adapters import (
+    AuthExpiredError,
     InvocationSpec,
     UsageMetrics,
     detect_auth_expired,
@@ -45,7 +46,7 @@ from leitwerk.config import (
 )
 from leitwerk.dashboard import render_dashboard_html, write_dashboard_html
 from leitwerk.dashtrace import link_work_items
-from leitwerk.fasttrack import run_fast_track_task
+from leitwerk.fasttrack import AgentStoppedError, run_fast_track_task
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import GateResult, has_open_questions, run_entry_gate, run_exit_gate
 from leitwerk.gitcommit import git_commit, off_hours_stamp
@@ -953,7 +954,7 @@ def test_ticket_halts_and_posts_journal_on_step_runtime_error(
                 UsageMetrics(),
             )
         msg = "role 'reviewer' exceeded timeout (600s)."
-        raise RuntimeError(msg)
+        raise AgentStoppedError(msg, timed_out=True)
 
     monkeypatch.setattr("leitwerk.cli.mark_issue_halt", fake_halt)
     monkeypatch.setattr("leitwerk.cli.update_pr_body", fake_pr_update)
@@ -6476,7 +6477,10 @@ def test_ticket_records_a_quota_pause_with_the_role_that_hit_it(
     assert res.exit_code == 3, res.output
     (record,) = load_ticket_metrics(demo_project, metrics_dir=tmp_path / "metrics")
     assert (record.outcome, record.paused_role) == ("paused", "implementer")
-    assert [s.role for s in record.steps] == ["planner"]
+    assert [(s.role, s.status) for s in record.steps] == [
+        ("planner", "ok"),
+        ("implementer", "paused"),
+    ]
     assert summarize_runs([record]).gated_runs == 0
 
 
@@ -7553,3 +7557,240 @@ def test_upgrade_adds_agents_md_project_and_keeps_other_values(demo_project: Pat
     limits = load_budgets_config(demo_project).line_limits
     assert (limits.agents_md, limits.agents_md_project) == (80, 40)
     assert not ensure_agents_md_project_key(demo_project)
+
+
+@pytest.mark.parametrize("command", ["grill", "bootstrap-skills"])
+def test_interactive_specifier_records_active_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    tmp_path: Path,
+    command: str,
+) -> None:
+    import leitwerk.cli as cli
+
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    config = load_roles_config(demo_project)
+    monkeypatch.setattr(cli, "load_roles_config", lambda _root: config)
+    config.roles["specifier"] = config.roles["specifier"].model_copy(
+        update={"adapter": "codex", "model": "gpt-5.4", "effort": "low"}
+    )
+    args = [command, "--repo-root", str(demo_project)]
+    runner = CliRunner()
+    dry = runner.invoke(cli_app, [*args, "--dry-run"])
+    assert dry.exit_code == 0 and "DRY-RUN: codex " in dry.output
+    assert not load_ticket_metrics(demo_project)
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert argv[:5] == ["codex", "--model", "gpt-5.4", "-c", "model_reasoning_effort=low"]
+        assert kwargs["cwd"] == str(demo_project)
+        return subprocess.CompletedProcess(argv, 7)
+
+    monkeypatch.setattr(cli, "main_checkout", lambda root: root)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = runner.invoke(cli_app, args)
+    assert result.exit_code == 7, result.output
+    (metric,) = load_ticket_metrics(demo_project)
+    (step,) = metric.steps
+    assert (metric.issue_title, step.role, step.adapter, step.status) == (
+        command,
+        "specifier",
+        "codex",
+        "error",
+    )
+
+
+@pytest.mark.parametrize(
+    "failure, exit_code, outcome, expected_roles",
+    [
+        ("halt", 2, "halt", ["implementer"]),
+        ("scope", 2, "halt", ["implementer"]),
+        ("fitness", 2, "halt", ["implementer"]),
+        ("auth", 4, "paused", ["implementer", "reviewer"]),
+        ("quota", 3, "paused", ["implementer", "reviewer"]),
+        ("startup", 2, "error", ["implementer"]),
+    ],
+)
+def test_fast_track_task_keeps_steps_on_early_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    tmp_path: Path,
+    failure: str,
+    exit_code: int,
+    outcome: str,
+    expected_roles: list[str],
+) -> None:
+    from leitwerk.adapters import QuotaExceededError
+
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+    budgets = load_budgets_config(demo_project)
+    monkeypatch.setattr("leitwerk.fasttrack.load_budgets_config", lambda _root: budgets)
+    budgets.fast_track.max_iterations = 1
+
+    def execute(
+        _root: Path,
+        role: str,
+        _prompt: str,
+        _issue: str | None,
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if role == "reviewer":
+            raise {
+                "auth": AuthExpiredError("please log in"),
+                "quota": QuotaExceededError("usage limit reached", "claude"),
+                "startup": RuntimeError("runtime not installed"),
+            }[failure]
+        return {"status": "halt" if failure == "halt" else "ok"}, [], UsageMetrics()
+
+    class Fitness:
+        ok = failure != "fitness"
+
+        def format_feedback(self) -> str:
+            return "failed"
+
+    monkeypatch.setattr("leitwerk.fasttrack.run_fitness_checks", lambda _root: Fitness())
+    monkeypatch.setattr(
+        "leitwerk.fasttrack.check_fast_track_scope",
+        lambda *_args, **_kwargs: ["too large"] if failure == "scope" else [],
+    )
+    result = run_fast_track_task(
+        demo_project,
+        prompt="Fix the task",
+        issue_number=None,
+        execute_role_fn=execute,
+        local_only=True,
+    )
+    assert result.exit_code == exit_code
+    (metric,) = load_ticket_metrics(demo_project)
+    assert metric.outcome == outcome
+    assert [step.role for step in metric.steps] == expected_roles
+
+
+@pytest.mark.parametrize(
+    "failure, exit_code, statuses",
+    [
+        ("auth", 4, ["ok", "auth"]),
+        ("startup", 2, ["ok"]),
+    ],
+)
+def test_ticket_retains_preceding_step(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    tmp_path: Path,
+    failure: str,
+    exit_code: int,
+    statuses: list[str],
+) -> None:
+    _patch_ticket_github(monkeypatch, tmp_path)
+
+    def fake_execute(
+        _root: Path,
+        role: str,
+        _prompt: str,
+        **_kwargs: object,
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if role == "implementer":
+            if failure == "auth":
+                raise AuthExpiredError("please log in")
+            raise RuntimeError("runtime not installed")
+        return {"status": "ok"}, [], UsageMetrics()
+
+    monkeypatch.setattr("leitwerk.cli._execute_role", fake_execute)
+    result = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "42", "--no-auto-merge", "--repo-root", str(demo_project)]
+    )
+    assert result.exit_code == exit_code, result.output
+    (metric,) = load_ticket_metrics(demo_project)
+    assert [step.status for step in metric.steps] == statuses
+
+
+def test_run_records_linked_checkout_failure_under_main_project(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    import leitwerk.cli as cli
+
+    _git(demo_project, "add", "-A")
+    _git(demo_project, "commit", "-s", "-m", "factory: initialize")
+    wt = tmp_path / "linked-checkout"
+    _git(demo_project, "worktree", "add", "--detach", str(wt), "HEAD")
+    config = load_roles_config(wt)
+    config.roles["reviewer"] = config.roles["reviewer"].model_copy(
+        update={"adapter": "codex", "model": "gpt-5.4", "effort": "low"}
+    )
+    original_config = load_roles_config
+    monkeypatch.setattr(
+        cli, "load_roles_config", lambda root: config if root == wt else original_config(root)
+    )
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+
+    def fail(_root: Path, *_args: str, **_kwargs: object) -> Never:
+        raise AgentStoppedError("invalid agent output")
+
+    monkeypatch.setattr(cli, "_execute_role", fail)
+    result = CliRunner().invoke(
+        cli_app, ["run", "reviewer", "--prompt", "Review", "--no-github", "--repo-root", str(wt)]
+    )
+    assert result.exit_code == 1, result.output
+    (metric,) = load_ticket_metrics(demo_project)
+    (step,) = metric.steps
+    assert (step.adapter, step.model, step.status) == ("codex", "gpt-5.4", "error")
+    assert not step.usage_available
+    assert not load_ticket_metrics(wt)
+
+
+@pytest.mark.parametrize("auth", [False, True])
+def test_phase_role_records_halt_or_auth_with_worktree_config(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path, auth: bool
+) -> None:
+    import leitwerk.cli as cli
+
+    checkout = tmp_path / "phase-checkout"
+    config = load_roles_config(demo_project)
+    config.roles["reviewer"] = config.roles["reviewer"].model_copy(
+        update={"adapter": "codex", "model": "gpt-5.4", "effort": "low"}
+    )
+    original_config = load_roles_config
+    monkeypatch.setattr(
+        cli, "load_roles_config", lambda root: config if root == checkout else original_config(root)
+    )
+    monkeypatch.setattr("leitwerk.metrics.FACTORY_METRICS_DIR", tmp_path / "metrics")
+
+    def execute(
+        _root: Path,
+        *_args: str,
+        **_kwargs: object,
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        if auth:
+            raise AuthExpiredError("please log in")
+        return {"status": "halt"}, [], UsageMetrics(input_tokens=42)
+
+    monkeypatch.setattr(cli, "_run_role", execute)
+    runner = cli._check_runner(demo_project)
+    if auth:
+        with pytest.raises(CheckPauseError, match="auth expired"):
+            runner(checkout, "reviewer", "review-quality", "Check quality")
+    else:
+        assert runner(checkout, "reviewer", "review-quality", "Check quality") == {"status": "halt"}
+    (metric,) = load_ticket_metrics(demo_project)
+    (step,) = metric.steps
+    assert (step.adapter, step.model) == ("codex", "gpt-5.4")
+    assert step.status == ("auth" if auth else "halt")
+    assert step.usage_available is not auth
+    assert not load_ticket_metrics(checkout)
+
+
+def test_decide_records_confirmation_auth_pause(
+    monkeypatch: pytest.MonkeyPatch, decide_env: DecideEnv
+) -> None:
+    import leitwerk.cli as cli
+
+    _gh, _branches, project = decide_env
+    _patch_ticket_github(monkeypatch, project.parent / "t")
+
+    def fail(_root: Path, *_args: str, **_kwargs: object) -> Never:
+        raise AuthExpiredError("please log in")
+
+    monkeypatch.setattr(cli, "_execute_role", fail)
+    result = _decide(project, "defer")
+    assert result.exit_code == 4, result.output
+    (metric,) = load_ticket_metrics(project)
+    assert (metric.decision, metric.outcome) == ("defer", "auth")
+    assert len(metric.steps) == 1 and not metric.steps[0].usage_available
