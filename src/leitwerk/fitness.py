@@ -8,8 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from leitwerk.config import load_budgets_config, load_fitness_config
-from leitwerk.models import DEFAULT_STAGING_EXCLUDES, PhaseConfig, ProjectPhase
+from leitwerk.config import load_fitness_config
+from leitwerk.models import DEFAULT_STAGING_EXCLUDES
 
 _IGNORED_DIRS: frozenset[str] = frozenset(DEFAULT_STAGING_EXCLUDES)
 
@@ -41,8 +41,6 @@ class FitnessReport:
     max_observed_lines: int = 0
     violations: list[FitnessViolation] = field(default_factory=list)
     command_results: list[tuple[str, int]] = field(default_factory=list)
-    warnings: list[FitnessViolation] = field(default_factory=list)
-    phase: ProjectPhase = "maintain"
 
     @property
     def ok(self) -> bool:
@@ -50,21 +48,6 @@ class FitnessReport:
 
     def format_feedback(self) -> str:
         return "\n".join(v.format_line() for v in self.violations)
-
-    @property
-    def size_violations(self) -> list[FitnessViolation]:
-        return [v for v in self.violations if v.category == "size"]
-
-    def format_warnings(self) -> str:
-        return "".join(f"\nWARNING: {warning.format_line()}" for warning in self.warnings)
-
-
-def _file_lines_guidance(target: int) -> str:
-    return f"Aim to keep implementation files under {target} lines; split when natural."
-
-
-def implementer_fitness_prompt(repo_root: Path) -> str:
-    return _file_lines_guidance(load_fitness_config(repo_root).size_limits.pilot_target_file_lines)
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -143,20 +126,10 @@ def run_fitness_checks(
     repo_root: Path,
     *,
     run_commands: bool = True,
-    phase: ProjectPhase | None = None,
 ) -> FitnessReport:
     """Run deterministic architectural fitness functions and secret scans on the scan roots."""
     cfg = load_fitness_config(repo_root)
-    if phase is None:
-        try:
-            phase = load_budgets_config(repo_root).phase.current
-        except FileNotFoundError:
-            phase = PhaseConfig().current
-    limits = cfg.size_limits
-    max_lines = limits.pilot_max_file_lines if phase == "pilot" else limits.max_file_lines
-    warning_threshold = limits.pilot_target_file_lines if phase == "pilot" else max_lines
-    cap_label = "pilot cap" if phase == "pilot" else "limit"
-    report = FitnessReport(phase=phase)
+    report = FitnessReport()
 
     compiled_boundaries: list[tuple[str, str, list[str], list[str], list[re.Pattern[str]]]] = [
         (
@@ -190,38 +163,7 @@ def run_fitness_checks(
         if line_count > report.max_observed_lines:
             report.max_observed_lines = line_count
 
-        # 1. File size limit (prevents agent-generated god files)
-        if (
-            rel.startswith("implementation/")
-            and line_count > warning_threshold
-            and not _matches_any_glob(rel, limits.exclude_globs)
-        ):
-            if line_count > max_lines:
-                report.violations.append(
-                    FitnessViolation(
-                        rule_id="max-file-lines",
-                        category="size",
-                        path=rel,
-                        line=None,
-                        message=(
-                            f"File has {line_count} lines ({cap_label}: {max_lines}). "
-                            "Split into focused modules."
-                        ),
-                    )
-                )
-            else:
-                report.warnings.append(
-                    FitnessViolation(
-                        rule_id="file-lines-target",
-                        category="size",
-                        path=rel,
-                        line=None,
-                        message=f"File has {line_count} lines. "
-                        + _file_lines_guidance(limits.pilot_target_file_lines),
-                    )
-                )
-
-        # 2. Built-in deterministic secret scanner
+        # 1. Built-in deterministic secret scanner
         if cfg.security.block_secrets:
             for idx, line in enumerate(lines, start=1):
                 for sec_id, pat in _SECRET_PATTERNS:
@@ -236,7 +178,7 @@ def run_fitness_checks(
                             )
                         )
 
-        # 3. Declarative ADR layer / module boundary rules
+        # 2. Declarative ADR layer / module boundary rules
         for rule_id, desc, paths, excludes, regexes in compiled_boundaries:
             if not _matches_any_glob(rel, paths):
                 continue
@@ -256,7 +198,7 @@ def run_fitness_checks(
                         )
                         break
 
-        # 4. Declarative anti-pattern rules
+        # 3. Declarative anti-pattern rules
         for rule_id, desc, paths, excludes, regexes in compiled_patterns:
             if not _matches_any_glob(rel, paths):
                 continue
@@ -276,7 +218,7 @@ def run_fitness_checks(
                         )
                         break
 
-    # 5. Optional native language fitness tool checks
+    # 4. Optional native language fitness tool checks
     if run_commands:
         for cmd_rule in cfg.command_checks:
             proc = subprocess.run(

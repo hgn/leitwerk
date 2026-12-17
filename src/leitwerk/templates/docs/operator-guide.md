@@ -40,15 +40,11 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
 - `leitwerk run reviewer ...`: independent review of a PR.
 - `leitwerk review-status --show`: show the `leitwerk/review` status of the PR head.
   `--approve --reason "..."` is a human override. Use it only when the human says so.
-- `leitwerk fitness`: architecture, size and secret checks. In pilot, implementation files
-  over `pilot_target_file_lines` (2000 by default) warn, and files over `pilot_max_file_lines`
-  (2500 by default) fail. Agents receive the pilot target as guidance. In maintain, files
-  over `max_file_lines` (600 by default) fail. Configure the limits in
-  `.leitwerk/config/fitness.toml`, with the pilot cap at or above the pilot target.
+- `leitwerk fitness`: architecture rules and secret checks from `.leitwerk/config/fitness.toml`.
+  There is no file size limit. Old `[size_limits]` keys are ignored.
 - `leitwerk validate`: check files, line caps, prose rules, specs and registries.
 - `leitwerk implementation-check --in-container`: run the project build, lint and tests.
-- `leitwerk debt`: list shortcut markers and files over the maintain cap. The pilot exit
-  review checks both.
+- `leitwerk debt`: list shortcut markers. The pilot exit review checks each of them.
 - `leitwerk dashboard --open`: HTML report with progress, board and traceability.
 - `leitwerk status`: where the project stands now.
 - `leitwerk protect`: set branch protection that requires the review gate. Use `--dry-run` first.
@@ -115,15 +111,14 @@ with write access (a later removal or a label from anyone else does not count). 
 only changes `specs/baseline.lock.json` is exempt. Put the line in the PR body, then rerun the
 check or edit the body; the gate also runs on `edited`.
 
-`[discovery] proposal_gate = "warn"` only warns until two weeks after `proposal_gate_since`
-(stored by `init` and `upgrade`), then it fails. The maintain phase always fails.
-`proposal_gate = "enforce"` fails at once. The mode is read from the base branch, so a PR cannot
-loosen its own gate.
+The gate always fails. There is no warning period, no date and no switch, and it does not depend
+on the phase. The old keys `proposal_gate` and `proposal_gate_since` are ignored, and
+`leitwerk upgrade` removes them.
 
 `leitwerk gate entry` records the Git tree hash of `discovery/` in `baseline.lock.json`
 (`discovery_tree`, informative, never verified) and checks discovery: `[OPEN]` markers left in
 the vision, open hotspots that touch an HLR, new HLRs without `source`. They are warnings in
-`pilot` and errors in `maintain`. An invalid `events.yaml` is always an error.
+`concept` and `develop` and errors in `maintain`. An invalid `events.yaml` is always an error.
 
 `leitwerk status` and the dashboard show the proposals by route, parked proposals that a model
 change affects, open hotspots, `[OPEN]` markers, HLRs without `source`, retro proposals and
@@ -149,47 +144,65 @@ in one issue, `[DEFECT] Review follow-ups for #N`. Plan that issue as normal wor
 
 ## Project phase
 
-A project is in phase `pilot` or `maintain` (`leitwerk phase`, see `[phase]` in
-`.leitwerk/config/budgets.toml`). `leitwerk status` shows it.
+The phase says what the project is doing right now: `concept`, `develop` or `maintain`. It is a
+setting of this checkout, stored in `.leitwerk/local.toml` and not committed (`leitwerk phase`).
+`leitwerk status` shows it. Without a phase, `ticket`, `fly` and `task` stop with
+`no phase set in this checkout: run leitwerk phase <name>`. The round limits are in `[phase]` of
+`.leitwerk/config/budgets.toml`.
 
-- `pilot`: build features fast and make them work flawlessly for real use. The reviewer goes over
-  everything with a light touch. It checks that each acceptance criterion and `REQ-*` behavior
-  works for realistic input, that the happy paths and the normal error paths are correct, and
-  that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it notices
-  by the way are `major` or `minor` findings and land in the `deferred` follow-up. A blocker is
-  only a missing acceptance criterion or `REQ-*` behavior, a crash or hang on realistic input, a
-  security problem, or a failing build or test. Re-reviews are delta reviews. Test authors cover
-  acceptance criteria, spec examples and normal error paths. The loop allows
-  `pilot_review_rounds` reviews (default 2).
+- `concept`: design the product (ideas, vision, HLRs, REQs, ADRs, glossary). No implementation:
+  `leitwerk ticket`, `fly` and `task` stop. Discovery, research and proposals work as always.
+- `develop`: build features fast and make them work flawlessly for real use. The reviewer goes
+  over everything with a light touch. It checks that each acceptance criterion and `REQ-*`
+  behavior works for realistic input, that the happy paths and the normal error paths are
+  correct, and that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it
+  notices by the way are `major` or `minor` findings and land in the `deferred` follow-up. A
+  blocker is only a missing acceptance criterion or `REQ-*` behavior, a crash or hang on
+  realistic input, a security problem, or a failing build or test. Re-reviews are delta
+  reviews. Test authors cover acceptance criteria, spec examples and normal error paths. The
+  loop allows `develop_review_rounds` reviews (default 2).
 - `maintain`: full review depth and `maintain_review_rounds` reviews (default 4). Test authors
   add boundary cases. Breaking a public interface (library API, CLI, file and config formats,
   exit codes, documented output formats) is a blocker unless an accepted ADR or a spec change
   authorizes it. Such a change needs a migration note.
 
-In `pilot`, API stability plays no role. Breaking changes are free. There are no deprecation
+In `develop`, API stability plays no role. Breaking changes are free. There are no deprecation
 shims, compatibility layers, aliases or migration code, and the reviewer never flags a
 compatibility break.
 
-New projects start in `pilot`. Switching to `maintain` is a human decision, and it is only
-possible after the pilot exit gate:
+The phases are ordered: `concept`, `develop`, `maintain`. Moving down is always free. Moving up
+needs the check on the way. A human decides. `leitwerk phase <name>` also refuses while work
+runs: an issue is `status:in-progress` or `status:in-review`, or a `ticket/*` or `task/*` pull
+request is open (in work mode `individual`, only yours). It lists each item. There is no force
+flag. Without GitHub access it refuses too, because it cannot see the work.
 
-1. Close all feature slices. Close each `deferred` issue, or let the human relabel it
-   `accepted` (the human accepts the risk).
-2. Run `leitwerk gate pilot-exit` on a clean checkout of the current `main`. The reviewer does a
-   full review of the whole codebase (skill `review-pilot-exit`). Each blocker becomes an issue
-   `[DEFECT] Pilot exit: <id>`. Majors and minors go into `[DEFECT] Pilot exit follow-ups`. The
-   result is recorded in the issue `[GATE] Pilot exit review`. Exit code 0 means it passed.
-3. If it did not pass, fix the blockers, merge, and run the gate again.
-4. Ask the human. Then run `leitwerk phase maintain` and commit `.leitwerk/config/budgets.toml`.
-   The command refuses unless the latest recorded review is `ok` for the current `origin/main`.
-   There is no force flag.
+The phase checks arrive in the next Leitwerk release. Until then:
 
-Switching back to `pilot` is allowed at any time, for example to start a larger new feature
-track. It prints a warning. The next switch to `maintain` needs a new gate on the then current
-`main`, because an old `ok` review is for an older SHA.
+- `concept` to `develop`, and `concept` to `maintain`: allowed with a warning.
+- `develop` to `maintain` needs the quality check. For now that is the pilot exit gate:
+
+  1. Close all feature slices. Close each `deferred` issue, or let the human relabel it
+     `accepted` (the human accepts the risk).
+  2. Run `leitwerk gate pilot-exit` on a clean checkout of the current `main`. The reviewer does
+     a full review of the whole codebase (skill `review-pilot-exit`). Each blocker becomes an
+     issue `[DEFECT] Pilot exit: <id>`. Majors and minors go into
+     `[DEFECT] Pilot exit follow-ups`. The result is recorded in the issue
+     `[GATE] Pilot exit review`. Exit code 0 means it passed.
+  3. If it did not pass, fix the blockers, merge, and run the gate again.
+  4. Ask the human. Then run `leitwerk phase maintain`. The command refuses unless the latest
+     recorded review is `ok` for the current `origin/main`.
+
+Switching down is allowed at any time, for example back to `develop` to start a larger new
+feature track. The next switch to `maintain` needs a new gate on the then current `main`, because
+an old `ok` review is for an older SHA. `leitwerk phase pilot` stops and names `develop`.
+
+A new project starts in `concept` (set by `init` in the checkout that created it). Other
+checkouts have no phase until someone runs `leitwerk phase <name>` there. Worktrees that Leitwerk
+starts for a ticket take the phase of the checkout that starts them. A review records the phase
+it ran in, in the `leitwerk/review` status and in the ticket metrics.
 
 The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in
-`leitwerk status` and as a badge in the dashboard.
+`leitwerk status` and in the dashboard.
 
 ## Model profiles
 

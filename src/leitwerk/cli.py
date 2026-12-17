@@ -10,7 +10,7 @@ import webbrowser
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated
 
 import typer
 
@@ -40,7 +40,7 @@ from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.decisions import decisions_block, record_decisions
 from leitwerk.fasttrack import run_fast_track_task
-from leitwerk.fitness import FitnessReport, implementer_fitness_prompt, run_fitness_checks
+from leitwerk.fitness import FitnessReport, run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
@@ -117,17 +117,26 @@ from leitwerk.modelprofile import (
 from leitwerk.models import (
     FEATURE_SLICE_PREFIX,
     PLANNED_FORGES,
+    PROJECT_PHASES,
     SUPPORTED_FORGES,
     ForgeBackend,
-    PhaseConfig,
     ProjectPhase,
     RuntimeBackend,
 )
 from leitwerk.phase import (
+    ENV_VAR as PHASE_ENV_VAR,
+)
+from leitwerk.phase import (
     PHASE_RULES,
+    RENAMED_PHASES,
+    PhaseError,
     blocker_findings,
+    current_phase,
     format_blocker,
     implementer_phase_prompt,
+    is_upward,
+    phase_label,
+    require_implementation_phase,
     review_round_limit,
     reviewer_phase_prompt,
     set_phase,
@@ -161,6 +170,7 @@ from leitwerk.proposalgate import run_guard
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import review_base, stage_review_context
+from leitwerk.running import running_work
 from leitwerk.runtime import (
     build_runtime_plan,
     bwrap_available,
@@ -423,26 +433,54 @@ def init(
 def phase(
     target: Annotated[
         str | None,
-        typer.Argument(help="Target phase: pilot or maintain (omit to inspect)"),
+        typer.Argument(help="Target phase: concept, develop or maintain (omit to inspect)"),
     ] = None,
     no_github: Annotated[
-        bool, typer.Option("--no-github", help="Skip listing deferred issues on GitHub")
+        bool, typer.Option("--no-github", help="Do not use GitHub (a switch is then refused)")
     ] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Show or switch the project phase (pilot or maintain). Switching is a human decision."""
+    """Show or switch the project phase of this checkout: concept, develop or maintain.
+
+    Moving down is always free. Moving up needs the phase checks. No switch while work runs.
+    """
     root = _root(repo_root)
-    current = load_budgets_config(root).phase
+    try:
+        current = current_phase(root)
+    except PhaseError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     if target is None:
-        typer.echo(f"Project phase: {current.current} (review rounds: {current.review_rounds})")
-        typer.echo(PHASE_RULES[current.current])
+        _show_phase(root, current)
         return
 
     normalized = target.strip().lower()
-    if normalized not in {"pilot", "maintain"}:
-        typer.echo("ERROR: phase must be one of: pilot, maintain.", err=True)
+    if normalized in RENAMED_PHASES:
+        new_name = RENAMED_PHASES[normalized]
+        typer.echo(
+            f"ERROR: {normalized} is now {new_name}: run leitwerk phase {new_name}", err=True
+        )
         raise typer.Exit(code=2)
-    if normalized == "maintain" and current.current == "pilot":
+    if normalized not in PROJECT_PHASES:
+        typer.echo(f"ERROR: phase must be one of: {', '.join(PROJECT_PHASES)}.", err=True)
+        raise typer.Exit(code=2)
+    wanted = normalized
+    if os.environ.get(PHASE_ENV_VAR, "").strip():
+        typer.echo(
+            f"ERROR: {PHASE_ENV_VAR} is set in the environment and wins over local.toml. "
+            "Unset it to switch.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if wanted == current:
+        typer.echo(f"OK: project phase is already '{wanted}'.")
+        return
+
+    _refuse_while_running(root, no_github=no_github)
+    upward = is_upward(current, wanted)
+    if upward and current == "develop" and wanted == "maintain":
+        # Interim until the phase checks of the next release: today's pilot exit gate guards
+        # develop to maintain, so this path does not regress.
         try:
             problems = maintain_blockers(root)
         except (RuntimeError, ValueError) as exc:
@@ -451,37 +489,82 @@ def phase(
             for problem in problems:
                 typer.echo(f"MISSING: {problem}", err=True)
             typer.echo(
-                "ERROR: phase maintain needs a passed pilot exit gate. "
-                "Run `leitwerk gate pilot-exit` on the current main.",
+                "ERROR: phase maintain needs the quality check (for now: a passed pilot exit "
+                "gate). Run `leitwerk gate pilot-exit` on the current main.",
                 err=True,
             )
             raise typer.Exit(code=1)
-    saved = set_phase(root, cast(ProjectPhase, normalized))
-    typer.echo(
-        f"OK: project phase set to '{saved.current}' (review rounds: {saved.review_rounds})."
-    )
-    typer.echo(PHASE_RULES[saved.current])
-    typer.echo("Commit .leitwerk/config/budgets.toml to record the change.")
-    if normalized == "pilot" and current.current == "maintain":
+    elif upward:
+        # Interim: the concept check (and for maintain the quality check) is not built yet.
+        # Refusing would leave projects stuck, so the move is allowed with a warning.
         typer.echo(
-            "WARNING: back to pilot narrows reviews. Switching to maintain again needs a new "
-            "pilot exit gate.",
+            "WARNING: the concept check arrives in the next Leitwerk release; "
+            "this switch is not checked yet.",
             err=True,
         )
-    if normalized == "maintain" and current.current == "pilot":
+    set_phase(root, wanted)
+    typer.echo(f"OK: project phase set to '{wanted}' (this checkout, .leitwerk/local.toml).")
+    typer.echo(PHASE_RULES[wanted])
+    if upward and current == "develop" and wanted == "maintain":
         _print_hardening_backlog(root, no_github=no_github)
 
 
-def _phase_name(root: Path) -> str:
-    """Active phase for one-line headers. Empty when the project has no readable budgets."""
+def _show_phase(root: Path, current: ProjectPhase | None) -> None:
+    if current is None:
+        typer.echo("Project phase: not set (this checkout). Run `leitwerk phase <name>`.")
+        typer.echo(f"Phases: {', '.join(PROJECT_PHASES)}.")
+        return
+    rounds = load_budgets_config(root).phase.review_rounds(current)
+    typer.echo(f"Project phase: {current} (this checkout, review rounds: {rounds})")
+    typer.echo(PHASE_RULES[current])
+    typer.echo("Down is always free. Up needs the phase checks.")
+
+
+def _refuse_while_running(root: Path, *, no_github: bool) -> None:
+    """No phase switch while work runs. Without GitHub the work cannot be seen: refuse too."""
+    if no_github:
+        typer.echo(
+            "ERROR: cannot check for running work with --no-github; the switch is refused.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
     try:
-        return load_budgets_config(root).phase.current
-    except (FileNotFoundError, ValueError):
+        items = running_work(root)
+    except RuntimeError as exc:
+        typer.echo(f"ERROR: cannot check for running work: {exc}. The switch is refused.", err=True)
+        raise typer.Exit(code=1) from None
+    if items:
+        typer.echo("Work is running:", err=True)
+        for item in items:
+            typer.echo(f"  {item}", err=True)
+        typer.echo("ERROR: finish or close this work, then switch the phase.", err=True)
+        raise typer.Exit(code=1)
+
+
+def _phase_name(root: Path) -> str:
+    """Active phase for one-line headers."""
+    return phase_label(root)
+
+
+def _review_phase(root: Path) -> str:
+    """Phase to record on a review: empty when this checkout has none."""
+    try:
+        return current_phase(root) or ""
+    except PhaseError:
         return ""
 
 
+def _implementation_phase(root: Path) -> ProjectPhase:
+    """Phase for work that writes code. No phase and concept stop the command."""
+    try:
+        return require_implementation_phase(root)
+    except PhaseError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+
 def _gate_header(root: Path, name: str) -> None:
-    phase = _phase_name(root) or "unknown"
+    phase = _phase_name(root)
     typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
 
 
@@ -748,18 +831,15 @@ def validate(
 def debt(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """List shortcut markers and implementation files over the maintain line cap."""
+    """List shortcut markers."""
     root = _root(repo_root)
     try:
         rows = format_ledger(collect_shortcuts(root))
-        fit = run_fitness_checks(root, run_commands=False, phase="maintain")
     except (RuntimeError, ValueError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
     for row in rows:
         typer.echo(row)
-    for violation in fit.size_violations:
-        typer.echo(f"DEBT: {violation.format_line()}")
 
 
 def _run_path_guard(role: str, base: str, head: str, repo_root: Path | None) -> None:
@@ -970,9 +1050,7 @@ def gate_pilot_exit(
         raise typer.Exit(code=1)
 
     try:
-        fit = run_fitness_checks(root, phase="maintain")
-        for violation in fit.size_violations:
-            typer.echo(f"DEBT: {violation.format_line()}")
+        fit = run_fitness_checks(root)
         prompt = review_prompt(acceptance_criteria_block(root), _pilot_exit_evidence(root, fit))
         payload, _changed, _usage = _run_role(
             root, "reviewer", prompt, skill="review-pilot-exit", dry_run=dry_run
@@ -1028,9 +1106,7 @@ def _pilot_exit_evidence(root: Path, fit: FitnessReport) -> list[str]:
             verdict = "PASS" if step.returncode == 0 else f"FAIL({step.returncode})"
             lines.append(f"- [{verdict}] {step.stage}: {' '.join(step.argv)}")
     lines.append(f"- fitness: {'OK' if fit.ok else f'{len(fit.violations)} violation(s)'}")
-    lines.extend(f"  {v.format_line()}" for v in fit.size_violations)
-    other_violations = [v for v in fit.violations if v.category != "size"]
-    lines.extend(f"  {v.format_line()}" for v in other_violations[:50])
+    lines.extend(f"  {v.format_line()}" for v in fit.violations[:50])
     lines.extend(_shortcut_ledger(root))
     return lines
 
@@ -1431,7 +1507,11 @@ def _execute_role(
         )
     reviewer_cfg = load_roles_config(root).roles.get("reviewer")
     model = str(reviewer_cfg.spec) if reviewer_cfg else "unknown"
-    gate = None if no_github else ReviewGate.start(root, model, branch=review_branch)
+    gate = (
+        None
+        if no_github
+        else ReviewGate.start(root, model, branch=review_branch, phase=_review_phase(root))
+    )
     try:
         payload, changed, usage = _run_role(
             root,
@@ -1534,8 +1614,6 @@ def _run_role_once(
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
     full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
-    if role == "implementer" and budgets_cfg.phase.current == "pilot":
-        full_prompt += f"\n\n{implementer_fitness_prompt(root)}"
     effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
     needs_holdout = any(
         p == "holdout" or p.startswith("holdout/") for p in (*card.mount_ro, *card.mount_rw)
@@ -1825,7 +1903,7 @@ def _run_in(
     budgets = load_budgets_config(root)
     runtime_name = budgets.container.runtime
     if role in PHASE_AWARE_ROLES:
-        prompt = f"{prompt}\n\n{reviewer_phase_prompt(budgets.phase)}"
+        prompt = f"{prompt}\n\n{reviewer_phase_prompt(phase_label(root))}"
     if role == "reviewer" and issue and not no_github and not dry_run:
         prompt = _with_decisions(root, issue, prompt)
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
@@ -1833,7 +1911,7 @@ def _run_in(
     skill_part = f" ({skill})" if skill else ""
     goal_text = f"Execute role '{role}'{skill_part} inside isolated {runtime_name} workspace."
     started = time.monotonic()
-    phase_tag = f" [phase: {budgets.phase.current}]{header_tag(factory_state_dir(root))}"
+    phase_tag = f" [phase: {phase_label(root)}]{header_tag(factory_state_dir(root))}"
     with progress.step(f"{role}{skill_part} [{model_tag}]{phase_tag}", goal=goal_text) as step_ui:
         try:
             payload, changed, usage = _execute_role(
@@ -1914,6 +1992,7 @@ def ticket(
     Exit codes: 0 approved, 1 error, 2 HALT, 3 quota pause, 4 auth pause, 5 review round limit
     reached with blockers left (label gate:decision, PR stays open for the operator).
     """
+    _implementation_phase(_root(repo_root))
     if not dry_run and not no_github:
         _check_owner(_root(repo_root), issue)
     _run_ticket(
@@ -2084,10 +2163,11 @@ def _ticket_steps(
     roles_cfg = load_roles_config(root)
     loop_budget = budgets_cfg.loop
     phase_cfg = budgets_cfg.phase
+    phase = _implementation_phase(root)
     round_limit = (
         1
         if fix_blockers is not None
-        else review_round_limit(phase_cfg, loop_budget.max_iterations_per_ticket)
+        else review_round_limit(phase_cfg, phase, loop_budget.max_iterations_per_ticket)
     )
     review_round = 0
     previous_blockers: list[dict[str, object]] = list(fix_blockers or [])
@@ -2137,6 +2217,7 @@ def _ticket_steps(
             pr_url=pr_url,
             steps=step_metrics,
             model_profile=active_profile_name(factory_state_dir(root)),
+            phase=phase,
             decision="fix" if fix_blockers is not None else "",
             paused_role=paused_role,
         )
@@ -2206,7 +2287,7 @@ def _ticket_steps(
             "open PR, and pass independent review."
         ),
         runtime=budgets_cfg.container.runtime,
-        phase=phase_cfg.current,
+        phase=phase,
         model_profile=active_profile_name(factory_state_dir(root)),
     )
 
@@ -2446,7 +2527,6 @@ def _ticket_steps(
             raise typer.Exit(code=2)
 
     feedback = json.dumps(fix_blockers) if fix_blockers is not None else ""
-    fitness_warnings = ""
 
     for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
         elapsed_total = time.monotonic() - ticket_start
@@ -2480,8 +2560,7 @@ def _ticket_steps(
                 if run_test_author
                 else ""
             )
-            + f"\n\n{implementer_phase_prompt(phase_cfg)}"
-            + fitness_warnings
+            + f"\n\n{implementer_phase_prompt(phase)}"
         )
         max_it = loop_budget.max_iterations_per_ticket
         impl_goal = (
@@ -2596,7 +2675,7 @@ def _ticket_steps(
                 fix_prompt = (
                     f"Implement {issue_context}\n\nThe local container checks (same as CI) "
                     f"failed at stage '{stage}'. Fix only these errors, nothing else:\n"
-                    f"{excerpt}\n\n{implementer_phase_prompt(phase_cfg)}"
+                    f"{excerpt}\n\n{implementer_phase_prompt(phase)}"
                 )
                 try:
                     fix_payload, fix_changed, fix_usage = _execute_role(
@@ -2691,7 +2770,6 @@ def _ticket_steps(
         # Deterministic architectural fitness & secret gate before pushing PR or calling reviewer.
         progress.info("Running deterministic `leitwerk fitness` and secret scan...")
         fit_report = run_fitness_checks(root)
-        fitness_warnings = fit_report.format_warnings()
         if not fit_report.ok:
             fit_feedback = fit_report.format_feedback()
             strikes, should_halt = tracker.record(issue, f"fitness:{fit_feedback}")
@@ -2752,7 +2830,7 @@ def _ticket_steps(
             review_round >= round_limit or attempt >= loop_budget.max_iterations_per_ticket
         )
         phase_prompt = reviewer_phase_prompt(
-            phase_cfg,
+            phase,
             round_no=review_round,
             round_limit=round_limit,
             previous_blockers=previous_blockers,
@@ -2922,7 +3000,7 @@ def _ticket_steps(
                     pr_url,
                     previous_blockers,
                     round_limit=round_limit,
-                    phase=phase_cfg.current,
+                    phase=phase,
                 )
             record_kpi("decision", attempt)
             progress.finish(
@@ -2935,7 +3013,7 @@ def _ticket_steps(
                 typer.echo(f"  blocker: {line}", err=True)
             typer.echo(
                 f"GATE DECISION: issue #{issue} reached the review round limit "
-                f"({round_limit}, phase {phase_cfg.current}) with blockers left. "
+                f"({round_limit}, phase {phase}) with blockers left. "
                 f"{GATE_DECISION_NEXT_STEP}",
                 err=True,
             )
@@ -3012,11 +3090,11 @@ def decide(
     if action not in {"defer", "fix"}:
         typer.echo("ERROR: action must be `defer` or `fix`.", err=True)
         raise typer.Exit(code=1)
-    phase_cfg = load_budgets_config(root).phase
+    phase = _implementation_phase(root)
     ProgressReporter(enabled=not quiet).banner(
         f"Decide #{issue}: {action}",
         goal="Resolve the review round limit with the blockers named by the last gate:decision.",
-        phase=phase_cfg.current,
+        phase=phase,
         model_profile=active_profile_name(factory_state_dir(root)),
     )
     _check_owner(root, issue)
@@ -3025,7 +3103,7 @@ def decide(
     except RuntimeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    if blockers and action == "defer" and phase_cfg.current == "maintain":
+    if blockers and action == "defer" and phase == "maintain":
         typer.echo(
             "ERROR: `defer` is refused in phase `maintain`. Run `leitwerk decide --issue "
             f"{issue} fix`.",
@@ -3034,7 +3112,7 @@ def decide(
         raise typer.Exit(code=1)
     try:
         with ticket_worktree(root, issue, require_branch=True) as work_root:
-            _decide_in(work_root, action, issue, pr_url, blockers, phase_cfg, no_auto_merge, quiet)
+            _decide_in(work_root, action, issue, pr_url, blockers, phase, no_auto_merge, quiet)
     except WorktreeError as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
@@ -3046,7 +3124,7 @@ def _decide_in(
     issue: str,
     pr_url: str,
     blockers: list[dict[str, object]],
-    phase_cfg: PhaseConfig,
+    phase: str,
     no_auto_merge: bool,
     quiet: bool,
 ) -> None:
@@ -3106,7 +3184,7 @@ def _decide_in(
     prompt = (
         f"Confirmation review for issue #{issue}. {decision} Check only the acceptance criteria "
         "of the ticket and crash or hang on realistic input.\n\n"
-        f"{reviewer_phase_prompt(phase_cfg)}"
+        f"{reviewer_phase_prompt(phase)}"
     )
     prompt = _with_decisions(root, issue, prompt)
     retry = (
@@ -3228,14 +3306,10 @@ def fitness(
             "fitness_violations": len(report.violations),
             "violations": [v.format_line() for v in report.violations],
         }
-        if report.phase == "pilot":
-            payload["warnings"] = [w.format_line() for w in report.warnings]
         typer.echo(json.dumps(payload, indent=2))
     else:
         for v in report.violations:
             typer.echo(f"VIOLATION: {v.format_line()}", err=True)
-        for warning in report.warnings:
-            typer.echo(f"WARNING: {warning.format_line()}", err=True)
         if report.ok:
             typer.echo(
                 f"OK: fitness checks passed ({report.checked_files} files checked, "
@@ -3285,10 +3359,10 @@ def task(
 ) -> None:
     """Run a fast-track one-shot bugfix or maintenance task (implement -> fitness -> review)."""
     root = _root(repo_root)
+    phase = _implementation_phase(root)
     roles_cfg = load_roles_config(root)
     budgets = load_budgets_config(root)
     runtime_name = budgets.container.runtime
-    phase_cfg = budgets.phase
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
     if not dry_run:
         task_label = f"Issue #{issue}" if issue else (prompt or "maintenance task")[:60]
@@ -3296,7 +3370,7 @@ def task(
             f"Fast-Track Task: {task_label}",
             goal="Implement bounded fix, run fitness & regression checks, and pass review.",
             runtime=runtime_name,
-            phase=phase_cfg.current,
+            phase=phase,
             model_profile=active_profile_name(factory_state_dir(root)),
         )
 
@@ -3311,7 +3385,7 @@ def task(
             else "Audit fast-track diff against specs, fitness, and regression results."
         )
         if role in PHASE_AWARE_ROLES:
-            role_prompt = f"{role_prompt}\n\n{reviewer_phase_prompt(phase_cfg)}"
+            role_prompt = f"{role_prompt}\n\n{reviewer_phase_prompt(phase)}"
         with progress.step(f"{role} [{tag}]", goal=goal) as step_ui:
             payload, changed_files, usage = _execute_role(r, role, role_prompt, issue=issue_nr)
             st = str(payload.get("status", "ok"))
@@ -3544,7 +3618,8 @@ def fly(
 ) -> None:
     """Run ready DAG slices automatically in 'queue' (sequential) or 'fleet' (parallel) mode."""
     root = _root(repo_root)
-    phase = _phase_name(root) or "unknown"
+    _implementation_phase(root)
+    phase = _phase_name(root)
     typer.echo(f"==> Flight [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
     try:
         report = run_autopilot(

@@ -1,13 +1,13 @@
 ---
 name: review-pilot-exit
 description: >-
-  Run the big full review that gates the switch from phase pilot to phase
-  maintain. Reviews the whole codebase on main against the whole contract.
+  Run the big full review that gates the switch from phase develop to phase
+  maintain (the quality check, for now). Reviews the whole codebase on main against the whole contract.
 ---
 
 # Skill: Pilot Exit Review (Full Codebase)
 
-This is the one full review of the pilot phase. Run it with the depth of rule
+This is the one full review of the develop phase. Run it with the depth of rule
 `.agents/rules/04-review-depth.md` and the phase `maintain` of `.agents/rules/05-project-phase.md`.
 This is not a delta review. Safety guarantees for any input are blockers.
 

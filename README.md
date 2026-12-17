@@ -21,13 +21,13 @@ At the same time, simply letting coding agents run unattended fails in predictab
 
 ### How Work Flows Through Leitwerk
 
-![Leitwerk phases: propose, discover, specify, freeze, slice, build, release, with the project phase moving from pilot to maintain](assets/leitwerk-phases.svg)
+![Leitwerk phases: propose, discover, specify, freeze, slice, build, release, with the project phase moving from concept to maintain](assets/leitwerk-phases.svg)
 
-Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project moves from `pilot` to `maintain` through the pilot exit gate.
+Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project is in one of three phases, `concept`, `develop` or `maintain` through the pilot exit gate.
 
 The design behind stages 1 and 2 is in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
-The project phases are being reworked: `concept`, `develop` and `maintain` replace `pilot` and `maintain`, with one command to switch and a check on the way up. Why, how to switch and what changes is in [doc/project-phases.md](doc/project-phases.md).
+The project phases `concept`, `develop` and `maintain` replace `pilot` and `maintain` (since 0.23.0), with one command to switch. The phase checks on the way up arrive in the next release; until then the quality check into `maintain` is `leitwerk gate pilot-exit`. Why, how to switch and what changes is in [doc/project-phases.md](doc/project-phases.md).
 
 ![Project phases concept, develop and maintain: moving down is free, moving up needs the concept check and the quality check](assets/leitwerk-project-phases.svg)
 
@@ -202,7 +202,7 @@ flowchart LR
 
 The chain below is the contract. What feeds it lives next to it in `discovery/`: `vision.md` (problem, users, goals, non-goals), `events.yaml` (a lean event storming with open hotspots), `initiatives/` (shaped proposals) and `research/` (cited findings with an expiry date). `discovery/` keeps evolving after a freeze; `gate entry` records its Git tree hash in `baseline.lock.json` as the origin of the baseline. HLRs point back with `source`, REQs with `domain_ref`.
 
-Every change to the contract files (`specs/hlr.yaml`, `requirements.yaml`, `spec.md`, `adr/`, `glossary.yaml`) or `discovery/vision.md` needs an accepted proposal. `pr-gate` runs `leitwerk proposal-guard`: the PR body or a commit names `Proposal: #N`, and the issue carries `accepted`, set by someone with write access. A freeze that only updates the baseline lock is exempt. The check warns for two weeks after `init` or `upgrade`, then fails; in `maintain` it always fails. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
+Every change to the contract files (`specs/hlr.yaml`, `requirements.yaml`, `spec.md`, `adr/`, `glossary.yaml`) or `discovery/vision.md` needs an accepted proposal. `pr-gate` runs `leitwerk proposal-guard`: the PR body or a commit names `Proposal: #N`, and the issue carries `accepted`, set by someone with write access. A freeze that only updates the baseline lock is exempt. The check always fails: there is no warning period and no date switch, and it does not depend on the phase. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
 ### What Is Each File For?
 
@@ -439,12 +439,6 @@ Leitwerk enforces **project-owned, polyglot architectural fitness functions** in
 # missing directories are skipped). Add more, for example "tests/scenarios".
 scan_roots = ["implementation", "tests/component"]
 
-[size_limits]
-max_file_lines = 600            # Hard cap in maintain and threshold for size debt.
-pilot_target_file_lines = 2000  # Soft target in pilot.
-pilot_max_file_lines = 2500     # Hard cap in pilot.
-exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
-
 [security]
 block_secrets = true  # blocks AWS keys, GitHub PATs, private keys, API keys
 
@@ -466,15 +460,7 @@ id = "native-linter"
 command = ["lint-imports"]
 ```
 
-In pilot, implementation files over `pilot_target_file_lines` get an advisory warning up to and
-including `pilot_max_file_lines`. Implementers receive the target as guidance, and warnings leave
-the fitness exit code and retries unchanged. Files above the pilot cap fail the check. Set
-`pilot_max_file_lines` at or above `pilot_target_file_lines`.
-
-In maintain, only `max_file_lines` applies, and files over it fail the check. Existing configs
-keep their maintain cap. Both `leitwerk debt` and `leitwerk gate pilot-exit` report files over
-that cap. The earlier `target_file_lines` key is accepted as an alias for
-`pilot_target_file_lines`.
+There is no file size limit. File size is a matter for the language skills of a project. The line caps of `AGENTS.md` and `.agents/` stay. A `[size_limits]` table in an existing `fitness.toml` is accepted and ignored.
 
 Where `leitwerk fitness` runs automatically:
 - **Locally on demand:** `leitwerk fitness` (or `leitwerk fitness --json`)
@@ -631,47 +617,55 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
 
-### Project Phases: pilot and maintain
+### Project Phases: concept, develop and maintain
 
-This model is being replaced by `concept`, `develop` and `maintain`, see [doc/project-phases.md](doc/project-phases.md).
+The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.23.0 does.
 
-**Why phases exist.** In the first weeks of a project the architecture is not settled. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So a project has a phase, and the phase sets how deep the review goes.
+**Why phases exist.** A project does not do the same thing all the time. It designs the product, builds features as fast as it can, and changes a product that people rely on. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So the project has a phase, and the phase sets how deep the review goes.
 
-**`pilot`** is the first phase, and every new project starts in it. The goal is to build features fast and to make them work flawlessly for real use. The reviewer goes over everything with a light touch. It checks that each acceptance criterion and `REQ-*` behavior works end to end for realistic input, that the happy paths and the error paths a normal user hits are correct, and that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it notices by the way are listed as `major` or `minor` findings and land in one follow-up issue labeled `deferred`. That issue list is the hardening backlog.
+**The phase is a setting of your checkout.** It is stored in `.leitwerk/local.toml` next to the work mode and the model profile, and it is not committed. There is no default: without a phase, `leitwerk ticket`, `fly` and `task` stop with `no phase set in this checkout: run leitwerk phase <name>`. Worktrees that Leitwerk starts for a ticket take the phase of the checkout that starts them, and each review records the phase it ran in (in the `leitwerk/review` status and in the ticket metrics). A new project starts in `concept`.
 
-**`maintain`** is the full-rigor phase for a project that works. Safety guarantees for any input are blockers, re-reviews are full, and the review round limit is higher.
+**`concept`** is for designing the product: ideas, vision, HLRs, REQs, ADRs and the glossary. There is no implementation: `leitwerk ticket`, `fly` and `task` stop with `phase concept: no implementation; switch with leitwerk phase develop`. Discovery, research and proposals work in every phase.
 
-| | `pilot` | `maintain` |
-| :--- | :--- | :--- |
-| Goal | Fast features that work for real use | Full rigor, hardening |
-| Blockers | Missing acceptance criterion or `REQ-*` behavior, crash or hang on realistic input, security problem, failing build or tests | Also safety guarantees for any input |
-| Corner cases | Not hunted. `major` or `minor`, filed as `deferred` | Blockers if they break a guarantee |
-| Re-review | Delta only | Full |
-| Review rounds | `pilot_review_rounds` (2) | `maintain_review_rounds` (4) |
-| Test authors | Acceptance criteria, spec examples, normal error paths | Plus boundary and exotic cases |
-| API stability | Plays no role: breaking changes are free, no shims, aliases or migration code, and the reviewer never flags a break | A break of a public interface is a blocker unless an accepted ADR or a spec change authorizes it, and it needs a migration note |
+**`develop`** is for building features fast and making them work flawlessly for real use. The reviewer goes over everything with a light touch. It checks that each acceptance criterion and `REQ-*` behavior works end to end for realistic input, that the happy paths and the error paths a normal user hits are correct, and that nothing crashes or hangs. It does not hunt for corner cases. Corner cases it notices by the way are listed as `major` or `minor` findings and land in one follow-up issue labeled `deferred`. That issue list is the hardening backlog.
 
-**The pilot exit gate.** Rigor is not skipped, it is paid back at the end of the pilot. The switch to `maintain` is a human decision, and it is enforced by `leitwerk gate pilot-exit`. There is no bypass flag. The gate works in this order:
+**`maintain`** is the full-rigor phase for a product that works. Safety guarantees for any input are blockers, re-reviews are full, and the review round limit is higher.
+
+| | `concept` | `develop` | `maintain` |
+| :--- | :--- | :--- | :--- |
+| Goal | Design the product | Fast features that work for real use | Full rigor, hardening |
+| Implementation | Stops | Runs | Runs |
+| Blockers | | Missing acceptance criterion or `REQ-*` behavior, crash or hang on realistic input, security problem, failing build or tests | Also safety guarantees for any input |
+| Corner cases | | Not hunted. `major` or `minor`, filed as `deferred` | Blockers if they break a guarantee |
+| Re-review | | Delta only | Full |
+| Review rounds | | `develop_review_rounds` (2) | `maintain_review_rounds` (4) |
+| Test authors | | Acceptance criteria, spec examples, normal error paths | Plus boundary and exotic cases |
+| API stability | | Plays no role: breaking changes are free, no shims, aliases or migration code, and the reviewer never flags a break | A break of a public interface is a blocker unless an accepted ADR or a spec change authorizes it, and it needs a migration note |
+
+**Switching.** `leitwerk phase [concept|develop|maintain]` shows or switches the phase. The phases are ordered `concept`, `develop`, `maintain`. Moving down is always free. Moving up needs the check on the way. `leitwerk phase pilot` stops and names `develop`. `leitwerk phase` refuses to switch while work is running: an issue is `status:in-progress` or `status:in-review`, or a `ticket/*` or `task/*` pull request is open (in work mode `individual` only your own). It lists each item, there is no force flag, and without GitHub access it refuses too.
+
+**The phase checks arrive in the next release.** Until then, `concept` to `develop` and `concept` to `maintain` are allowed with a warning, and `develop` to `maintain` needs the quality check in its current form, the pilot exit gate. It is enforced by `leitwerk gate pilot-exit`, and there is no bypass flag. The gate works in this order:
 
 1. All feature slices (`type:slice`) must be closed. No issue may be labeled `deferred`: each one is closed, or a human relabels it `accepted` to accept the risk. Accepted issues are listed in the report.
 2. The reviewer runs one big full review of the current `main` with the skill `review-pilot-exit`: the whole codebase against all `HLR-*` and `REQ-*`, the acceptance criteria of all closed slices, the spec examples, `tests/component` and `tests/scenarios`, the architecture fitness checks, and robustness on exotic input. It uses the `maintain` depth.
 3. Each blocker becomes its own issue `[DEFECT] Pilot exit: <finding id>`. Majors and minors go into one issue `[DEFECT] Pilot exit follow-ups`. Both carry the label `pilot-exit`.
 4. The result is recorded as a comment on the issue `[GATE] Pilot exit review`, with a marker line (`<!-- leitwerk:pilot-exit sha=<sha> verdict=ok|changes_requested -->`).
 
-The command exits with `0` only if the preconditions hold and the verdict is `ok`. `leitwerk phase maintain` then checks again: the preconditions still hold, and the latest marker says `ok` for the current `origin/main`. Any later commit on `main` makes the review stale, and the gate has to run again. Switching back to `pilot` is allowed at any time (for example to start a larger new feature track), but it prints a warning. The next switch to `maintain` needs a fresh gate on the then current `main`: an old `ok` marker is for an older SHA and does not count.
+The command exits with `0` only if the preconditions hold and the verdict is `ok`. `leitwerk phase maintain` then checks again: the preconditions still hold, and the latest marker says `ok` for the current `origin/main`. Any later commit on `main` makes the review stale, and the gate has to run again. After a switch down, the next switch to `maintain` needs a fresh gate on the then current `main`: an old `ok` marker is for an older SHA and does not count.
 
 **Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then runs `leitwerk decide --issue N defer` (merge with a follow-up, only if no blocker concerns a missing acceptance criterion: the blockers go into a `deferred` issue and a confirmation review runs that does not report them again) or `leitwerk decide --issue N fix` (one targeted fix of the listed blockers followed by one more review; `gate:decision` is set again if blockers remain). In phase `maintain`, deferring blockers is refused. When the trusted gate marker lists no blockers, either action releases the gate and runs a confirmation review for manual merge. The blockers travel in a hidden marker in the `gate:decision` comment, and only comments from the owner, members and collaborators count. Exit codes of `decide`: `0` done, `1` the reviewer still requests changes, `5` `gate:decision` set again, `3` and `4` quota and auth pauses. `leitwerk fly` prints one reason line per non-zero slice.
 
 **Typical lifecycle.**
 
 ```text
-leitwerk init              # new project starts in pilot
+leitwerk init              # new project starts in concept
+leitwerk phase develop     # the concept is ready: start building
 leitwerk ticket --issue N  # slices, light reviews, deferred follow-ups, gate:decision if needed
 leitwerk gate pilot-exit   # all slices closed, deferred cleared, big full review of main
 leitwerk phase maintain    # human decision, only after the gate passed
 ```
 
-`leitwerk phase` shows the phase and `leitwerk phase maintain` switches it (commit `budgets.toml` afterwards). The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in `leitwerk status`, and as a badge in the dashboard (with the gate state while in `pilot`). `leitwerk upgrade` renames the `build` phase of v0.9.0 projects to `pilot`.
+The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in `leitwerk status` ("Project phase: develop (this checkout)"), and as a tile in the dashboard with the other two phases in small type below. The progress bar of `leitwerk status` is called "Progress n/5". `leitwerk upgrade` moves `[phase] current` from `budgets.toml` into `.leitwerk/local.toml` of the checkout that runs it (`pilot` becomes `develop`), renames `pilot_review_rounds` to `develop_review_rounds` and removes `proposal_gate` and `proposal_gate_since`. Other checkouts have no phase until someone runs `leitwerk phase <name>` there.
 
 ---
 

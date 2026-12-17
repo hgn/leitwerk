@@ -45,22 +45,39 @@ TERMS: tuple[tuple[str, str], ...] = (
 
 
 def _mode_note(phase: str) -> str:
-    if phase == "pilot":
+    if phase == "concept":
         return (
-            "Pilot: normal user flow first, corner cases are deferred. Exit needs a passed "
-            "<code>leitwerk gate pilot-exit</code>."
+            "Concept: design the product. Ticket, fly and task stop. "
+            "Switch with <code>leitwerk phase develop</code>."
         )
-    return "Maintain: changes follow the regular flow, pilot shortcuts no longer apply."
+    if phase == "develop":
+        return (
+            "Develop: normal user flow first, corner cases are deferred. Maintain needs the "
+            "quality check (for now: <code>leitwerk gate pilot-exit</code>)."
+        )
+    if phase == "maintain":
+        return "Maintain: changes follow the regular flow, develop shortcuts no longer apply."
+    return "No phase set in this checkout: run <code>leitwerk phase &lt;name&gt;</code>."
+
+
+_PHASE_CLASS = {"concept": "phase concept", "develop": "phase", "maintain": "phase maint"}
+
+
+def _phase_tile(phase: str) -> str:
+    """Active phase in large type, the two others small below as a memory aid."""
+    others = " / ".join(p for p in ("concept", "develop", "maintain") if p != phase)
+    return (
+        f'<div class="mf {_PHASE_CLASS.get(phase, "")}"><small>Phase</small>'
+        f'<b>{esc(phase.upper())}</b><span class="ph-others">{esc(others)}</span></div>'
+    )
 
 
 def mode_banner(ctx: Ctx) -> str:
     s, ln = ctx.snap, ctx.links
     base = icon(ln.file(s.baseline_file), "baseline.lock.json") if s.baseline_file else ""
     profile_icon = icon(ln.file(".leitwerk/config/model-profiles.toml"), "model-profiles.toml")
-    phase_cls = "phase" if s.project_phase == "pilot" else "phase maint"
     fields = [
-        f'<div class="mf {phase_cls}"><small>Phase</small>'
-        f"<b>{esc(s.project_phase.upper())}</b></div>",
+        _phase_tile(s.project_phase),
         f'<div class="mf"><small>Baseline</small>'
         f"<b>{esc(s.baseline_name or 'not frozen')}{base}</b></div>",
         f'<div class="mf"><small>Model profile</small><b>{esc(s.model_profile or "none")}'
@@ -325,7 +342,7 @@ def overview(ctx: Ctx) -> str:
         offline
         + '<div class="grid2"><div class="card-p next"><div class="eyebrow">Next action</div>'
         f'<h3>{esc(s.next_action)}{next_icon}</h3><code class="cmd">{esc(s.next_command)}</code>'
-        f'<div class="muted">Phase {s.phase_index} of 5, {esc(s.phase_name)}. Flight level '
+        f'<div class="muted">Progress {s.phase_index} of 5, {esc(s.phase_name)}. Flight level '
         f"{esc(s.flight_level)}, auto-merge {'on' if s.auto_merge else 'off'}, work mode "
         f'{esc(s.work_mode)}.</div></div><div class="card-p"><div class="eyebrow">Project</div>'
         f'<div class="kv"><span>Baseline</span><b>{esc(s.baseline_name or "not frozen")}</b>'
@@ -430,7 +447,7 @@ def _completeness_table(ctx: Ctx) -> str:
 def project(ctx: Ctx) -> str:
     s, ln = ctx.snap, ctx.links
     gate = "".join(f"<li>{esc(line)}</li>" for line in s.pilot_exit_lines) or (
-        "<li>Not available without GitHub.</li>" if s.project_phase == "pilot" else ""
+        "<li>Not available without GitHub.</li>" if s.project_phase == "develop" else ""
     )
     configs = ", ".join(
         f"{esc(name)}{icon(ln.file(rel), name)}"
@@ -446,7 +463,7 @@ def project(ctx: Ctx) -> str:
         '<div class="card-p"><div class="eyebrow">Pilot exit gate</div><ul class="plain">'
         f"{gate}<li>Run <code>leitwerk gate pilot-exit</code> before switching to maintain.</li>"
         f"<li>Config: {configs}</li></ul></div>"
-        if s.project_phase == "pilot"
+        if s.project_phase == "develop"
         else f'<div class="card-p"><div class="eyebrow">Configuration</div>{configs}</div>'
     )
     if s.shortcuts:

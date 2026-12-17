@@ -1038,7 +1038,7 @@ def format_followup_body(
     else:
         intro = (
             f"These are non-blocking findings from the review{pr_part} for slice "
-            f"#{issue_number}{title_part}. The reviewer approved the change. In phase `pilot` "
+            f"#{issue_number}{title_part}. The reviewer approved the change. In phase `develop` "
             "only blockers stop a merge, so these findings were deferred. They are fixed in the "
             "maintain phase. Open `deferred` issues must be closed before the pilot exit gate "
             "passes."

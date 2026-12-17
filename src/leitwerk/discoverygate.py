@@ -15,7 +15,7 @@ from leitwerk.discovery import (
     hotspots_touching,
     load_event_model,
 )
-from leitwerk.models import HlrFile, ProjectPhase, RequirementsFile
+from leitwerk.models import HlrFile, RequirementsFile
 
 
 def _git(
@@ -81,8 +81,8 @@ def discovery_findings(root: Path, hlr_file: HlrFile, req_file: RequirementsFile
     return findings
 
 
-def entry_findings(root: Path, phase: ProjectPhase) -> tuple[list[str], list[str]]:
-    """(errors, warnings): the same findings are warnings in pilot and errors in maintain."""
+def entry_findings(root: Path, phase: str) -> tuple[list[str], list[str]]:
+    """(errors, warnings): warnings in concept and develop, errors in maintain."""
     try:
         hlr_file = HlrFile.model_validate(
             yaml.safe_load((root / "specs/hlr.yaml").read_text(encoding="utf-8")) or {}

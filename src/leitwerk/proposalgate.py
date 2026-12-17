@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import re
 import subprocess
-import tomllib
 from dataclasses import dataclass, field
-from datetime import date, timedelta
 from pathlib import Path
 
 from leitwerk import github
-from leitwerk.config import factory_state_dir, load_budgets_config
-from leitwerk.models import BudgetsConfig
 
 # Files and directories whose change must trace to an accepted proposal.
 CONTRACT_PATHS: tuple[str, ...] = (
@@ -22,21 +18,11 @@ CONTRACT_PATHS: tuple[str, ...] = (
     "specs/glossary.yaml",
     "discovery/vision.md",
 )
-WARN_DAYS = 14
 _REFERENCE = re.compile(r"^[ \t]*Proposal:[ \t]*#(\d+)\b", re.MULTILINE | re.IGNORECASE)
-_GATE_KEY = "proposal_gate"
-_SINCE_KEY = "proposal_gate_since"
-_DISCOVERY_SECTION = re.compile(r"^\[discovery\][ \t]*\n.*?(?=^\[|\Z)", flags=re.M | re.S)
-
-
-def today() -> date:
-    """Calendar day for the warn period; a function so tests can pin it."""
-    return date.today()
 
 
 @dataclass
 class GuardResult:
-    mode: str = "enforce"
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -48,21 +34,6 @@ class GuardResult:
 
 def is_contract_path(rel: str) -> bool:
     return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in CONTRACT_PATHS)
-
-
-def effective_mode(config: BudgetsConfig, now: date) -> tuple[str, str]:
-    """(mode, reason). Maintain always enforces; warn runs out two weeks after the stored day."""
-    if config.phase.current == "maintain":
-        return "enforce", "phase maintain"
-    if config.discovery.proposal_gate == "enforce":
-        return "enforce", "proposal_gate = enforce"
-    since = config.discovery.proposal_gate_since
-    if since is None:
-        return "warn", "no proposal_gate_since stored, run `leitwerk upgrade`"
-    switch = since + timedelta(days=WARN_DAYS)
-    if now >= switch:
-        return "enforce", f"warn period ended {switch.isoformat()}"
-    return "warn", f"warn period ends {switch.isoformat()}"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -90,18 +61,6 @@ def referenced_proposals(*texts: str) -> list[int]:
     return sorted(found)
 
 
-def config_at(root: Path, base: str) -> BudgetsConfig:
-    """Budgets as the base branch has them, so a PR cannot loosen its own gate."""
-    rel = (factory_state_dir(root) / "config/budgets.toml").relative_to(root).as_posix()
-    shown = _git(root, "show", f"{base}:{rel}")
-    if shown.returncode != 0:
-        return load_budgets_config(root)
-    try:
-        return BudgetsConfig.model_validate(tomllib.loads(shown.stdout))
-    except (tomllib.TOMLDecodeError, ValueError):
-        return load_budgets_config(root)
-
-
 def _check_proposal(root: Path, number: int) -> str | None:
     """None when issue N is accepted by someone who may; otherwise the reason it is not."""
     thread = github.fetch_thread(root, number)
@@ -116,18 +75,14 @@ def _check_proposal(root: Path, number: int) -> str | None:
 
 
 def run_guard(root: Path, base: str, head: str, pr: str) -> GuardResult:
-    config = config_at(root, base)
-    mode, reason = effective_mode(config, today())
-    result = GuardResult(mode=mode)
-    result.notes.append(f"Proposal gate mode: {mode} ({reason}).")
+    """Always enforcing: there is no date, no mode and no phase that relaxes the gate."""
+    result = GuardResult()
     files = changed_files(root, base, head)
     touched = [f for f in files if is_contract_path(f)]
     if not touched:
         result.notes.append("No contract file changed (a lock-only diff is exempt).")
         return result
-    problems = _contract_problems(root, base, head, pr, touched)
-    sink = result.errors if mode == "enforce" else result.warnings
-    sink.extend(problems)
+    result.errors.extend(_contract_problems(root, base, head, pr, touched))
     return result
 
 
@@ -154,33 +109,3 @@ def _contract_problems(root: Path, base: str, head: str, pr: str, touched: list[
             return []
         reasons.append(reason)
     return [f"contract change ({listing}) has no accepted proposal: {'; '.join(reasons)}"]
-
-
-def ensure_gate_keys(root: Path, now: date | None = None) -> bool:
-    """Store the switch day in [discovery] once; later runs and edited values stay as they are."""
-    path = factory_state_dir(root) / "config/budgets.toml"
-    text = path.read_text(encoding="utf-8")
-    section = _DISCOVERY_SECTION.search(text)
-    if section is not None and _SINCE_KEY in section.group(0):
-        return False
-    stamp = (now or today()).isoformat()
-    lines = (
-        "# Contract changes need an accepted proposal. warn becomes enforce two weeks after the\n"
-        "# day below; the maintain phase always enforces.\n"
-        f'{_GATE_KEY} = "warn"\n'
-        f'{_SINCE_KEY} = "{stamp}"\n'
-    )
-    if section is None:
-        sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-        path.write_text(f"{text}{sep}[discovery]\n{lines}", encoding="utf-8")
-        return True
-    body = section.group(0)
-    if re.search(rf"^{_GATE_KEY}\s*=", body, flags=re.M):
-        lines = f'{_SINCE_KEY} = "{stamp}"\n'
-    content = body.rstrip("\n")
-    separator = body[len(content) :][1:]  # blank lines before the next table
-    path.write_text(
-        text[: section.start()] + content + "\n" + lines + separator + text[section.end() :],
-        encoding="utf-8",
-    )
-    return True

@@ -91,6 +91,7 @@ class TicketRunMetric:
     model_profile: str = ""
     decision: str = ""  # "fix" or "defer" when the run follows an operator gate decision
     paused_role: str = ""  # role that hit the quota, set when outcome is "paused"
+    phase: str = ""  # phase the ticket was reviewed in, empty for runs before 0.23.0
 
     @property
     def cache_hit_rate(self) -> float | None:
@@ -115,6 +116,7 @@ class TicketRunMetric:
             "model_profile": self.model_profile,
             "decision": self.decision,
             "paused_role": self.paused_role,
+            "phase": self.phase,
             "steps": [
                 {
                     "role": s.role,
@@ -182,6 +184,7 @@ class TicketRunMetric:
             model_profile=str(raw.get("model_profile", "")),
             decision=str(raw.get("decision", "")),
             paused_role=str(raw.get("paused_role", "")),
+            phase=str(raw.get("phase", "")),
         )
 
 
@@ -300,6 +303,7 @@ def build_ticket_metric(
     model_profile: str = "",
     decision: str = "",
     paused_role: str = "",
+    phase: str = "",
 ) -> TicketRunMetric:
     return TicketRunMetric(
         timestamp=utc_stamp(),
@@ -320,6 +324,7 @@ def build_ticket_metric(
         model_profile=model_profile,
         decision=decision,
         paused_role=paused_role,
+        phase=phase,
     )
 
 

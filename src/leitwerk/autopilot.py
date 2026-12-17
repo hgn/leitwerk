@@ -16,6 +16,8 @@ from leitwerk.config import factory_state_dir, load_budgets_config
 from leitwerk.github import fetch_issue_ownership, get_authenticated_login
 from leitwerk.modelprofile import subprocess_env
 from leitwerk.models import FlightConfig, FlightLevel, strip_ticket_prefix
+from leitwerk.phase import ENV_VAR as PHASE_ENV_VAR
+from leitwerk.phase import require_implementation_phase
 from leitwerk.podman import checkout_ticket_worktree, finish_ticket_worktree, ticket_checkout_lock
 from leitwerk.workmode import get_work_mode
 
@@ -479,6 +481,7 @@ def run_autopilot(
             ],
         )
 
+    phase = require_implementation_phase(repo_root)
     effective_parallel = (
         1 if flight.level == "queue" else max(1, max_parallel_override or flight.max_parallel)
     )
@@ -488,6 +491,8 @@ def run_autopilot(
     # Resolved here in the main repo: the ticket worktrees have no local.toml.
     ticket_env = subprocess_env(factory_state_dir(repo_root))
     ticket_env["LEITWERK_WORK_MODE"] = work_mode
+    # Same reason: the phase is a per-checkout setting and the worktrees must run in it.
+    ticket_env[PHASE_ENV_VAR] = phase
     worker = run_ticket_fn or (
         lambda wt, t, am: _default_ticket_worker(wt, t, auto_merge=am, env=ticket_env)
     )
