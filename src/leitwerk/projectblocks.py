@@ -129,25 +129,36 @@ def _frontmatter_lists(text: str) -> dict[str, tuple[int, list[str]]]:
 
 
 def migrate_role_card(
-    current_text: str, new_text: str, *, strict: bool = True
-) -> tuple[str, dict[str, list[str]]] | None:
+    current_text: str,
+    new_text: str,
+    *,
+    strict: bool = True,
+    retired_skills: frozenset[str] = frozenset(),
+) -> tuple[str, dict[str, list[str]], list[str]] | None:
     """Move extra list entries of a role card into the project_* keys.
+
+    A `skills` entry named in retired_skills was shipped by Leitwerk once and is gone from the
+    template: it is dropped, not moved, because it is no project extra.
 
     A strict migration works only when the card equals the new template except for the four
     list lines and its project parts. A non-strict one ignores other differences, for a caller
     that replaces the body anyway. Returns the migrated card text and the moved entries per
-    key, or None when the card does not qualify or has no extra entries.
+    key and the dropped retired skills, or None when the card does not qualify or has neither.
     """
     current = _frontmatter_lists(current_text)
     template = _frontmatter_lists(new_text)
     extras: dict[str, list[str]] = {}
+    dropped: list[str] = []
     for key in LIST_KEYS:
         if key not in current or key not in template:
             continue
         missing = [v for v in current[key][1] if v not in template[key][1]]
+        if key == "skills":
+            dropped = [v for v in missing if v in retired_skills]
+            missing = [v for v in missing if v not in retired_skills]
         if missing:
             extras[key] = missing
-    if not extras:
+    if not extras and not dropped:
         return None
     lines = current_text.split("\n")
     template_lines = new_text.split("\n")
@@ -168,7 +179,7 @@ def migrate_role_card(
     body = [ln for ln in out[1:end] if not _is_project_key_line(ln)]
     ordered = [kept[name] for name in PROJECT_KEYS if name in kept]
     migrated = "\n".join([out[0], *body, *ordered, *out[end:]])
-    return migrated, extras
+    return migrated, extras, dropped
 
 
 def extra_layout_lines(current_text: str, new_text: str) -> list[str]:
