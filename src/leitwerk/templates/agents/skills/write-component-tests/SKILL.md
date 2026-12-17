@@ -20,7 +20,11 @@ description: >-
    - deterministic output (repeat run gives byte-identical results).
    *Done when:* 100% of component-level requirements have at least one tagged test covering all 4 cases.
    Scope by project phase (the prompt names it). In `develop`, cover acceptance criteria, spec examples and the error paths a normal user hits, so that features work flawlessly for real use. Write no edge-case matrix and no exotic input probes. In `maintain`, add the boundary and invalid input cases.
-4. Run `verification-before-completion` (test collection, lint, hyphenated filenames).
+4. In a phase check run (the prompt says "Concept check" or "Quality check") write tests only for
+   the REQs the prompt names, at the scope it names. For each REQ you write no test for, return
+   concrete test ideas in `test_ideas` (`req_id`, `ideas`): the setup, the input and the expected
+   result. A REQ needs at least one written test or one idea.
+5. Run `verification-before-completion` (test collection, lint, hyphenated filenames).
 
 ## Red Flags
 - Guessing internal Python/module paths inside `implementation/`.

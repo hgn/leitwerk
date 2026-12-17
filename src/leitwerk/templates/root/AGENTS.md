@@ -9,7 +9,7 @@ Mandatory entry point for all agents. Short, strict, and machine-checked.
 - Drive all work through Leitwerk roles. Never write implementation code yourself (Author != Verifier != Merger).
 - Never merge a PR.
 - When the human says "let us change X" or "we need Y", run `leitwerk proposal new "<text>"` first. Do not write into `specs/` or `discovery/vision.md` yourself: `pr-gate` fails a contract PR without `Proposal: #N`. The human runs `leitwerk proposal accept N`.
-- Respect the project phase of this checkout (`leitwerk phase`: `concept`, `develop` or `maintain`; not committed). Switching is a human decision: down is free, up needs the phase check (into `maintain` for now a passed `leitwerk gate pilot-exit`), and nothing may be running. In `concept`, `ticket`, `fly` and `task` stop.
+- Respect the project phase of this checkout (`leitwerk phase`: `concept`, `develop` or `maintain`; not committed). Switching is a human decision: down is free, up needs the phase checks (concept check into `develop`, quality check into `maintain`), and nothing may be running. In `concept`, `ticket`, `fly` and `task` stop.
 - On `gate:decision` (exit code 5), the human chooses: `leitwerk decide --issue N defer` (merge with follow-up) or `leitwerk decide --issue N fix` (one targeted fix).
 
 ## Layout and Boundaries
@@ -56,7 +56,7 @@ On any contradiction: **stop immediately** (`HALT`) and open a `clarification` i
 - Use `leitwerk doctor`, `leitwerk bootstrap-skills`, `leitwerk build-containers` and `leitwerk upgrade`.
 - Run `leitwerk validate`, `leitwerk fitness`, `leitwerk selftest` and `leitwerk implementation-check --in-container`.
 - Capture every change with `leitwerk proposal new`. Then `proposal triage|accept|park|reject|list N`. Empty model: `leitwerk discover`.
-- Check `leitwerk debt` before `leitwerk gate pilot-exit`. Use `leitwerk task "description"` for fast-track fixes.
+- Check `leitwerk debt` before `leitwerk phase maintain`. Use `leitwerk task "description"` for fast-track fixes.
 
 ## References
 - Leitwerk guide: https://github.com/hgn/leitwerk

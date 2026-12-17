@@ -106,6 +106,13 @@ quality:
 The hash is the content hash of the element. When its text changes, the hash no longer matches
 and the element counts as unchecked again.
 
+Details of the first implementation (0.24.0): the hash is the first 16 hex digits of SHA-256 over
+the model of an HLR, REQ or glossary term as sorted compact JSON, or over the normalized text of
+an ADR file (LF line ends, no trailing space, no blank lines at the ends). Glossary terms are
+keyed `TERM:<term>`. The pseudo element `DISCOVERY` holds the git tree hash of `discovery/`. A
+third section `changes` (`PR-<number>: {checked: date}`) records the merged changes without REQ
+that a quality check has covered.
+
 ### Concept check (into `develop`)
 
 For each new or changed HLR, REQ, ADR and glossary term:
@@ -232,7 +239,7 @@ Each step is merged on its own with the full test suite green. Leitwerk goes to 
 2. **Phase model:** names, the phase in `local.toml`, switch rules, `concept` blocks
    implementation, review phase per pull request, upgrade migration, proposal gate without
    date, size limits removed, rule `05-project-phase.md` and templates rewritten.
-3. **Phase checks:** `phase-checks.yaml`, concept check with freeze, quality check with
+3. **Phase checks (0.24.0):** `phase-checks.yaml`, concept check with freeze, quality check with
    `quality` tickets, status and dashboard.
 4. **Command names:** `baseline freeze`, `baseline check`, `release check`, hints for old
    names, `reusable-release.yml`.
