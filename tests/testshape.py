@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from testproposal import FakeForge, fill_vision, git, invoke
+from testproposal import FakeForge, add_existing_hlr, fill_vision, git, invoke
 
 from leitwerk.adapters import ClaudeAdapter, InvocationSpec, claude_denied_tools
 from leitwerk.brief import (
@@ -754,6 +754,7 @@ def test_shape_failing_session_leaves_everything(
     [
         ("no-package", "has no change package, run triage first"),
         ("discover", "run `leitwerk discover --proposal 1` first"),
+        ("catch-up", "run `leitwerk discover --catch-up --proposal 1` first"),
         ("rejected", "already rejected"),
         ("accepted", "already accepted"),
         ("no-label", "has no `proposal` label"),
@@ -762,7 +763,9 @@ def test_shape_failing_session_leaves_everything(
 def test_shape_refuses_the_wrong_state(
     project: Path, forge: ShapeForge, monkeypatch: pytest.MonkeyPatch, setup: str, message: str
 ) -> None:
-    seed_proposal(forge, route="discover" if setup == "discover" else "shape")
+    seed_proposal(forge, route="discover" if setup in {"discover", "catch-up"} else "shape")
+    if setup == "catch-up":
+        add_existing_hlr(project)
     issue = forge.issues[1]
     if setup == "no-package":
         issue["comments"].clear()

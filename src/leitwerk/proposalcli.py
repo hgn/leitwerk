@@ -26,6 +26,7 @@ from leitwerk.proposal import (
     ProposalError,
     Touch,
     choose_route,
+    discover_command,
     find_overlaps,
     latest_package,
     package_comment,
@@ -201,7 +202,12 @@ def _post_package(
     if package.overlaps:
         typer.echo(f"Overlaps with {', '.join(package.overlaps)}.")
     if hint:
-        typer.echo("Next: " + ROUTE_HINTS[package.route].format(n=thread.number))
+        next_step = (
+            f"run `{discover_command(root, thread.number)}`"
+            if package.route == "discover"
+            else ROUTE_HINTS[package.route].format(n=thread.number)
+        )
+        typer.echo(f"Next: {next_step}")
 
 
 def run_triage(root: Path, number: int, *, dry_run: bool = False) -> None:
@@ -332,7 +338,8 @@ def proposal_accept(
             raise ProposalError(
                 f"proposal #{number} is parked on: {package.open_question or 'an open question'}"
             )
-        if package.hlr_drafts or package.non_goals:
+        changes_scope = bool(package.non_goals and {"vision", "hlr"}.intersection(package.levels))
+        if package.hlr_drafts or changes_scope:
             branch = write_hlr_drafts(root, thread, package)
             typer.echo(
                 f"Wrote {len(package.hlr_drafts)} HLR draft(s) to specs/hlr.yaml on {branch}."
@@ -427,24 +434,39 @@ def _interactive_command(cfg: RoleModelConfig, prompt: str) -> list[str]:
 
 
 def discover_prompt(*, proposal: int | None, catch_up: bool) -> str:
-    target = (
-        f"proposal #{proposal}. Read it with `gh issue view {proposal}`. Write the change "
-        f"package to a YAML file and post it with `leitwerk proposal package {proposal} "
-        "--file <file>`"
+    role = "Act as the `discoverer` role (.agents/roles/discoverer.md). "
+    issue = (
+        f"Read proposal #{proposal} with `gh issue view {proposal} --json title,body,comments`. "
         if proposal is not None
-        else "no proposal yet: ask the human for one sentence and open it with "
-        "`leitwerk proposal new --no-triage`"
-    )
-    start = (
-        "Catch-up mode: derive discovery/vision.md and discovery/events.yaml from the existing "
-        "specs/ and design notes first, mark every gap with an `[OPEN]` marker and ask only the "
-        "gaps. "
-        if catch_up
         else ""
     )
+    if catch_up:
+        retriage = (
+            f"After confirmation and validation, run `leitwerk proposal triage {proposal}`. "
+            if proposal is not None
+            else ""
+        )
+        return (
+            f"{role}{issue}Catch-up mode. Reconstruct discovery/vision.md and "
+            "discovery/events.yaml from the existing HLRs, requirements, glossary and design "
+            "notes. Keep existing discovery content where the sources support it. Use the "
+            "grilling and event-storming skills to fill gaps in the reconstruction. Only ask "
+            "about gaps the sources cannot settle, mark them [OPEN] or as event hotspots, and "
+            "ask the human to confirm the vision and event model before finishing. "
+            "Leave specs/hlr.yaml and specs/glossary.yaml unchanged, including when a skill "
+            "calls for glossary updates. Preserve the existing scope and leave HLR drafting "
+            "to the ordinary proposal workflow. Run `leitwerk validate` after every file "
+            f"you write. {retriage}"
+        )
+    target = (
+        f"{issue}Write the change package to a YAML file and post it with "
+        f"`leitwerk proposal package {proposal} --file <file>`. "
+        if proposal is not None
+        else "Ask the human for a one-sentence proposal and open it with "
+        "`leitwerk proposal new --no-triage`. "
+    )
     return (
-        "Act as the `discoverer` role (.agents/roles/discoverer.md) for "
-        f"{target}. {start}"
+        f"{role}{target}"
         "Run the `grilling` skill on discovery/vision.md until no `[OPEN]` marker is left and I "
         "confirm the shared understanding. Then run the `event-storming` skill and write "
         "discovery/events.yaml after every phase. Write each settled term to "

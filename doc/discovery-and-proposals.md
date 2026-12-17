@@ -163,7 +163,7 @@ The highest level touched and the size pick the path:
 
 | Package | Route |
 |---|---|
-| No vision yet (empty model) | `leitwerk discover`, then the Baseline 1 scope cut |
+| No vision yet (empty model) | `leitwerk discover --proposal N` for a new project, or `leitwerk discover --catch-up --proposal N` when HLRs already exist |
 | Vision or HLR touched, more than three REQs, or a new ADR | `leitwerk shape`, then baseline candidate |
 | Only REQ, `spec.md`, glossary or events | Baseline candidate directly |
 | Contract unchanged | Ticket or `leitwerk task`, right away |
@@ -262,9 +262,11 @@ and are not folded into the first one.
    package. The human accepts, edits or rejects them through `proposal accept`.
 6. **On as today:** `review-hlr`, specifier, `consistency-check`, `baseline freeze`.
 
-A project that already has HLRs without discovery runs `discover` once in catch-up mode: the
-vision and the model are derived from the existing HLRs, REQs and design notes, and only the
-gaps are asked.
+A project with existing HLRs and an empty vision runs `leitwerk discover --catch-up --proposal N`.
+The session reconstructs the vision and event model from the HLRs, REQs, glossary and design
+notes. The human answers questions about gaps and confirms the result. Catch-up preserves the
+existing scope, HLRs and glossary. After validation, it re-triages proposal N against the
+reconstructed model.
 
 ## Shape: a large proposal
 

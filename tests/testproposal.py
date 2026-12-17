@@ -156,6 +156,16 @@ def fill_vision(root: Path) -> None:
     path.write_text(path.read_text(encoding="utf-8").replace("[OPEN]", "Settled."), "utf-8")
 
 
+def add_existing_hlr(root: Path) -> None:
+    (root / "specs/hlr.yaml").write_text(
+        "hlr:\n"
+        "  - id: HLR-0001\n"
+        "    title: Compare baselines\n"
+        "    statement: Users can compare two baselines.\n",
+        encoding="utf-8",
+    )
+
+
 def invoke(root: Path, *args: str) -> Any:
     return runner.invoke(app, [*args, "--repo-root", str(root)])
 
@@ -391,15 +401,19 @@ def test_new_creates_labelled_issue_and_posts_a_package(
     assert "route baseline" in result.output
 
 
+@pytest.mark.parametrize("existing_hlr", [False, True])
 def test_new_on_an_empty_model_routes_to_discover(
-    project: Path, forge: FakeForge, monkeypatch: pytest.MonkeyPatch
+    project: Path, forge: FakeForge, monkeypatch: pytest.MonkeyPatch, existing_hlr: bool
 ) -> None:
+    if existing_hlr:
+        add_existing_hlr(project)
     fake_triage(monkeypatch, answer(levels=["vision"], touches=[]))
     result = invoke(project, "proposal", "new", "Offline tool that traces requirements")
     assert result.exit_code == 0, result.output
     package = parse_package(forge.issues[1]["comments"][0])
     assert package is not None and package.route == "discover"
-    assert "leitwerk discover --proposal 1" in result.output
+    flags = "--catch-up --proposal 1" if existing_hlr else "--proposal 1"
+    assert f"Next: run `leitwerk discover {flags}`" in result.output
 
 
 def test_new_from_copies_the_issue_and_retro_is_labelled(project: Path, forge: FakeForge) -> None:
@@ -499,11 +513,44 @@ def test_accept_without_contract_change_adds_only_accepted(project: Path, forge:
     forge.add(2, "Cache sources", ["proposal"])
     forge.issues[2]["comments"].append(
         package_comment(
-            "x", package(proposal=2, levels=["ticket"], touches={}, route="ticket", overlaps=[])
+            "x",
+            package(
+                proposal=2,
+                levels=["ticket"],
+                touches={},
+                route="ticket",
+                overlaps=[],
+                non_goals=["Do not change the cache format."],
+            ),
         )
     )
     assert invoke(project, "proposal", "accept", "2").exit_code == 0
     assert forge.issues[2]["labels"] == {"proposal", "accepted"}
+    assert not git(project, "branch", "--list", "proposal/2-*")
+
+
+@pytest.mark.parametrize("level", ["vision", "hlr"])
+def test_accept_writes_explicit_contract_non_goals_without_hlr_drafts(
+    project: Path, forge: FakeForge, level: str
+) -> None:
+    forge.add(2, "Update scope", ["proposal"])
+    forge.issues[2]["comments"].append(
+        package_comment(
+            "Scope change.",
+            package(
+                proposal=2,
+                levels=[level],
+                touches={},
+                route="shape",
+                non_goals=["No merge UI"],
+            ),
+        )
+    )
+    result = invoke(project, "proposal", "accept", "2")
+    assert result.exit_code == 0, result.output
+    assert forge.issues[2]["labels"] == {"proposal", "accepted", "baseline-next"}
+    hlr = yaml.safe_load(git(project, "show", "proposal/2-update-scope:specs/hlr.yaml"))
+    assert hlr["non_goals"] == ["No merge UI"]
 
 
 def test_accept_refuses_parked_and_package_less_proposals(project: Path, forge: FakeForge) -> None:
@@ -604,8 +651,39 @@ def test_discover_dry_run_builds_the_session_command(project: Path, spec: str, b
     result = invoke(project, "discover", "--proposal", "3", "--catch-up", "--dry-run")
     assert result.exit_code == 0, result.output
     assert result.output.startswith(f"DRY-RUN: {binary} ")
-    for word in ("grilling", "event-storming", "proposal #3", "Catch-up mode", "scope cut"):
+    for word in (
+        "grilling",
+        "event-storming",
+        "gh issue view 3 --json",
+        "Catch-up mode",
+        "discovery/vision.md",
+        "discovery/events.yaml",
+        "Only ask about gaps",
+        "confirm",
+        "Leave specs/hlr.yaml and specs/glossary.yaml unchanged",
+        "leitwerk proposal triage 3",
+    ):
         assert word in result.output
+    assert "Baseline 1" not in result.output
+    assert "4 to 8" not in result.output
+    assert "leitwerk proposal package" not in result.output
+
+
+def test_discover_greenfield_dry_run_keeps_the_scope_cut(project: Path) -> None:
+    result = invoke(project, "discover", "--proposal", "3", "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert "gh issue view 3 --json" in result.output
+    assert "Baseline 1 scope cut" in result.output
+    assert "draft 4 to 8 HLRs" in result.output
+    assert "leitwerk proposal package 3" in result.output
+
+
+def test_discover_can_catch_up_without_a_proposal(project: Path) -> None:
+    result = invoke(project, "discover", "--catch-up", "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert "Catch-up mode" in result.output
+    assert "leitwerk proposal new" not in result.output
+    assert "leitwerk proposal triage" not in result.output
 
 
 def test_discover_without_the_role_points_to_upgrade(project: Path) -> None:

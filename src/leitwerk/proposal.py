@@ -31,7 +31,6 @@ ROUTES: tuple[str, ...] = ("discover", "shape", "baseline", "ticket", "park")
 SHAPE_REQ_LIMIT = 3
 
 ROUTE_HINTS: dict[str, str] = {
-    "discover": "run `leitwerk discover --proposal {n}` (empty model: vision, events, glossary)",
     "shape": "large change: `leitwerk shape {n}` writes the brief, then the baseline candidate",
     "baseline": "baseline candidate: `leitwerk proposal accept {n}`, the specifier takes it",
     "ticket": "contract unchanged: `leitwerk proposal accept {n}`, then `leitwerk task`",
@@ -41,6 +40,17 @@ ROUTE_HINTS: dict[str, str] = {
 
 class ProposalError(RuntimeError):
     """A proposal command cannot continue; the message says what to do."""
+
+
+def discover_command(root: Path, number: int) -> str:
+    """Choose catch-up when the empty vision already has a contract to draw from."""
+    path = root / "specs/hlr.yaml"
+    try:
+        hlrs = HlrFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+    except (OSError, yaml.YAMLError, ValueError):
+        hlrs = HlrFile()
+    mode = " --catch-up" if hlrs.hlr else ""
+    return f"leitwerk discover{mode} --proposal {number}"
 
 
 class Touch(StrictModel):
