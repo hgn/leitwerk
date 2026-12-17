@@ -39,8 +39,9 @@ Order: `concept`, `develop`, `maintain`. Down is free. Up needs the check on the
 check into `develop`, the quality check into `maintain`, both from `concept`. No switch while work
 runs (`status:in-progress` or `status:in-review` issues, open `ticket/*` or `task/*` PRs). A
 check files findings as issues, opens a PR with `.leitwerk/phase-checks.yaml`: fix, merge, rerun.
-- Concept check: new or changed elements are audited, main-flow tests written, a changed
-  contract gets a new baseline. Contradictions and REQs without a test approach block.
+- Concept check: new or changed elements are audited, test cases derived as text (no test
+  code), a changed contract gets a new baseline. Contradictions and REQs without a test case
+  block.
 - Quality check: per built REQ a full review (skill `review-quality`), boundary tests, its
   `deferred` follow-ups closed or `accepted`. Findings become `quality` tickets: reviewed at
   `maintain` depth even in `develop`, they keep the pass. A ticket reviewed in `develop` takes the

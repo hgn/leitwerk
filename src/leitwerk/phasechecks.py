@@ -2,7 +2,7 @@
 
 Leitwerk writes the file and a pull request carries each change. Nobody edits it by hand.
 
-    concept:   per HLR, REQ, ADR and glossary term: content hash, check date, test ideas (REQ)
+    concept:   per HLR, REQ, ADR and glossary term: content hash, check date, test cases (REQ)
     quality:   per REQ: content hash and the date of its quality pass
     changes:   per merged pull request without a REQ that a quality check has covered
 
@@ -57,7 +57,10 @@ def _day(value: object) -> object:
 class ConceptEntry(StrictModel):
     hash: str = Field(min_length=1)
     checked: dt.date
-    ideas: list[str] = Field(default_factory=list)  # test ideas of a REQ, not written yet
+    # Test cases of a REQ, each one text "Given ..., when ..., then ...". No test code.
+    cases: list[str] = Field(default_factory=list)
+    # Older records (before 0.25.1) hold test ideas. Read, kept and treated like cases.
+    ideas: list[str] = Field(default_factory=list)
 
 
 class QualityEntry(StrictModel):
@@ -117,13 +120,14 @@ def _section(name: str, rows: list[tuple[str, str]]) -> list[str]:
 
 
 def render_phase_checks(checks: PhaseChecks) -> str:
-    """Deterministic text: sorted keys, one flow mapping per element, JSON strings for ideas."""
+    """Deterministic text: sorted keys, one flow mapping per element, JSON strings for cases."""
     concept = []
     for key, entry in checks.concept.items():
         flow = f"hash: {entry.hash}, checked: {entry.checked.isoformat()}"
-        if entry.ideas:
-            ideas = ", ".join(json.dumps(idea, ensure_ascii=False) for idea in entry.ideas)
-            flow += f", ideas: [{ideas}]"
+        for name, texts in (("cases", entry.cases), ("ideas", entry.ideas)):
+            if texts:
+                joined = ", ".join(json.dumps(text, ensure_ascii=False) for text in texts)
+                flow += f", {name}: [{joined}]"
         concept.append((key, flow))
     quality = [
         (key, f"hash: {entry.hash}, passed: {entry.passed.isoformat()}")
@@ -256,6 +260,24 @@ def seed_record(root: Path, *, quality_for: list[str] | None = None) -> PhaseChe
     for req_id in quality_for or []:
         grant_pass(checks, hashes, req_id)
     return checks
+
+
+def test_cases(checks: PhaseChecks, req_id: str) -> list[str]:
+    """The recorded test cases of a REQ (older test ideas count as cases)."""
+    entry = checks.concept.get(req_id)
+    return [] if entry is None else [*entry.cases, *entry.ideas]
+
+
+def test_cases_block(root: Path, req_ids: list[str]) -> str:
+    """Prompt text with the recorded test cases of these REQs; empty when there are none."""
+    try:
+        checks = load_phase_checks(root)
+    except PhaseChecksError:
+        return ""
+    lines: list[str] = []
+    for req_id in sorted(set(req_ids)):
+        lines.extend(f"- {req_id}: {case}" for case in test_cases(checks, req_id))
+    return "\n".join(lines)
 
 
 def record_ticket_phase(

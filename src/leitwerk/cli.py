@@ -145,7 +145,7 @@ from leitwerk.phase import (
     reviewer_phase_prompt,
     set_phase,
 )
-from leitwerk.phasechecks import record_rel, record_ticket_phase
+from leitwerk.phasechecks import record_rel, record_ticket_phase, test_cases_block
 from leitwerk.phasesummary import summary_lines
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
@@ -1443,6 +1443,17 @@ def _salvage_notes(role: str, exc: AgentStoppedError, branch: str) -> str:
     return "\n".join(lines)
 
 
+def _recorded_cases_text(root: Path, req_ids: list[str]) -> str:
+    """The test cases the concept check recorded for these REQs, as mandatory prompt input."""
+    block = test_cases_block(root, req_ids)
+    if not block:
+        return ""
+    return (
+        "\n\nRecorded test cases (mandatory: every case needs a test that covers it, tagged "
+        f"with its REQ ID. You may add more):\n{block}"
+    )
+
+
 def _execute_role(
     root: Path,
     role: str,
@@ -2411,7 +2422,8 @@ def _ticket_steps(
                     "component-test-author",
                     "Write black-box component tests from specs/ and the acceptance criteria "
                     "below. Tag every test with its exact requirement ID.\n\n"
-                    f"{issue_context}\n\nRequirement IDs: {', '.join(req_ids) or 'none named'}",
+                    f"{issue_context}\n\nRequirement IDs: {', '.join(req_ids) or 'none named'}"
+                    f"{_recorded_cases_text(root, req_ids)}",
                     skill="write-component-tests",
                     issue=issue,
                 )
