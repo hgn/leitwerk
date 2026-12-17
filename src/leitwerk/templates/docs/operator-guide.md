@@ -65,7 +65,7 @@ the touched IDs, the route and the overlaps with other open proposals.
 
 | Route | Meaning | Next step |
 |---|---|---|
-| `discover` | `discovery/vision.md` is still all `[OPEN]`: the model is empty | `leitwerk discover --proposal N` |
+| `discover` | `discovery/vision.md` is still all `[OPEN]` | `leitwerk discover --proposal N` for a new project, or `leitwerk discover --catch-up --proposal N` when HLRs already exist |
 | `shape` | Vision, HLR or ADR touched, or more than three REQs | `leitwerk shape N`, then the baseline candidate |
 | `baseline` | Only REQ, `spec.md`, glossary or events | Candidate for the next freeze |
 | `ticket` | The contract stays the same | `leitwerk task` after `accept` |
@@ -74,15 +74,21 @@ the touched IDs, the route and the overlaps with other open proposals.
 - `leitwerk proposal accept N` is the human's command. It adds the label `accepted`, and
   `baseline-next` when the package touches the contract. HLR drafts of the package are written
   verbatim to `specs/hlr.yaml` on the branch `proposal/N-slug` as a commit of the local Git
-  user with `Proposal: #N`. Review and merge that branch like any other.
+  user with `Proposal: #N`. A package's non-goals also go in `specs/hlr.yaml` if it includes
+  HLR drafts or changes at the vision or HLR level. Ticket non-goals stay in the change
+  package.
+  Review and merge that branch like any other.
 - `leitwerk proposal park N --question "..."` and `reject N --reason "..."` need the text.
 - `leitwerk proposal list` shows the proposals by state and route.
 - `leitwerk proposal new --from N` turns a clarification, defect or fast-track issue into a
   proposal. `--retro` records a change that was already made.
-- `leitwerk discover` runs the interactive session for an empty model: grill the vision in
-  rounds, lean event storming, glossary, the Baseline 1 scope cut and HLR drafts in the
-  package. `--catch-up` derives vision and model from existing `specs/` first. Side ideas
-  become proposals of their own.
+- `leitwerk discover` guides a new project through vision, event storming, glossary, the
+  Baseline 1 scope cut and HLR drafts in the package. Side ideas become proposals of
+  their own.
+- `leitwerk discover --catch-up --proposal N` reconstructs the vision and event model from
+  existing specs and design notes. The session asks about gaps, confirms the model with the
+  human and keeps the existing scope, HLRs and glossary. After validation it re-triages
+  proposal N.
 - `leitwerk shape N` runs the interactive session that turns a large proposal into a brief,
   `discovery/initiatives/<slug>.md`: frame, placement, impact, 2 to 5 slices, a cost range and
   exactly one recommendation (go, go with slice 1, spike first, more discovery, park, no). It

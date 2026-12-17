@@ -28,6 +28,7 @@ from leitwerk.proposal import (
     ProposalError,
     add_branch_worktree,
     branch_name,
+    discover_command,
     latest_package,
     proposal_state,
     slugify,
@@ -75,7 +76,7 @@ def shape_prompt(*, number: int, brief_rel: str, branch: str, dry_run: bool) -> 
     )
     return (
         f"Act as the `discoverer` role (.agents/roles/discoverer.md) for proposal #{number}. "
-        f"Read it with `gh issue view {number}`. Run the `shape` skill "
+        f"Read it with `gh issue view {number} --json title,body,comments`. Run the `shape` skill "
         "(.agents/skills/shape/SKILL.md) from intake to recommendation, with the `grilling` "
         "skill for every round. When an external fact carries the placement or the cost, run "
         '`leitwerk research "<question>"` and cite the file. Never edit specs/hlr.yaml, '
@@ -132,8 +133,8 @@ def _run_shape(root: Path, number: int, *, dry_run: bool) -> None:
         raise ProposalError(f"proposal #{number} has no change package, run triage first")
     if package.route == "discover":
         raise ProposalError(
-            f"proposal #{number} touches an empty model, run `leitwerk discover --proposal "
-            f"{number}` first"
+            f"proposal #{number} touches an empty model, "
+            f"run `{discover_command(root, number)}` first"
         )
     if package.route != "shape":
         typer.echo(
