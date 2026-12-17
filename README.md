@@ -27,6 +27,10 @@ Every idea enters as a **proposal** (1). Triage reads it against the vision, the
 
 The design behind stages 1 and 2 is in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
+The project phases are being reworked: `concept`, `develop` and `maintain` replace `pilot` and `maintain`, with one command to switch and a check on the way up. Why, how to switch and what changes is in [doc/project-phases.md](doc/project-phases.md).
+
+![Project phases concept, develop and maintain: moving down is free, moving up needs the concept check and the quality check](assets/leitwerk-project-phases.svg)
+
 ---
 
 ## 1. Getting Started: Two Entry Paths
@@ -628,6 +632,8 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 ![In-place Pull Request Run Summary showing approval alert, KPI summary bar, pipeline timeline, and changed files](assets/pr-run-summary.png)
 
 ### Project Phases: pilot and maintain
+
+This model is being replaced by `concept`, `develop` and `maintain`, see [doc/project-phases.md](doc/project-phases.md).
 
 **Why phases exist.** In the first weeks of a project the architecture is not settled. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So a project has a phase, and the phase sets how deep the review goes.
 
