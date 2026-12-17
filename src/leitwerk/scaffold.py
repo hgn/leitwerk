@@ -79,14 +79,31 @@ RETIRED_MANAGED_FILES = (
 )
 
 
+def _retired_skill_names(prev_hashes: dict[str, str], shipped: set[str]) -> frozenset[str]:
+    """Skills that an earlier release wrote (manifest) or renamed and that no template ships."""
+    names = {
+        rel.split("/")[2]
+        for rel in [*prev_hashes, *RETIRED_MANAGED_FILES]
+        if rel.startswith(".agents/skills/") and rel.count("/") >= 3
+    }
+    return frozenset(n for n in names if f".agents/skills/{n}/SKILL.md" not in shipped)
+
+
 def _retire_managed_files(
     root: Path,
     prev_hashes: dict[str, str],
     new_hashes: dict[str, str],
     force: bool,
     report: ScaffoldReport,
+    shipped: set[str],
 ) -> None:
-    for rel in RETIRED_MANAGED_FILES:
+    retired = sorted(
+        {rel for rel in prev_hashes if rel.startswith(".agents/skills/")}
+        | set(RETIRED_MANAGED_FILES)
+    )
+    for rel in retired:
+        if rel in shipped:
+            continue
         path = root / rel
         if not path.is_file():
             new_hashes.pop(rel, None)
@@ -540,6 +557,7 @@ def _upgrade_markdown(
     force: bool,
     adopt_extra_lines: bool,
     report: ScaffoldReport,
+    retired_skills: frozenset[str] = frozenset(),
 ) -> bytes | None:
     """The bytes to write for a managed Markdown file, or None when it must stay as it is.
 
@@ -561,12 +579,18 @@ def _upgrade_markdown(
 
     if rel_dst.startswith(".agents/roles/") and (force or not is_clean(cur_text)):
         # Under --force the body is replaced anyway, so extra list entries must move first.
-        migrated = migrate_role_card(cur_text, new_text, strict=not force)
+        migrated = migrate_role_card(
+            cur_text, new_text, strict=not force, retired_skills=retired_skills
+        )
         if migrated is not None:
             cur_text = migrated[0]
-            moved = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(migrated[1].items()))
-            report.notes.append(f"{rel_dst}: moved extra entries into project keys ({moved}).")
-        elif migrate_role_card(cur_text, new_text, strict=False) is not None:
+            if migrated[1]:
+                moved = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(migrated[1].items()))
+                report.notes.append(f"{rel_dst}: moved extra entries into project keys ({moved}).")
+            if migrated[2]:
+                gone = ", ".join(migrated[2])
+                report.notes.append(f"{rel_dst}: dropped retired skills ({gone}).")
+        elif migrate_role_card(cur_text, new_text, strict=False, retired_skills=retired_skills):
             report.notes.append(
                 f"{rel_dst}: has extra list entries and other changes. `--force` replaces the "
                 "card and keeps the extra entries in the project keys."
@@ -646,7 +670,10 @@ def upgrade_project(
     report = ScaffoldReport()
     new_hashes: dict[str, str] = dict(prev_hashes)
 
-    for src, rel_dst in _collect_managed_templates():
+    templates = list(_collect_managed_templates())
+    shipped = {rel for _, rel in templates}
+    retired_skills = _retired_skill_names(prev_hashes, shipped)
+    for src, rel_dst in templates:
         data = _render_template(src, tokens)
         new_sha = _managed_hash(rel_dst, data)
         dst = root / rel_dst
@@ -662,7 +689,14 @@ def upgrade_project(
 
         if rel_dst.endswith(".md"):
             merged = _upgrade_markdown(
-                rel_dst, data, dst, prev_hashes.get(rel_dst), force, adopt_extra_lines, report
+                rel_dst,
+                data,
+                dst,
+                prev_hashes.get(rel_dst),
+                force,
+                adopt_extra_lines,
+                report,
+                retired_skills,
             )
             if merged is None:
                 continue
@@ -728,7 +762,7 @@ def upgrade_project(
             "(maker:model@effort/harness); both files are project-owned and left as they are."
         )
 
-    _retire_managed_files(root, prev_hashes, new_hashes, force, report)
+    _retire_managed_files(root, prev_hashes, new_hashes, force, report, shipped)
 
     old_phase = legacy_phase(root)
     if (factory_state_dir(root) / "config/budgets.toml").is_file():

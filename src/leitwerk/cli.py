@@ -3321,8 +3321,7 @@ def fitness(
             typer.echo(f"VIOLATION: {v.format_line()}", err=True)
         if report.ok:
             typer.echo(
-                f"OK: fitness checks passed ({report.checked_files} files checked, "
-                f"max lines={report.max_observed_lines}, 0 violations)."
+                f"OK: fitness checks passed ({report.checked_files} files checked, 0 violations)."
             )
     if not report.ok:
         raise typer.Exit(code=1)

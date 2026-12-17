@@ -1653,6 +1653,7 @@ def test_fitness_has_no_file_size_check(demo_project: Path, phase: str, lines: i
     result = runner.invoke(cli_app, args)
     assert result.exit_code == 0, result.output
     assert "WARNING" not in result.stderr and "size" not in result.stderr
+    assert "max lines" not in result.output
     payload = json.loads(runner.invoke(cli_app, [*args, "--json"]).stdout)
     assert payload["ok"] is True
     assert "warnings" not in payload
@@ -5886,6 +5887,49 @@ def test_upgrade_migrates_extra_list_entries_into_project_keys(demo_project: Pat
     assert "project_skills: [rust-idioms]" in text
     loaded = load_role_cards(demo_project)["implementer"]
     assert "docs" in loaded.mount_ro and "rust-idioms" in loaded.skills
+
+
+def _card_with_old_skill(project: Path, *, modify_skill: bool) -> Path:
+    """A reviewer card naming a skill that an earlier release shipped and this one does not."""
+    card = _block_card(project, "reviewer")
+    old = card.read_text("utf-8")
+    assert "token-efficiency]" in old
+    card.write_text(
+        old.replace("token-efficiency]", "token-efficiency, old-skill, my-extra]"),
+        encoding="utf-8",
+    )
+    skill = project / ".agents/skills/old-skill/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("old\n", encoding="utf-8")
+    manifest_path = project / ".leitwerk/managed-files.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"][".agents/roles/reviewer.md"] = "0" * 64
+    import hashlib
+
+    manifest["files"][".agents/skills/old-skill/SKILL.md"] = hashlib.sha256(b"old\n").hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    if modify_skill:
+        skill.write_text("edited\n", encoding="utf-8")
+    return card
+
+
+def test_upgrade_drops_a_retired_skill_from_the_card_and_removes_it(demo_project: Path) -> None:
+    card = _card_with_old_skill(demo_project, modify_skill=False)
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    text = card.read_text("utf-8")
+    assert "old-skill, " not in text and "[old-skill" not in text
+    assert "project_skills: [my-extra]" in text
+    assert not (demo_project / ".agents/skills/old-skill").exists()
+    assert any("dropped retired skills (old-skill)" in n for n in up.notes)
+    assert any("Removed .agents/skills/old-skill/SKILL.md" in n for n in up.notes)
+
+
+def test_upgrade_keeps_a_modified_retired_skill_with_a_warning(demo_project: Path) -> None:
+    card = _card_with_old_skill(demo_project, modify_skill=True)
+    up = upgrade_project(demo_project, leitwerk_ref="v0.1.0")
+    assert "project_skills: [my-extra]" in card.read_text("utf-8")
+    assert (demo_project / ".agents/skills/old-skill/SKILL.md").read_text("utf-8") == "edited\n"
+    assert any("Kept .agents/skills/old-skill/SKILL.md: it was modified" in n for n in up.notes)
 
 
 def test_upgrade_reports_and_adopts_extra_agents_layout_lines(demo_project: Path) -> None:
