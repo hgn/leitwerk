@@ -109,7 +109,7 @@ Both fields are optional and `leitwerk validate` resolves them: `VIS-G<n>` again
 anchors in `vision.md` (a list item `- VIS-G1: ...` under Goals), `INIT-<slug>` against
 `discovery/initiatives/<slug>.md`, `CMD-` and `EVT-` against `events.yaml`. `PROP-<n>` is checked
 by format only, because validation stays offline. The entry gate asks for `source` on every HLR
-that is new in the baseline: a warning in `pilot`, an error in `maintain`. `domain_ref` stays a
+that is new in the baseline: a warning in `concept` and `develop`, an error in `maintain`. `domain_ref` stays a
 hint. `proposal accept` writes `source: [PROP-N]` into the HLR drafts, next to the origins the
 draft names.
 
@@ -212,11 +212,10 @@ the person who set it); a later removal ends it. Otherwise the check fails. This
 humans too. A diff that changes only `specs/baseline.lock.json` touches no contract file and
 passes.
 
-`[discovery] proposal_gate` is `warn` or `enforce`. `init` and `upgrade` store the day in
-`proposal_gate_since`; `warn` reports the problem for two weeks from that day and then fails,
-`enforce` fails at once, and the `maintain` phase always fails. The mode is read from the base
-branch, so a PR cannot loosen its own gate. The workflow also runs on `edited`, so adding the
-line to the PR body is enough.
+The gate always fails. There is no warning period, no date and no mode, and the phase does not
+matter. The old keys `proposal_gate` and `proposal_gate_since` of `[discovery]` are ignored, and
+`leitwerk upgrade` removes them. The workflow also runs on `edited`, so adding the line to the PR
+body is enough.
 
 The check runs at merge, not at write. Work on a proposal happens on its own branch
 (`proposal/<N>-<slug>`), and discovery may write the glossary or `events.yaml` there while the
@@ -319,7 +318,7 @@ Author ≠ verifier holds here too: whoever runs the discovery does not audit it
 
 `leitwerk gate entry` gains a discovery check:
 
-| Condition | `pilot` | `maintain` |
+| Condition | `concept`, `develop` | `maintain` |
 |---|---|---|
 | `vision.md` has no `[OPEN]` | warning | error |
 | No open hotspot touches an HLR in scope | warning | error |
@@ -329,7 +328,7 @@ Author ≠ verifier holds here too: whoever runs the discovery does not audit it
 An open hotspot touches an HLR when its question or resolution names the HLR ID, or when one
 of its refs is the `domain_ref` of a REQ derived from that HLR. A new HLR is one that the last
 committed baseline did not have. The proposal trace is not part of this table: `pr-gate`
-checks it per PR (see Enforcement), warning for two weeks and then failing.
+checks it per PR (see Enforcement), and it always fails.
 `leitwerk status` and the dashboard show the same numbers: open proposals by route, parked
 proposals (and those a model change affects: a named hotspot is resolved now, or a glossary term
 the package adds exists now), open hotspots, `[OPEN]` markers in the vision, HLRs without
@@ -367,7 +366,7 @@ Result: the concept works for an empty project, and the first proposal is just t
 
 ### B: new features in a running project
 
-The project is in `pilot`, Baseline 4 is frozen, Baseline 5 is being specified.
+The project is in `develop`, Baseline 4 is frozen, Baseline 5 is being specified.
 
 **B1, a large feature.** `proposal new "Compare two baselines and show what changed"`. Triage
 finds a new user capability under an existing goal: one new HLR, about four REQs, a CLI section
@@ -383,10 +382,10 @@ with the touched IDs; without it overlaps surface only as merge conflicts in `sp
 
 **B3, a small behavior change.** "Show the coverage percentage in the window title". Triage:
 a REQ change under the existing GUI HLR, nothing above. Route: baseline candidate directly, no
-shape. In `pilot` a minor freeze takes minutes.
+shape. In `develop` a minor freeze takes minutes.
 
 **B4, contract-neutral.** "Cache the parsed sources so a second run is faster". Triage: no
-behavior in the contract changes (no performance REQ exists in `pilot`). Route: ticket at once.
+behavior in the contract changes (no performance REQ exists in `develop`). Route: ticket at once.
 The human did not have to decide that it was "only a ticket".
 
 **B5, a contradiction during a ticket.** The implementer halts: two REQs contradict each other.
@@ -427,8 +426,8 @@ and every contract change has a recorded origin.
 Each with the recommendation.
 
 1. **Proposal gate for every contract change, checked in `pr-gate`?** Yes, for `specs/` and
-   `vision.md`; not for defects and contract-neutral work. Introduce as a warning in `pilot`,
-   an error after two weeks.
+   `vision.md`; not for defects and contract-neutral work. It always fails: there is no
+   warning period.
 2. **Inbox: GitHub issue or file under `discovery/proposals/`?** Issue, because it can be
    captured anywhere and project state belongs in GitHub.
 3. **Grilling in rounds or one question at a time?** Rounds over the frontier as the default;
