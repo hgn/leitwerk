@@ -23,11 +23,11 @@ At the same time, simply letting coding agents run unattended fails in predictab
 
 ![Leitwerk phases: propose, discover, specify, freeze, slice, build, release, with the project phase moving from concept to maintain](assets/leitwerk-phases.svg)
 
-Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project is in one of three phases, `concept`, `develop` or `maintain` through the pilot exit gate.
+Every idea enters as a **proposal** (1). Triage reads it against the vision, the event model and the specs and turns it into a change package: one draft per level it touches. A project with nothing yet goes through **discovery** (2) first: vision, a lean event storming, the domain glossary and a Baseline 1 scope cut. Large proposals are shaped into slices with a cost range and one recommendation. The human writes the **specification** (3) from there and **freezes** it as a baseline (4). Frozen specs are **sliced** into tickets and blind tests (5), **built** test-first with independent review (6) and **released** through hidden acceptance tests (7). Anything new that comes up on the way (an idea, a clarification, a gap in the spec) goes back through a proposal; a proposal that leaves the contract unchanged goes straight to a ticket. Underneath, the project is in one of three phases, `concept`, `develop` or `maintain`, and moving up needs a phase check.
 
 The design behind stages 1 and 2 is in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
-The project phases `concept`, `develop` and `maintain` replace `pilot` and `maintain` (since 0.23.0), with one command to switch. The phase checks on the way up arrive in the next release; until then the quality check into `maintain` is `leitwerk gate pilot-exit`. Why, how to switch and what changes is in [doc/project-phases.md](doc/project-phases.md).
+The project phases `concept`, `develop` and `maintain` replace `pilot` and `maintain` (since 0.23.0), with one command to switch. Moving up needs the concept check or the quality check (since 0.24.0). Why, how to switch and what changes is in [doc/project-phases.md](doc/project-phases.md).
 
 ![Project phases concept, develop and maintain: moving down is free, moving up needs the concept check and the quality check](assets/leitwerk-project-phases.svg)
 
@@ -619,7 +619,7 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ### Project Phases: concept, develop and maintain
 
-The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.23.0 does.
+The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.24.0 does.
 
 **Why phases exist.** A project does not do the same thing all the time. It designs the product, builds features as fast as it can, and changes a product that people rely on. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So the project has a phase, and the phase sets how deep the review goes.
 
@@ -644,14 +644,38 @@ The design is in [doc/project-phases.md](doc/project-phases.md). This part descr
 
 **Switching.** `leitwerk phase [concept|develop|maintain]` shows or switches the phase. The phases are ordered `concept`, `develop`, `maintain`. Moving down is always free. Moving up needs the check on the way. `leitwerk phase pilot` stops and names `develop`. `leitwerk phase` refuses to switch while work is running: an issue is `status:in-progress` or `status:in-review`, or a `ticket/*` or `task/*` pull request is open (in work mode `individual` only your own). It lists each item, there is no force flag, and without GitHub access it refuses too.
 
-**The phase checks arrive in the next release.** Until then, `concept` to `develop` and `concept` to `maintain` are allowed with a warning, and `develop` to `maintain` needs the quality check in its current form, the pilot exit gate. It is enforced by `leitwerk gate pilot-exit`, and there is no bypass flag. The gate works in this order:
+**The phase checks (since 0.24.0).** Moving up needs a check, and both checks look only at what changed since they last passed. Their record is `.leitwerk/phase-checks.yaml`: Leitwerk writes it, a pull request carries each change, and nobody edits it by hand. `leitwerk phase <target>` runs the check, files its findings as issues, opens a pull request with the record and stops:
 
-1. All feature slices (`type:slice`) must be closed. No issue may be labeled `deferred`: each one is closed, or a human relabels it `accepted` to accept the risk. Accepted issues are listed in the report.
-2. The reviewer runs one big full review of the current `main` with the skill `review-pilot-exit`: the whole codebase against all `HLR-*` and `REQ-*`, the acceptance criteria of all closed slices, the spec examples, `tests/component` and `tests/scenarios`, the architecture fitness checks, and robustness on exotic input. It uses the `maintain` depth.
-3. Each blocker becomes its own issue `[DEFECT] Pilot exit: <finding id>`. Majors and minors go into one issue `[DEFECT] Pilot exit follow-ups`. Both carry the label `pilot-exit`.
-4. The result is recorded as a comment on the issue `[GATE] Pilot exit review`, with a marker line (`<!-- leitwerk:pilot-exit sha=<sha> verdict=ok|changes_requested -->`).
+```text
+Concept check: 2 findings (#301, #302), record in PR #303.
+Fix the findings (#301, #302), merge PR #303, then run `leitwerk phase develop` again.
+```
 
-The command exits with `0` only if the preconditions hold and the verdict is `ok`. `leitwerk phase maintain` then checks again: the preconditions still hold, and the latest marker says `ok` for the current `origin/main`. Any later commit on `main` makes the review stale, and the gate has to run again. After a switch down, the next switch to `maintain` needs a fresh gate on the then current `main`: an old `ok` marker is for an older SHA and does not count.
+Run the same command again until it switches. When nothing changed since the last pass, the check passes at once and calls no agent, so going down and up again costs nothing. The check runs in a scratch checkout of `origin/main`, so the contract must be merged first. There is no bypass flag.
+
+| Switch | Needs |
+| :--- | :--- |
+| down (`maintain` to `develop` or `concept`, `develop` to `concept`) | nothing |
+| `concept` to `develop` | the concept check |
+| `develop` to `maintain` | the quality check |
+| `concept` to `maintain` | both, concept first |
+
+*The concept check.* For each new or changed HLR, REQ, ADR and glossary term (content hash in the record): the spec-auditor (skill `consistency-check`) checks it against the rest of the contract, and the discovery-auditor (skill `audit-discovery`) checks `discovery/` when it changed. The component-test-author writes main-flow tests for the changed REQs and returns test ideas it did not write, which are stored per REQ in the record. When the contract differs from the last `specs/baseline.lock.json`, a new baseline is frozen with the entry gate logic: `--baseline NAME` names it, without the option the last number of the current lock name is raised (`baseline-4.5` becomes `baseline-4.6`) and printed. Contradictions and REQs without any test approach become issues labeled `concept-check`. Other findings are listed in the pull request `phase: concept check`, which also carries the record, the new tests and the lock. The tests fail until the REQ is built, so CI of that pull request must allow it. The next run switches when the record on your checkout covers all elements and no `concept-check` issue is open.
+
+*The quality check.* The scope is every built REQ (all its slices done) without a valid quality pass, and every change merged after a review in `develop` that names no REQ. The second part is a heuristic: the newest 100 merged pull requests whose `leitwerk/review` status says "phase develop", whose text and closing issue carry no REQ ID, and that an earlier check did not cover (`changes` in the record). Per REQ the reviewer reviews at full depth with the skill `review-quality`, the component-test-author adds boundary and error tests, and the `deferred` follow-ups of the REQ must be closed or labeled `accepted` (a REQ that waits for one is not reviewed yet). Each blocker and major finding becomes a fix ticket labeled `quality`, minor findings are listed. A REQ gets its pass as soon as its review produced no ticket, and progress is saved even when a run stops on a quota pause. A REQ that waits for an open `quality` ticket is not reviewed again. Unbuilt REQs do not block: they get their pass when they are merged in `maintain`. The record goes into the pull request `phase: quality check`.
+
+*Keeping and losing the pass.* A `quality` ticket is reviewed at `maintain` depth even in `develop` and keeps the pass of its REQs. A ticket reviewed in `develop` takes the pass from the REQs it names, a ticket reviewed in `maintain` gives it. The ticket branch carries this bookkeeping in its own pull request (`.leitwerk/phase-checks.yaml` is part of the ticket commit). A text change of a REQ voids its pass through its content hash.
+
+`leitwerk phase` without an argument shows what each switch needs and what runs, without calling an agent:
+
+```text
+Project phase: develop (this checkout, review rounds: 2)
+To concept:  free
+To maintain: quality check open for 156 REQs, 3 changes without REQ
+Running:     none
+```
+
+Without GitHub it says `unknown (GitHub not reachable)`. `leitwerk status` marks each built REQ `[done ✓]` or `[done ○]`, and the dashboard has the tile "Quality pass: N/M REQs" and the same marks on the traceability tab. `leitwerk gate pilot-exit` and the pilot exit tracking issue are gone: the command stops with `replaced: run leitwerk phase maintain` and exit code 2.
 
 **Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then runs `leitwerk decide --issue N defer` (merge with a follow-up, only if no blocker concerns a missing acceptance criterion: the blockers go into a `deferred` issue and a confirmation review runs that does not report them again) or `leitwerk decide --issue N fix` (one targeted fix of the listed blockers followed by one more review; `gate:decision` is set again if blockers remain). In phase `maintain`, deferring blockers is refused. When the trusted gate marker lists no blockers, either action releases the gate and runs a confirmation review for manual merge. The blockers travel in a hidden marker in the `gate:decision` comment, and only comments from the owner, members and collaborators count. Exit codes of `decide`: `0` done, `1` the reviewer still requests changes, `5` `gate:decision` set again, `3` and `4` quota and auth pauses. `leitwerk fly` prints one reason line per non-zero slice.
 
@@ -659,13 +683,12 @@ The command exits with `0` only if the preconditions hold and the verdict is `ok
 
 ```text
 leitwerk init              # new project starts in concept
-leitwerk phase develop     # the concept is ready: start building
+leitwerk phase develop     # the concept check: fix findings, merge its PR, run again
 leitwerk ticket --issue N  # slices, light reviews, deferred follow-ups, gate:decision if needed
-leitwerk gate pilot-exit   # all slices closed, deferred cleared, big full review of main
-leitwerk phase maintain    # human decision, only after the gate passed
+leitwerk phase maintain    # the quality check: findings become quality tickets, fix, merge, run again
 ```
 
-The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in `leitwerk status` ("Project phase: develop (this checkout)"), and as a tile in the dashboard with the other two phases in small type below. The progress bar of `leitwerk status` is called "Progress n/5". `leitwerk upgrade` moves `[phase] current` from `budgets.toml` into `.leitwerk/local.toml` of the checkout that runs it (`pilot` becomes `develop`), renames `pilot_review_rounds` to `develop_review_rounds` and removes `proposal_gate` and `proposal_gate_since`. Other checkouts have no phase until someone runs `leitwerk phase <name>` there.
+The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in `leitwerk status` ("Project phase: develop (this checkout)"), and as a tile in the dashboard with the other two phases in small type below. The progress bar of `leitwerk status` is called "Progress n/5". `leitwerk upgrade` moves `[phase] current` from `budgets.toml` into `.leitwerk/local.toml` of the checkout that runs it (`pilot` becomes `develop`), renames `pilot_review_rounds` to `develop_review_rounds` and removes `proposal_gate` and `proposal_gate_since`. It also creates `.leitwerk/phase-checks.yaml` (every current element counts as concept checked; a project that was in `maintain` gets a quality pass for every built REQ, which needs GitHub, one that was in `pilot` or `develop` gets none) and removes the renamed skill `review-pilot-exit` when it is unmodified. Other checkouts have no phase until someone runs `leitwerk phase <name>` there.
 
 ---
 

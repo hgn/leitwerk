@@ -8,6 +8,18 @@
     "kind": { "enum": ["handoff", "clarification"] },
     "summary": { "type": "string", "minLength": 5 },
     "req_ids": { "type": "array", "items": { "type": "string" } },
-    "changed_files": { "type": "array", "items": { "type": "string" } }
+    "changed_files": { "type": "array", "items": { "type": "string" } },
+    "test_ideas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["req_id", "ideas"],
+        "additionalProperties": false,
+        "properties": {
+          "req_id": { "type": "string" },
+          "ideas": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
   }
 }

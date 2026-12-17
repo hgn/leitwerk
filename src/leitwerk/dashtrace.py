@@ -58,6 +58,17 @@ def _plain_title(item: TicketStatus) -> str:
     return _TAG_RE.sub("", title_of(item))
 
 
+def _quality_mark(req: ReqStatus, y: float) -> str:
+    """Check mark (quality pass) or open circle at the right end of a built REQ."""
+    if not req.quality:
+        return ""
+    mark, label = ("\u2713", "quality pass") if req.quality == "pass" else ("\u25cb", "no pass yet")
+    return (
+        f'<text x="{REQ_X + REQ_W - 14}" y="{y + 16:.1f}" class="nt sm"><title>{label}</title>'
+        f"{mark}</text>"
+    )
+
+
 def _effective_reqs(snap: ProjectSnapshot, item: TicketStatus) -> tuple[str, ...]:
     """A follow-up without requirement ids inherits those of its slice."""
     if item.req_ids or not item.parent:
@@ -227,7 +238,8 @@ def _block_svg(
                 f'<text x="{REQ_X + 9}" y="{y + 16:.1f}" class="nid sm">{esc(r.req_id)}</text>'
                 f"{svg_icon(url, REQ_X + 66, y + 5, r.req_id)}"
                 f'<text x="{REQ_X + 86}" y="{y + 16:.1f}" class="nt sm">'
-                f"{esc(truncate(r.title, REQ_W - 96, 11.5, False))}</text>",
+                f"{esc(truncate(r.title, REQ_W - 96 - (16 if r.quality else 0), 11.5, False))}"
+                f"</text>{_quality_mark(r, y)}",
                 " c-req" if mine else " c-req nowork",
             )
         )

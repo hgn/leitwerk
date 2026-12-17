@@ -121,7 +121,6 @@ def test_closed_and_blocked_is_shown_as_blocked(
     issues = [_issue(1, ("type:slice", "status:blocked"), "closed"), _issue(2, ("type:slice",))]
     rest = fake_github_data(issues)
     monkeypatch.setattr("leitwerk.status.fetch_github", lambda _r: rest)
-    monkeypatch.setattr("leitwerk.status.gate_state_lines", lambda _r: [])
     snap = collect_project_snapshot(demo_project, include_github=True, strict=True)
     first = next(t for t in snap.tickets if t.number == "1")
     assert first.closed and state_of(first) == "blocked"
@@ -136,7 +135,6 @@ def test_tickets_without_runs_are_listed(
 ) -> None:
     rest = fake_github_data([_issue(7, ("type:slice",))])
     monkeypatch.setattr("leitwerk.status.fetch_github", lambda _r: rest)
-    monkeypatch.setattr("leitwerk.status.gate_state_lines", lambda _r: [])
     snap = collect_project_snapshot(demo_project, include_github=True, strict=True)
     doc = render_dashboard_html(snap)
     assert re.search(r'<span class="num">#7</span>.*?no runs recorded', doc, re.S)

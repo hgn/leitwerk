@@ -129,6 +129,16 @@ def _rewrite_section(text: str, pattern: re.Pattern[str], rewrite: Callable[[str
     return text[: section.start()] + rewrite(section.group(0)) + text[section.end() :]
 
 
+def legacy_phase(repo_root: Path) -> str | None:
+    """The phase an un-migrated budgets.toml names (`pilot` is `develop`), else None."""
+    path = factory_state_dir(repo_root) / "config/budgets.toml"
+    if not path.is_file():
+        return None
+    section = _PHASE_SECTION.search(path.read_text(encoding="utf-8"))
+    found = _CURRENT_LINE.search(section.group(0)) if section else None
+    return RENAMED_PHASES.get(found.group(1), found.group(1)) if found else None
+
+
 def migrate_phase_settings(repo_root: Path) -> list[str]:
     """Move the phase out of budgets.toml (0.23.0). Idempotent; all other bytes stay.
 

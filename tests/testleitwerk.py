@@ -34,6 +34,7 @@ from leitwerk.autopilot import (
     run_autopilot,
     update_flight_config,
 )
+from leitwerk.checkflow import CheckError, CheckPauseError, CheckResult
 from leitwerk.cli import app as cli_app
 from leitwerk.config import (
     load_budgets_config,
@@ -113,6 +114,7 @@ from leitwerk.podman import (
     stage_workspace,
 )
 from leitwerk.projectblocks import BEGIN, END, FACTORY_AGENTS_MD_LINES, count_lines
+from leitwerk.qualitycheck import QualityScope
 from leitwerk.regression import run_fail_to_pass_probe
 from leitwerk.review import MAX_DIFF_BYTES, cap_diff, stage_review_context
 from leitwerk.runtime import (
@@ -3890,13 +3892,45 @@ def test_unmigrated_budgets_file_loads(demo_project: Path) -> None:
     assert load_budgets_config(demo_project).phase.develop_review_rounds == 2
 
 
+@dataclasses.dataclass
+class PhaseChecksSeen:
+    """Calls of the fake phase checks, and what they answer."""
+
+    concept: list[str] = dataclasses.field(default_factory=list)
+    quality: list[str] = dataclasses.field(default_factory=list)
+    concept_result: CheckResult = dataclasses.field(
+        default_factory=lambda: CheckResult(True, ["concept ok"])
+    )
+    quality_result: CheckResult = dataclasses.field(
+        default_factory=lambda: CheckResult(True, ["quality ok"])
+    )
+
+
 @pytest.fixture
-def phase_cli(monkeypatch: pytest.MonkeyPatch, demo_project: Path) -> Path:
-    """A project whose phase comes from local.toml, and no work running on GitHub."""
+def phase_checks(monkeypatch: pytest.MonkeyPatch, demo_project: Path) -> PhaseChecksSeen:
+    """A phase from local.toml, no work running, and phase checks that pass and are recorded."""
+    seen = PhaseChecksSeen()
     monkeypatch.delenv("LEITWERK_PHASE")
     monkeypatch.setattr("leitwerk.cli.running_work", lambda _r: [])
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
     monkeypatch.setattr("leitwerk.cli.list_deferred_issues", lambda _r: [])
+    monkeypatch.setattr("leitwerk.cli.quality_scope", lambda _r: QualityScope())
+    monkeypatch.setattr("leitwerk.phasesummary.open_issues", lambda _r, _l: [])
+
+    def concept(root: Path, *, target: str, baseline: str | None, runner: object) -> CheckResult:
+        seen.concept.append(f"{target}:{baseline}")
+        return seen.concept_result
+
+    def quality(root: Path, *, target: str, runner: object) -> CheckResult:
+        seen.quality.append(target)
+        return seen.quality_result
+
+    monkeypatch.setattr("leitwerk.cli.ensure_concept_check", concept)
+    monkeypatch.setattr("leitwerk.cli.ensure_quality_check", quality)
+    return seen
+
+
+@pytest.fixture
+def phase_cli(phase_checks: PhaseChecksSeen, demo_project: Path) -> Path:
     return demo_project
 
 
@@ -3927,7 +3961,6 @@ def test_phase_local_toml_read_write_and_budgets_untouched(phase_cli: Path) -> N
     assert 'phase = "develop"' in local.read_text(encoding="utf-8")
     assert "Project phase: develop (this checkout" in _phase_run(phase_cli).stdout
     assert budgets.read_bytes() == before
-    assert "WARNING: the concept check arrives" in res.stderr
     assert "Project phase: develop" in format_status_text(
         collect_project_snapshot(phase_cli, include_github=False)
     )
@@ -3941,53 +3974,78 @@ def test_phase_keeps_other_local_keys(phase_cli: Path) -> None:
     assert 'work_mode = "all"' in text and 'phase = "develop"' in text
 
 
-def test_phase_order_down_is_free_and_up_warns(
-    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+def test_phase_order_down_is_free_and_up_runs_the_checks(
+    phase_checks: PhaseChecksSeen, phase_cli: Path
 ) -> None:
     for target in ("maintain", "develop", "concept"):
-        res = _phase_run(phase_cli, target)
-        assert res.exit_code == 0, res.output
-    # down: no warning, no gate call
-    assert "WARNING" not in _phase_run(phase_cli, "concept").stderr
-
-    gate_calls: list[object] = []
-
-    def tracked(root: Path) -> list[str]:
-        gate_calls.append(root)
-        return []
-
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", tracked)
-    up = _phase_run(phase_cli, "maintain")
-    assert up.exit_code == 0, up.output
-    assert "WARNING: the concept check arrives" in up.stderr
-    assert gate_calls == []  # concept to maintain: no interim gate
-    _phase_run(phase_cli, "develop")
+        assert _phase_run(phase_cli, target).exit_code == 0
+    # a switch from no phase is a switch up from concept; down needs no check
+    assert phase_checks.concept == ["maintain:None"]
+    assert phase_checks.quality == ["maintain"]
+    phase_checks.concept.clear()
+    phase_checks.quality.clear()
+    assert _phase_run(phase_cli, "develop").exit_code == 0
+    assert phase_checks.concept == ["develop:None"] and phase_checks.quality == []
     assert _phase_run(phase_cli, "maintain").exit_code == 0
-    assert len(gate_calls) == 1  # develop to maintain: today's pilot exit gate
+    assert phase_checks.concept == ["develop:None"]  # develop to maintain: quality only
+    assert phase_checks.quality == ["maintain"]
 
 
-def test_phase_down_from_maintain_needs_no_gate(
-    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+def test_phase_concept_to_maintain_needs_both_checks_concept_first(
+    phase_checks: PhaseChecksSeen, phase_cli: Path
 ) -> None:
-    def fail(_root: Path) -> list[str]:
-        raise AssertionError("no gate when moving down")
+    _phase_run(phase_cli, "concept")
+    phase_checks.concept_result = CheckResult(False, ["Concept check: 1 finding"], 1)
+    res = _phase_run(phase_cli, "maintain", "--baseline", "b-2")
+    assert res.exit_code == 1
+    assert phase_checks.concept == ["maintain:b-2"] and phase_checks.quality == []
+    assert phase_of(phase_cli) == "concept"
+    phase_checks.concept_result = CheckResult(True, [])
+    phase_checks.quality_result = CheckResult(False, ["Quality check: open"], 3)
+    res = _phase_run(phase_cli, "maintain")
+    assert res.exit_code == 3 and "Quality check: open" in res.output
+    assert phase_of(phase_cli) == "concept"
 
+
+def test_phase_down_from_maintain_needs_no_check(
+    phase_checks: PhaseChecksSeen, phase_cli: Path
+) -> None:
     _phase_run(phase_cli, "maintain")
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", fail)
+    phase_checks.concept.clear()
+    phase_checks.quality.clear()
     res = _phase_run(phase_cli, "develop")
     assert res.exit_code == 0, res.output
+    assert not phase_checks.concept and not phase_checks.quality
     assert "WARNING" not in res.output
 
 
-def test_phase_develop_to_maintain_refused_without_gate(
-    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+def test_phase_develop_to_maintain_refused_while_the_quality_check_is_open(
+    phase_checks: PhaseChecksSeen, phase_cli: Path
 ) -> None:
     _phase_run(phase_cli, "develop")
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: ["No review recorded."])
+    phase_checks.quality_result = CheckResult(False, ["Quality check: 2 open"], 1)
     res = _phase_run(phase_cli, "maintain")
     assert res.exit_code == 1
-    assert "MISSING: No review recorded." in res.output
+    assert "Quality check: 2 open" in res.output
     assert "Project phase: develop" in _phase_run(phase_cli).stdout
+
+
+def test_phase_check_errors_exit_with_the_message_and_the_pause_code(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    def broken(*_a: object, **_k: object) -> CheckResult:
+        raise CheckError("cannot fetch origin/main")
+
+    monkeypatch.setattr("leitwerk.cli.ensure_concept_check", broken)
+    res = _phase_run(phase_cli, "develop")
+    assert res.exit_code == 1 and "cannot fetch origin/main" in res.stderr
+    assert not (phase_cli / ".leitwerk/local.toml").exists()
+
+    def paused(*_a: object, **_k: object) -> CheckResult:
+        raise CheckPauseError("quota", 3)
+
+    monkeypatch.setattr("leitwerk.cli.ensure_concept_check", paused)
+    assert _phase_run(phase_cli, "develop").exit_code == 3
 
 
 @pytest.mark.parametrize("old", ["pilot", "build"])
@@ -4281,11 +4339,10 @@ def test_status_and_dashboard_show_phase(demo_project: Path) -> None:
         '<div class="mf phase"><small>Phase</small><b>DEVELOP</b>'
         '<span class="ph-others">concept / maintain</span></div>'
     ) in html
-    assert "Pilot exit gate" in html
-    assert "Not available without GitHub" in html
+    assert "Quality check" in html and "Quality pass: 0/0 built REQs" in html
     html = render_dashboard_html(dataclasses.replace(snap, project_phase="maintain"))
     assert '<b>MAINTAIN</b><span class="ph-others">concept / develop</span>' in html
-    assert "Pilot exit gate" not in html
+    assert "Quality pass: 0/0 built REQs" not in html
     html = render_dashboard_html(dataclasses.replace(snap, project_phase="concept"))
     assert '<div class="mf phase concept"><small>Phase</small><b>CONCEPT</b>' in html
     html = render_dashboard_html(dataclasses.replace(snap, project_phase="not set"))
@@ -4627,292 +4684,11 @@ def test_phase_rule_fits_line_cap_and_templates_mention_phase() -> None:
     assert "leitwerk phase" in (TEMPLATES / "docs/operator-guide.md").read_text("utf-8")
 
 
-SHA = "a" * 40
-OTHER_SHA = "b" * 40
-
-
-class PilotGh:
-    """Stands in for gh: issue lists by (state, label), tracking issue comments, a call log."""
-
-    def __init__(self) -> None:
-        self.lists: dict[tuple[str, str], list[dict[str, object]]] = {}
-        self.comments: list[dict[str, str]] = []
-        self.tracking = True
-        self.calls: list[list[str]] = []
-
-    def __call__(self, args: list[str], cwd: Path, **_kw: object) -> GhResult:
-        self.calls.append(args)
-        out = ""
-        if args[:2] == ["issue", "list"]:
-            state, label = args[3], args[5]
-            rows = list(self.lists.get((state, label), []))
-            if label == "pilot-exit" and self.tracking:
-                rows.append({"number": 9, "title": "[GATE] Pilot exit review", "state": "OPEN"})
-            out = json.dumps(rows)
-        elif args[:2] == ["api", "user"]:
-            out = json.dumps({"login": "dev"})
-        elif args[:2] == ["issue", "view"]:
-            out = json.dumps({"comments": self.comments})
-        elif args[:2] == ["issue", "create"]:
-            out = "https://github.com/o/r/issues/31\n"
-        return GhResult(ok=True, stdout=out, stderr="")
-
-    def created_titles(self) -> list[str]:
-        return [c[c.index("--title") + 1] for c in self.calls if c[:2] == ["issue", "create"]]
-
-
-def marker_comment(sha: str, verdict: str, assoc: str = "OWNER") -> dict[str, str]:
-    body = f"<!-- leitwerk:pilot-exit sha={sha} verdict={verdict} -->\nsummary"
-    return {"body": body, "authorAssociation": assoc}
-
-
 @pytest.fixture
 def local_develop(monkeypatch: pytest.MonkeyPatch, demo_project: Path) -> None:
     """This checkout is in develop through local.toml, as after `leitwerk phase develop`."""
     monkeypatch.delenv("LEITWERK_PHASE")
     (demo_project / ".leitwerk/local.toml").write_text('phase = "develop"\n', encoding="utf-8")
-
-
-@pytest.fixture
-def pilot_gh(monkeypatch: pytest.MonkeyPatch) -> PilotGh:
-    fake = PilotGh()
-    monkeypatch.setattr("leitwerk.pilotexit._run_gh", fake)
-    monkeypatch.setattr("leitwerk.github._run_gh", fake)
-    monkeypatch.setattr("leitwerk.pilotexit.origin_main_sha", lambda _r, **_k: SHA)
-    monkeypatch.setattr("leitwerk.cli.origin_main_sha", lambda _r: SHA)
-    return fake
-
-
-def test_marker_parsing_takes_latest_trusted_marker() -> None:
-    from leitwerk.pilotexit import latest_marker, parse_marker
-
-    assert parse_marker("no marker here") is None
-    assert parse_marker("<!-- leitwerk:pilot-exit sha=abc verdict=ok -->") is None
-    assert parse_marker(marker_comment(SHA, "ok")["body"]) == (SHA, "ok")
-    comments = [
-        marker_comment(SHA, "changes_requested"),
-        marker_comment(OTHER_SHA, "ok"),
-        marker_comment(SHA, "ok", assoc="NONE"),
-    ]
-    assert latest_marker(comments) == (OTHER_SHA, "ok")
-    assert latest_marker([marker_comment(SHA, "ok", assoc="NONE")]) is None
-
-
-def test_preconditions_block_on_open_slices_and_deferred(pilot_gh: PilotGh, tmp_path: Path) -> None:
-    from leitwerk.pilotexit import check_preconditions
-
-    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "Slice"}]
-    pilot_gh.lists[("open", "deferred")] = [{"number": 4, "title": "Hardening"}]
-    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
-    pre = check_preconditions(tmp_path)
-    assert not pre.ok
-    assert len(pre.missing()) == 2
-    assert pre.accepted == [("5", "Risk")]
-    pilot_gh.lists.clear()
-    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
-    assert check_preconditions(tmp_path).ok
-
-
-@pytest.mark.parametrize(
-    ("comments", "deferred", "expected"),
-    [
-        ([], False, "No pilot exit review is recorded"),
-        ([marker_comment(SHA, "changes_requested")], False, "did not pass"),
-        ([marker_comment(OTHER_SHA, "ok")], False, "but origin/main is"),
-        ([marker_comment(SHA, "ok", assoc="NONE")], False, "No pilot exit review is recorded"),
-        ([marker_comment(SHA, "ok")], True, "labeled `deferred`"),
-    ],
-)
-def test_phase_maintain_refuses(
-    pilot_gh: PilotGh,
-    local_develop: None,
-    demo_project: Path,
-    comments: list[dict[str, str]],
-    deferred: bool,
-    expected: str,
-) -> None:
-    pilot_gh.comments = comments
-    if deferred:
-        pilot_gh.lists[("open", "deferred")] = [{"number": 4, "title": "Hardening"}]
-    local = demo_project / ".leitwerk/local.toml"
-    before = local.read_text(encoding="utf-8")
-    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
-    assert res.exit_code == 1, res.output
-    assert expected in res.output
-    assert "leitwerk gate pilot-exit" in res.output
-    assert local.read_text(encoding="utf-8") == before
-
-
-def test_phase_maintain_refuses_without_tracking_issue(
-    pilot_gh: PilotGh, local_develop: None, demo_project: Path
-) -> None:
-    pilot_gh.tracking = False
-    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
-    assert res.exit_code == 1
-    assert "No pilot exit review is recorded" in res.output
-
-
-def test_phase_maintain_succeeds_after_passed_gate(
-    pilot_gh: PilotGh, local_develop: None, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
-    pilot_gh.comments = [marker_comment(OTHER_SHA, "changes_requested"), marker_comment(SHA, "ok")]
-    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
-    assert res.exit_code == 0, res.output
-    assert phase_of(demo_project) == "maintain"
-
-
-def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> list[str]:
-    seen: list[str] = []
-
-    def fake_run_role(
-        _root: Path, role: str, prompt: str, **kw: object
-    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-        seen.append(f"{role}:{kw.get('skill')}")
-        return payload, [], UsageMetrics()
-
-    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
-    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
-    return seen
-
-
-def test_gate_pilot_exit_stops_on_open_slice_without_review(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    seen = _fake_reviewer(monkeypatch, {})
-    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "Slice"}]
-    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
-    assert res.exit_code == 1
-    assert "Feature slice #3 is still open" in res.output
-    assert seen == []
-    assert pilot_gh.created_titles() == []
-
-
-def test_gate_pilot_exit_ok_records_marker_and_lists_accepted(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    payload: dict[str, object] = {
-        "status": "ok",
-        "stage1_spec_ok": True,
-        "stage2_quality_ok": True,
-        "summary": "All good.",
-        "findings": [FOLLOWUP_FINDINGS[0]],
-    }
-    seen = _fake_reviewer(monkeypatch, payload)
-    pilot_gh.lists[("open", "accepted")] = [{"number": 5, "title": "Risk"}]
-    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
-    assert res.exit_code == 0, res.output
-    assert seen == ["reviewer:review-pilot-exit"]
-    assert "ACCEPTED RISK: #5 Risk" in res.output
-    assert pilot_gh.created_titles() == ["[DEFECT] Pilot exit follow-ups"]
-    comment = next(c for c in pilot_gh.calls if c[:3] == ["issue", "comment", "9"])[-1]
-    assert f"<!-- leitwerk:pilot-exit sha={SHA} verdict=ok -->" in comment
-    assert "#5 Risk" in comment
-    assert next(c for c in pilot_gh.calls if c[:2] == ["label", "create"])[:3] == [
-        "label",
-        "create",
-        "pilot-exit",
-    ]
-
-
-def test_gate_pilot_exit_files_each_blocker_and_fails(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    def finding(fid: str, severity: str) -> dict[str, object]:
-        return {
-            "id": fid,
-            "stage": "code-quality",
-            "severity": severity,
-            "location": "a.py:1",
-            "rule_or_req": "REQ-1",
-            "expected": "x",
-            "actual": "y",
-        }
-
-    payload: dict[str, object] = {
-        "status": "changes_requested",
-        "stage1_spec_ok": False,
-        "stage2_quality_ok": True,
-        "summary": "Blockers.",
-        "findings": [finding("F1", "blocker"), finding("F2", "blocker"), finding("F3", "minor")],
-    }
-    _fake_reviewer(monkeypatch, payload)
-    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
-    assert res.exit_code == 1, res.output
-    assert pilot_gh.created_titles() == [
-        "[DEFECT] Pilot exit: F1",
-        "[DEFECT] Pilot exit: F2",
-        "[DEFECT] Pilot exit follow-ups",
-    ]
-    comment = next(c for c in pilot_gh.calls if c[:3] == ["issue", "comment", "9"])[-1]
-    assert f"sha={SHA} verdict=changes_requested" in comment
-
-
-def test_gate_pilot_exit_rejects_blocker_with_ok_status() -> None:
-    from leitwerk.pilotexit import verdict_of
-
-    payload: dict[str, object] = {
-        "status": "ok",
-        "stage1_spec_ok": True,
-        "stage2_quality_ok": True,
-        "findings": [{"severity": "blocker"}],
-    }
-    assert verdict_of(payload) == "changes_requested"
-
-
-def test_gate_pilot_exit_needs_current_main_checkout(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    seen = _fake_reviewer(monkeypatch, {})
-    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: OTHER_SHA)
-    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit", "--repo-root", str(demo_project)])
-    assert res.exit_code == 1
-    assert "origin/main" in res.output
-    assert seen == []
-
-
-def test_pilot_exit_skill_role_and_labels() -> None:
-    import tomllib
-
-    skill = TEMPLATES / "agents/skills/review-pilot-exit"
-    cap = tomllib.loads((TEMPLATES / "config/budgets.toml").read_text("utf-8"))["line_limits"]
-    assert len((skill / "SKILL.md").read_text("utf-8").splitlines()) <= cap["skill_md"]
-    assert json.loads((skill / "schema.json").read_text("utf-8"))["required"]
-    assert "review-pilot-exit" in (TEMPLATES / "agents/roles/reviewer.md").read_text("utf-8")
-    from leitwerk.github import FACTORY_LABELS
-
-    names = {n for n, _c, _d in FACTORY_LABELS}
-    assert {"pilot-exit", "accepted", "deferred", "gate:decision"} <= names
-    for doc in ("docs/operator-guide.md", "root/AGENTS.md"):
-        assert "pilot-exit" in (TEMPLATES / doc).read_text("utf-8")
-    assert len((TEMPLATES / "root/AGENTS.md").read_text("utf-8").splitlines()) <= cap["agents_md"]
-
-
-def test_phase_switch_both_ways_needs_fresh_gate_after_maintain(
-    pilot_gh: PilotGh, local_develop: None, monkeypatch: pytest.MonkeyPatch, demo_project: Path
-) -> None:
-    monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
-    runner = CliRunner()
-    args = ["--repo-root", str(demo_project)]
-    pilot_gh.comments = [marker_comment(SHA, "ok")]
-    assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
-    assert phase_of(demo_project) == "maintain"
-
-    back = runner.invoke(cli_app, ["phase", "develop", *args])
-    assert back.exit_code == 0, back.output
-    assert "WARNING" not in back.output  # down is free
-    assert phase_of(demo_project) == "develop"
-
-    # main moved on during the new feature track: the old ok marker is stale
-    monkeypatch.setattr("leitwerk.pilotexit.origin_main_sha", lambda _r, **_k: OTHER_SHA)
-    stale = runner.invoke(cli_app, ["phase", "maintain", *args])
-    assert stale.exit_code == 1
-    assert "but origin/main is" in stale.output
-    assert phase_of(demo_project) == "develop"
-
-    pilot_gh.comments.append(marker_comment(OTHER_SHA, "ok"))
-    assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
-    assert phase_of(demo_project) == "maintain"
 
 
 def test_banner_and_run_header_show_phase(
@@ -4928,16 +4704,6 @@ def test_banner_and_run_header_show_phase(
         cli_app, ["run", "reviewer", "--prompt", "x", "--dry-run", "--repo-root", str(demo_project)]
     )
     assert res.exit_code == 0, res.output
-
-
-def test_pilot_gate_state_lines_summarize_gate(pilot_gh: PilotGh, tmp_path: Path) -> None:
-    from leitwerk.pilotexit import gate_state_lines
-
-    pilot_gh.lists[("open", "type:slice")] = [{"number": 3, "title": "S"}]
-    pilot_gh.comments = [marker_comment(SHA, "ok")]
-    lines = gate_state_lines(tmp_path)
-    assert lines[0] == "Open feature slices: 1"
-    assert "ok for" in lines[2]
 
 
 def test_compat_rules_per_phase_in_templates() -> None:
@@ -4987,7 +4753,7 @@ def test_slice_schema_requires_human_fields_and_reviewer_schemas_allow_explanati
     slice_schema = json.loads((skills / "slice-tickets/schema.json").read_text("utf-8"))
     item = slice_schema["properties"]["slices"]["items"]
     assert {"goal", "background", "changes"} <= set(item["required"])
-    for name in ("review-pr", "review-pilot-exit"):
+    for name in ("review-pr", "review-quality"):
         schema = json.loads((skills / name / "schema.json").read_text("utf-8"))
         props = schema["properties"]["findings"]["items"]
         assert "explanation" in props["properties"]
@@ -5362,20 +5128,6 @@ def test_fly_prints_one_reason_line_per_failed_slice(
     assert lines[-1].startswith("[PASS] #7")
 
 
-def test_pilot_exit_issue_bodies_explain_themselves(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from leitwerk.pilotexit import file_findings
-
-    payload: dict[str, object] = {"findings": [FOLLOWUP_FINDINGS[2], FOLLOWUP_FINDINGS[1]]}
-    file_findings(Path("."), SHA, payload)
-    bodies = [c[c.index("--body") + 1] for c in pilot_gh.calls if c[:2] == ["issue", "create"]]
-    assert len(bodies) == 2
-    assert "full review of the whole codebase" in bodies[0]
-    assert "Problem: y" in bodies[0]
-    assert "Suggested fix:" in bodies[1]
-
-
 def _work(number: str, title: str, **kw: object) -> TicketStatus:
     base: dict[str, object] = {
         "number": number,
@@ -5417,7 +5169,6 @@ def test_collect_links_work_items_prs_and_followups(
         [(11, "merged", "closes #1", ""), (12, "open", "closes #1", "ticket/gh-1")],
     )
     monkeypatch.setattr("leitwerk.status.fetch_github", lambda _root: rest)
-    monkeypatch.setattr("leitwerk.status.gate_state_lines", lambda _root: [])
     snap = collect_project_snapshot(demo_project, include_github=True)
     assert [t.number for t in snap.tickets] == ["1"]
     assert snap.tickets[0].req_ids == ("REQ-0001", "REQ-0002")
@@ -7052,43 +6803,35 @@ def test_debt_without_markers_and_outside_git(tmp_path: Path) -> None:
     assert res.exit_code == 1
 
 
-def test_debt_and_pilot_exit_ignore_file_size(
-    pilot_gh: PilotGh, demo_project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_debt_and_quality_evidence_ignore_file_size(demo_project: Path) -> None:
+    from leitwerk.qualitycheck import host_evidence
+
     (demo_project / ".leitwerk/config/fitness.toml").write_text(
         "[size_limits]\nmax_file_lines = 50\n", encoding="utf-8"
     )
     (demo_project / "implementation/oversized.py").write_text("# line\n" * 3000, encoding="utf-8")
     assert run_fitness_checks(demo_project).ok
-    runner = CliRunner()
-    root_arg = ["--repo-root", str(demo_project)]
-    result = runner.invoke(cli_app, ["debt", *root_arg])
+    result = CliRunner().invoke(cli_app, ["debt", "--repo-root", str(demo_project)])
     assert result.exit_code == 0, result.output
     assert "oversized" not in result.stdout and "DEBT" not in result.stdout
-
-    def fake_run_role(
-        _root: Path, _role: str, prompt: str, **_kw: object
-    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-        assert "oversized" not in prompt and "size:" not in prompt
-        return {"dry_run_command": "test reviewer"}, [], UsageMetrics()
-
-    monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
-    monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
-    result = runner.invoke(cli_app, ["gate", "pilot-exit", "--dry-run", *root_arg])
-    assert result.exit_code == 0, result.output
-    assert "oversized" not in result.stdout
+    assert "oversized" not in "\n".join(host_evidence(demo_project))
 
 
-def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:
-    from leitwerk.cli import _pilot_exit_evidence
+def test_gate_pilot_exit_is_replaced_by_the_phase_command() -> None:
+    res = CliRunner().invoke(cli_app, ["gate", "pilot-exit"])
+    assert res.exit_code == 2
+    assert "replaced: run leitwerk phase maintain" in res.output
+
+
+def test_dashboard_and_quality_evidence_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:
+    from leitwerk.qualitycheck import host_evidence
 
     snap = collect_project_snapshot(shortcut_repo, include_github=False)
     html_doc = render_dashboard_html(snap)
     assert "Shortcut ledger" in html_doc
     assert "implementation/b.c:2" in html_doc
     assert "no-trigger" in html_doc
-    fit = run_fitness_checks(shortcut_repo, run_commands=False)
-    evidence = "\n".join(_pilot_exit_evidence(shortcut_repo, fit))
+    evidence = "\n".join(host_evidence(shortcut_repo))
     assert "implementation/a.py:2, ceiling: reads all rows at once" in evidence
     assert "4 markers, 1 with no trigger." in evidence
 

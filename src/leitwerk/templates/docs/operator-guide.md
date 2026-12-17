@@ -44,7 +44,7 @@ take precedence over the issue author. Use `all` only for an agreed takeover. Re
   There is no file size limit. Old `[size_limits]` keys are ignored.
 - `leitwerk validate`: check files, line caps, prose rules, specs and registries.
 - `leitwerk implementation-check --in-container`: run the project build, lint and tests.
-- `leitwerk debt`: list shortcut markers. The pilot exit review checks each of them.
+- `leitwerk debt`: list shortcut markers. The quality check reviews each of them.
 - `leitwerk dashboard --open`: HTML report with progress, board and traceability.
 - `leitwerk status`: where the project stands now.
 - `leitwerk protect`: set branch protection that requires the review gate. Use `--dry-run` first.
@@ -176,25 +176,43 @@ runs: an issue is `status:in-progress` or `status:in-review`, or a `ticket/*` or
 request is open (in work mode `individual`, only yours). It lists each item. There is no force
 flag. Without GitHub access it refuses too, because it cannot see the work.
 
-The phase checks arrive in the next Leitwerk release. Until then:
+Both phase checks look only at what changed since they last passed. Their record is
+`.leitwerk/phase-checks.yaml`: Leitwerk writes it and a pull request carries each change. Nobody
+edits it by hand. `leitwerk phase <target>` runs the check, files its findings as issues, opens
+a pull request with the record and stops: fix the findings, merge the pull request, pull and run
+the same command again. When nothing changed since the last pass, the check passes at once, so
+going down and up again costs nothing.
 
-- `concept` to `develop`, and `concept` to `maintain`: allowed with a warning.
-- `develop` to `maintain` needs the quality check. For now that is the pilot exit gate:
+- `concept` to `develop` needs the concept check. The spec-auditor checks each new or changed
+  HLR, REQ, ADR and glossary term against the rest of the contract, and the discovery-auditor
+  checks `discovery/` when it changed. The component-test-author writes main-flow tests for each
+  changed REQ and records the test ideas it did not write. A new baseline is frozen when the
+  contract changed (`--baseline NAME` sets its name, else the number of the last lock name is
+  raised). Contradictions and REQs without any test approach become issues labeled
+  `concept-check`. The pull request is `phase: concept check`. The tests fail until the REQ is
+  built, and CI of that pull request must allow that.
+- `develop` to `maintain` needs the quality check. It covers every built REQ without a valid
+  quality pass and every change merged after a review in `develop` that names no REQ (the
+  newest 100 merged pull requests). For each REQ the reviewer reviews at full depth (skill
+  `review-quality`), the test author adds boundary and error tests, and the `deferred`
+  follow-ups of the REQ must be closed or labeled `accepted`. Each blocker and major finding
+  becomes a ticket labeled `quality`. A REQ gets its pass as soon as it has no open finding, so
+  progress stays between runs. The pull request is `phase: quality check`.
+- `concept` to `maintain` needs both checks, concept first.
 
-  1. Close all feature slices. Close each `deferred` issue, or let the human relabel it
-     `accepted` (the human accepts the risk).
-  2. Run `leitwerk gate pilot-exit` on a clean checkout of the current `main`. The reviewer does
-     a full review of the whole codebase (skill `review-pilot-exit`). Each blocker becomes an
-     issue `[DEFECT] Pilot exit: <id>`. Majors and minors go into
-     `[DEFECT] Pilot exit follow-ups`. The result is recorded in the issue
-     `[GATE] Pilot exit review`. Exit code 0 means it passed.
-  3. If it did not pass, fix the blockers, merge, and run the gate again.
-  4. Ask the human. Then run `leitwerk phase maintain`. The command refuses unless the latest
-     recorded review is `ok` for the current `origin/main`.
+A `quality` ticket is reviewed at `maintain` depth even in `develop`, and it keeps the quality
+pass of its REQs. A ticket reviewed in `develop` takes the pass from the REQs it names. A ticket
+reviewed in `maintain` gives it. Changing the text of a REQ voids its pass. The ticket branch
+carries this bookkeeping in its own pull request.
+
+`leitwerk phase` without an argument shows the phase and what each switch needs, without calling
+an agent: for example `To maintain: quality check open for 156 REQs, 3 changes without REQ`.
+Offline it shows `unknown (GitHub not reachable)`. `leitwerk status` marks each built REQ
+`[done ✓]` or `[done ○]`. `leitwerk gate pilot-exit` is gone: it stops and names
+`leitwerk phase maintain`.
 
 Switching down is allowed at any time, for example back to `develop` to start a larger new
-feature track. The next switch to `maintain` needs a new gate on the then current `main`, because
-an old `ok` review is for an older SHA. `leitwerk phase pilot` stops and names `develop`.
+feature track. `leitwerk phase pilot` stops and names `develop`.
 
 A new project starts in `concept` (set by `init` in the checkout that created it). Other
 checkouts have no phase until someone runs `leitwerk phase <name>` there. Worktrees that Leitwerk
