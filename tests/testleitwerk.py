@@ -4698,8 +4698,8 @@ def test_banner_and_run_header_show_phase(
 
     ProgressReporter().banner("Issue #4: Demo", goal="g", runtime="bwrap", phase="develop")
     assert "==> Issue #4: Demo [runtime: bwrap] [phase: develop]" in capsys.readouterr().err
-    res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
-    assert "==> Gate ticket [phase: develop]" in res.output
+    res = CliRunner().invoke(cli_app, ["baseline", "check", "--repo-root", str(demo_project)])
+    assert "==> Baseline check [phase: develop]" in res.output
     res = CliRunner().invoke(
         cli_app, ["run", "reviewer", "--prompt", "x", "--dry-run", "--repo-root", str(demo_project)]
     )
@@ -5607,8 +5607,8 @@ def test_header_token_only_when_a_profile_is_active(
     name = active_profile_name(state)
     ProgressReporter().banner("T", goal="g", phase="develop", model_profile=name)
     assert "==> T [phase: develop] [model-profile: cheap]" in capsys.readouterr().err
-    res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
-    assert "==> Gate ticket [phase: develop] [model-profile: cheap]" in res.output
+    res = CliRunner().invoke(cli_app, ["baseline", "check", "--repo-root", str(demo_project)])
+    assert "==> Baseline check [phase: develop] [model-profile: cheap]" in res.output
 
 
 def test_status_and_metrics_carry_the_profile(
@@ -6820,7 +6820,7 @@ def test_debt_and_quality_evidence_ignore_file_size(demo_project: Path) -> None:
 def test_gate_pilot_exit_is_replaced_by_the_phase_command() -> None:
     res = CliRunner().invoke(cli_app, ["gate", "pilot-exit"])
     assert res.exit_code == 2
-    assert "replaced: run leitwerk phase maintain" in res.output
+    assert "`gate pilot-exit` is now `leitwerk phase maintain`" in res.output
 
 
 def test_dashboard_and_quality_evidence_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:

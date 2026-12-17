@@ -235,10 +235,10 @@ class ProjectSnapshot:
 
 PHASES: tuple[str, ...] = (
     "HLR Authoring",
-    "Spec & Gate 1 Freeze",
+    "Spec & Baseline Freeze",
     "Feature Slices & Blind Tests",
     "Build Feature Slices",
-    "Exit Gate & Release",
+    "Release Check & Release",
 )
 
 
@@ -456,8 +456,8 @@ def _compute_phase_and_next(
         return (
             2,
             PHASES[1],
-            "Complete specs via specifier grilling, run consistency-check, and freeze Gate 1.",
-            "leitwerk gate entry --baseline baseline-1",
+            "Complete specs via specifier grilling, run consistency-check, freeze the baseline.",
+            "leitwerk baseline freeze --baseline baseline-1",
         )
     if not tickets or (component_test_files == 0 and holdout_test_count == 0):
         return (
@@ -517,7 +517,7 @@ def _compute_phase_and_next(
     return (
         5,
         PHASES[4],
-        f"All slices for {baseline_name} are done. Trigger Exit Gate and human Release.",
+        f"All slices for {baseline_name} are done. Run the release check and the human Release.",
         f"gh workflow run release.yml -f milestone={baseline_name} -f release_tag=v0.1.0",
     )
 

@@ -112,7 +112,7 @@ def run_ticket_gate(repo_root: Path) -> GateResult:
         return GateResult(
             gate="ticket",
             ok=False,
-            messages=["specs/baseline.lock.json missing; pass Gate 1 (entry gate) first."],
+            messages=["specs/baseline.lock.json missing; run `leitwerk baseline freeze` first."],
         )
     report = validate_repo(repo_root)
     if not report.ok:
@@ -123,7 +123,7 @@ def run_ticket_gate(repo_root: Path) -> GateResult:
             ok=False,
             messages=["specs/spec.md still has open questions."],
         )
-    return GateResult(gate="ticket", ok=True, messages=["Ticket gate passed: baseline intact."])
+    return GateResult(gate="ticket", ok=True, messages=["Baseline check passed: baseline intact."])
 
 
 def filter_holdout_results(
@@ -135,7 +135,7 @@ def filter_holdout_results(
         raw = raw_outcomes.get(entry.test_id)
         if raw is None:
             status_str: str = "failed"
-            observed = "Test did not run at Exit Gate."
+            observed = "Test did not run at the release check."
         else:
             flag, observed = raw
             if isinstance(flag, bool):
@@ -276,7 +276,7 @@ def run_exit_gate(
         return GateResult(
             gate="exit",
             ok=False,
-            messages=["holdout_root is required for Exit Gate release approval."],
+            messages=["holdout_root is required for the release check."],
         )
 
     manifest_path = holdout_root / "manifest.yaml"
@@ -379,7 +379,7 @@ def run_exit_gate(
         encoding="utf-8",
     )
     messages.append(
-        f"Exit gate passed for candidate {commit_sha[:12]} "
+        f"Release check passed for candidate {commit_sha[:12]} "
         f"({len(feedback)}/{len(manifest.tests)} holdout tests passed); "
         f"evidence written to {out_dir / 'evidence.json'}."
     )

@@ -2,7 +2,7 @@
 
 Status: **accepted**, 2026-12-16. Rollout steps 1 to 3 are built: `leitwerk proposal`,
 `leitwerk discover`, `leitwerk shape`, `leitwerk research`, the templates, the schema and the
-`validate` checks (steps 1 and 2), and the wiring into the contract, the lock, the entry gate,
+`validate` checks (steps 1 and 2), and the wiring into the contract, the lock, the baseline freeze,
 `pr-gate`, status and the dashboard (step 3). The later steps are in [Rollout](#rollout).
 
 ![Leitwerk phases from proposal to release](../assets/leitwerk-phases.svg)
@@ -82,7 +82,7 @@ discovery/
 ```
 
 `discovery/` lives outside `specs/` because it has to keep evolving after a freeze without
-forcing a new baseline. To keep the link provable, `leitwerk gate entry` records the Git tree
+forcing a new baseline. To keep the link provable, `leitwerk baseline freeze` records the Git tree
 hash of `discovery/` in `baseline.lock.json` as **origin** (`discovery_tree`, computed from the
 working copy, sha1 or sha256 as the repository uses). It is not verified; it documents which
 discovery state the baseline rests on.
@@ -108,7 +108,7 @@ vision, the HLR wins and a hotspot or `clarification` issue is opened. HALT work
 Both fields are optional and `leitwerk validate` resolves them: `VIS-G<n>` against the goal
 anchors in `vision.md` (a list item `- VIS-G1: ...` under Goals), `INIT-<slug>` against
 `discovery/initiatives/<slug>.md`, `CMD-` and `EVT-` against `events.yaml`. `PROP-<n>` is checked
-by format only, because validation stays offline. The entry gate asks for `source` on every HLR
+by format only, because validation stays offline. The baseline freeze asks for `source` on every HLR
 that is new in the baseline: a warning in `concept` and `develop`, an error in `maintain`. `domain_ref` stays a
 hint. `proposal accept` writes `source: [PROP-N]` into the HLR drafts, next to the origins the
 draft names.
@@ -260,7 +260,7 @@ and are not folded into the first one.
    slice comes first.
 5. **HLR drafts.** The agent proposes 4 to 8 HLRs with `source` and non-goals inside the change
    package. The human accepts, edits or rejects them through `proposal accept`.
-6. **On as today:** `review-hlr`, specifier, `consistency-check`, `gate entry`.
+6. **On as today:** `review-hlr`, specifier, `consistency-check`, `baseline freeze`.
 
 A project that already has HLRs without discovery runs `discover` once in catch-up mode: the
 vision and the model are derived from the existing HLRs, REQs and design notes, and only the
@@ -281,7 +281,7 @@ needs a new ADR. The human can also ask for it directly.
    single number. An unknown is a line in the brief, not a silent surcharge.
 6. **Recommend.** Exactly one of: go, go with slice 1, spike first, more discovery, park, no.
 7. **Result.** `discovery/initiatives/<slug>.md` with the refined change package. No tickets.
-   On go, the package becomes a baseline candidate; the specifier, `gate entry` and
+   On go, the package becomes a baseline candidate; the specifier, `baseline freeze` and
    `slice-tickets` follow as today.
 
 ## Day-to-day upkeep
@@ -316,7 +316,7 @@ Author ≠ verifier holds here too: whoever runs the discovery does not audit it
 - Glossary coverage: event and command names use glossary terms only, no `forbidden_aliases`.
 - Research files: required fields, sources, `expires`. Expired is a warning.
 
-`leitwerk gate entry` gains a discovery check:
+`leitwerk baseline freeze` gains a discovery check:
 
 | Condition | `concept`, `develop` | `maintain` |
 |---|---|---|
@@ -356,7 +356,7 @@ part of the sections above; each step names the one it needed.
    drafts and runs `proposal accept 1`, which writes the accepted HLRs into `hlr.yaml` as the
    human's commit. *Refinement: HLRs stay the human's decision without forcing the human to
    copy text by hand.*
-7. `review-hlr`, specifier, `consistency-check` and `gate entry --baseline baseline-1` run as
+7. `review-hlr`, specifier, `consistency-check` and `baseline freeze --baseline baseline-1` run as
    today. Every changed contract file names `Proposal: #1`, so `pr-gate` passes. The lock records
    the `discovery/` tree as origin. #1 closes with the freeze.
 8. Slicing, tickets, reviews and release run unchanged.

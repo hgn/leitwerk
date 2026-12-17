@@ -972,7 +972,7 @@ def test_dashboard_shows_the_quality_pass_tile_and_the_marks(
 def test_removed_gate_command_names_its_replacement() -> None:
     res = CliRunner().invoke(cli_app, ["gate", "pilot-exit"])
     assert res.exit_code == 2
-    assert "replaced: run leitwerk phase maintain" in res.output
+    assert "`gate pilot-exit` is now `leitwerk phase maintain`" in res.output
 
 
 def test_labels_and_skill_are_in_place() -> None:

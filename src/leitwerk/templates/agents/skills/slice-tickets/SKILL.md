@@ -8,7 +8,7 @@ description: >-
 # Skill: Cut Feature Slice Tickets (Tracer Bullets)
 
 ## Precondition
-- `specs/baseline.lock.json` exists and `leitwerk gate ticket` passes.
+- `specs/baseline.lock.json` exists and `leitwerk baseline check` passes.
 - Cutting tickets works in every phase. Running them (`leitwerk ticket`, `fly`) needs the phase `develop` or `maintain`; in `concept` they stop.
 
 ## Procedure

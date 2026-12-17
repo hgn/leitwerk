@@ -1,6 +1,6 @@
 ---
 role: holdout-test-author
-trigger: After baseline lock (Gate 1), isolated on holdout/main
+trigger: After baseline freeze, isolated on holdout/main
 mount_ro: [specs]
 mount_rw: [holdout]
 hidden: [implementation, tests/component, tests/scenarios]

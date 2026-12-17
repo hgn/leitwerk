@@ -2,7 +2,7 @@
 name: consistency-check
 description: >-
   Cross-check HLR, derived requirements, glossary, ADRs, and specs/spec.md
-  independently with a second model before Gate 1 baseline freeze.
+  independently with a second model before the baseline freeze.
 ---
 
 # Skill: Independent Consistency Check (Second Model)

@@ -1,6 +1,6 @@
 # Project phases
 
-Status: **accepted**, 2026-12-17. Replaces the phases `pilot` and `maintain`, the pilot exit
+Status: **accepted**, 2026-12-17. Rollout steps 2 to 4 are done (0.23.0 to 0.25.0). Replaces the phases `pilot` and `maintain`, the pilot exit
 gate and the date-driven switch of the proposal gate. The rollout is in
 [Rollout](#rollout).
 
@@ -241,7 +241,7 @@ Each step is merged on its own with the full test suite green. Leitwerk goes to 
    date, size limits removed, rule `05-project-phase.md` and templates rewritten.
 3. **Phase checks (0.24.0):** `phase-checks.yaml`, concept check with freeze, quality check with
    `quality` tickets, status and dashboard.
-4. **Command names:** `baseline freeze`, `baseline check`, `release check`, hints for old
+4. **Command names (0.25.0):** `baseline freeze`, `baseline check`, `release check`, hints for old
    names, `reusable-release.yml`.
 5. **Trial upgrade** on a throwaway copy of a real project, then the upgrade of the project.
 

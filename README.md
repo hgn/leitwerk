@@ -87,7 +87,7 @@ Complete these manual preparation steps after installing `leitwerk` and running 
 2. **Backfill the binding contract (`specs/`):**
    - Capture the existing product's core goals and non-goals in `specs/hlr.yaml`.
    - Record settled tech-stack and architecture choices as `accepted` ADRs in `specs/adr/`, and turn key layer boundaries into deterministic rules in `.leitwerk/config/fitness.toml`.
-   - Define domain terms in `specs/glossary.yaml`, derive requirements for upcoming work, and freeze Baseline 1 with `leitwerk gate entry --baseline baseline-1`.
+   - Define domain terms in `specs/glossary.yaml`, derive requirements for upcoming work, and freeze Baseline 1 with `leitwerk baseline freeze --baseline baseline-1`.
 3. **Wire your existing runtime and build environment:**
    - **Full container isolation (`podman`):** Port compilers and SDKs from your existing `Dockerfile`, devcontainer, or CI setup into the project-owned `.leitwerk/containers/Containerfile.toolchain`, then run `leitwerk build-containers`.
    - **Reuse your host toolchain immediately:** Switch to `leitwerk runtime bwrap` (Linux kernel sandbox, no image build) or `leitwerk runtime unboxed --unsafe` (direct host execution, no sandbox).
@@ -189,7 +189,7 @@ flowchart LR
   REQ["3. specs/requirements.yaml<br/>Atomic, Testable REQ-NNNN"]
   SPEC["4. specs/spec.md<br/>CLI, Schemas, Flows, Test Seams"]
   A2["consistency-check<br/>(2nd Model Audit)"]
-  LOCK["Gate 1: baseline.lock.json<br/>SHA-256 Frozen Contract"]
+  LOCK["Baseline freeze: baseline.lock.json<br/>SHA-256 Frozen Contract"]
 
   HLR --> A1 --> GL
   A1 --> ADR
@@ -200,7 +200,7 @@ flowchart LR
 
 ### Before the Chain: Discovery and Proposals
 
-The chain below is the contract. What feeds it lives next to it in `discovery/`: `vision.md` (problem, users, goals, non-goals), `events.yaml` (a lean event storming with open hotspots), `initiatives/` (shaped proposals) and `research/` (cited findings with an expiry date). `discovery/` keeps evolving after a freeze; `gate entry` records its Git tree hash in `baseline.lock.json` as the origin of the baseline. HLRs point back with `source`, REQs with `domain_ref`.
+The chain below is the contract. What feeds it lives next to it in `discovery/`: `vision.md` (problem, users, goals, non-goals), `events.yaml` (a lean event storming with open hotspots), `initiatives/` (shaped proposals) and `research/` (cited findings with an expiry date). `discovery/` keeps evolving after a freeze; `baseline freeze` records its Git tree hash in `baseline.lock.json` as the origin of the baseline. HLRs point back with `source`, REQs with `domain_ref`.
 
 Every change to the contract files (`specs/hlr.yaml`, `requirements.yaml`, `spec.md`, `adr/`, `glossary.yaml`) or `discovery/vision.md` needs an accepted proposal. `pr-gate` runs `leitwerk proposal-guard`: the PR body or a commit names `Proposal: #N`, and the issue carries `accepted`, set by someone with write access. A freeze that only updates the baseline lock is exempt. The check always fails: there is no warning period and no date switch, and it does not depend on the phase. Defects and contract-neutral work do not need one. Details, the triage questions and two worked walkthroughs (a new project, new features in a running project) are in [doc/discovery-and-proposals.md](doc/discovery-and-proposals.md).
 
@@ -211,9 +211,9 @@ Every change to the contract files (`specs/hlr.yaml`, `requirements.yaml`, `spec
 | **`specs/hlr.yaml`** | **Human** | Product outcomes (*What & Why*) | 4 to 8 high-level goals + explicit `non_goals`. Free of tech stack, CLI flags, or schemas. | Human-only; audited by `review-hlr` |
 | **`specs/glossary.yaml`** | Human + `specifier` | Domain vocabulary | Canonical terms + `forbidden_aliases` checked deterministically across all specs by `leitwerk validate`. | Extended whenever new domain terms appear |
 | **`specs/adr/NNNN-*.md`** | Human + `specifier` | Hard architecture choices (*How, structurally*) | Tech stack, module boundaries, wire/storage formats, and rejected alternatives (`<= 60` lines each). | **Immutable once `accepted`**; replace via `supersedes:` |
-| **`specs/requirements.yaml`** | `specifier` (Human reviews) | Atomic contract (`REQ-NNNN`) | One measurable behavior per ID, linked via `parent_id` to an `HLR-NNNN` with `unit`, `component`, or `acceptance` verification level. | Frozen at Gate 1; 100% mapped to `hlr.yaml` and `spec.md` |
-| **`specs/spec.md`** | `specifier` (Human reviews) | Concrete interfaces | Numbered user flows, exact CLI flags, exit codes, file/JSON schemas, error rules, ADR links, and test seams. | Frozen at Gate 1; `## Open Questions` must be `None.` |
-| **`specs/baseline.lock.json`** | `leitwerk gate entry` | Cryptographic lock | SHA-256 hashes of every file in `specs/` so coding agents build against an unchanging target. | Re-freeze as `baseline-2` when implementation scope changes |
+| **`specs/requirements.yaml`** | `specifier` (Human reviews) | Atomic contract (`REQ-NNNN`) | One measurable behavior per ID, linked via `parent_id` to an `HLR-NNNN` with `unit`, `component`, or `acceptance` verification level. | Frozen at the baseline freeze; 100% mapped to `hlr.yaml` and `spec.md` |
+| **`specs/spec.md`** | `specifier` (Human reviews) | Concrete interfaces | Numbered user flows, exact CLI flags, exit codes, file/JSON schemas, error rules, ADR links, and test seams. | Frozen at the baseline freeze; `## Open Questions` must be `None.` |
+| **`specs/baseline.lock.json`** | `leitwerk baseline freeze` | Cryptographic lock | SHA-256 hashes of every file in `specs/` so coding agents build against an unchanging target. | Re-freeze as `baseline-2` when implementation scope changes |
 
 ### When Should I Write an ADR (and When Not)?
 
@@ -282,7 +282,7 @@ your-project/                       # Branch: main
 
 Branch holdout/main                 # Isolated orphan branch (zero shared Git history with main)
 ├── manifest.yaml                   # test_id -> req_ids (>= 30% HLR-only)
-└── tests/                          # Locked E2E acceptance tests (mounted at Exit Gate only)
+└── tests/                          # Locked E2E acceptance tests (mounted at the release check only)
 ```
 
 ### Pluggable Execution Runtimes (`podman`, `bwrap`, `unboxed`)
@@ -619,7 +619,9 @@ Every PR opened by `leitwerk ticket` or `leitwerk task` updates its PR body **in
 
 ### Project Phases: concept, develop and maintain
 
-The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.24.0 does.
+The design is in [doc/project-phases.md](doc/project-phases.md). This part describes what 0.25.0 does.
+
+**Command names (since 0.25.0).** The gates have new names: `leitwerk baseline freeze` (was `gate entry`), `leitwerk baseline check` (was `gate ticket`) and `leitwerk release check` (was `gate exit`). Options, output and exit codes stay as they were. The old `leitwerk gate ...` commands are hidden from the help. Each prints one line that names the new command and exits with code 2. There are no aliases.
 
 **Why phases exist.** A project does not do the same thing all the time. It designs the product, builds features as fast as it can, and changes a product that people rely on. In early runs the reviewer found a new corner case in every round (exotic input, Unicode oddities, odd files, unlikely combinations of errors). One slice needed 13 review rounds and progress stalled. Worse, fixes for edge cases in an unfinished architecture lock that architecture in. Such cases are better solved later, through requirements, once the design is stable. So the project has a phase, and the phase sets how deep the review goes.
 
@@ -660,7 +662,7 @@ Run the same command again until it switches. When nothing changed since the las
 | `develop` to `maintain` | the quality check |
 | `concept` to `maintain` | both, concept first |
 
-*The concept check.* For each new or changed HLR, REQ, ADR and glossary term (content hash in the record): the spec-auditor (skill `consistency-check`) checks it against the rest of the contract, and the discovery-auditor (skill `audit-discovery`) checks `discovery/` when it changed. The component-test-author writes main-flow tests for the changed REQs and returns test ideas it did not write, which are stored per REQ in the record. When the contract differs from the last `specs/baseline.lock.json`, a new baseline is frozen with the entry gate logic: `--baseline NAME` names it, without the option the last number of the current lock name is raised (`baseline-4.5` becomes `baseline-4.6`) and printed. Contradictions and REQs without any test approach become issues labeled `concept-check`. Other findings are listed in the pull request `phase: concept check`, which also carries the record, the new tests and the lock. The tests fail until the REQ is built, so CI of that pull request must allow it. The next run switches when the record on your checkout covers all elements and no `concept-check` issue is open.
+*The concept check.* For each new or changed HLR, REQ, ADR and glossary term (content hash in the record): the spec-auditor (skill `consistency-check`) checks it against the rest of the contract, and the discovery-auditor (skill `audit-discovery`) checks `discovery/` when it changed. The component-test-author writes main-flow tests for the changed REQs and returns test ideas it did not write, which are stored per REQ in the record. When the contract differs from the last `specs/baseline.lock.json`, a new baseline is frozen as `leitwerk baseline freeze` does: `--baseline NAME` names it, without the option the last number of the current lock name is raised (`baseline-4.5` becomes `baseline-4.6`) and printed. Contradictions and REQs without any test approach become issues labeled `concept-check`. Other findings are listed in the pull request `phase: concept check`, which also carries the record, the new tests and the lock. The tests fail until the REQ is built, so CI of that pull request must allow it. The next run switches when the record on your checkout covers all elements and no `concept-check` issue is open.
 
 *The quality check.* The scope is every built REQ (all its slices done) without a valid quality pass, and every change merged after a review in `develop` that names no REQ. The second part is a heuristic: the newest 100 merged pull requests whose `leitwerk/review` status says "phase develop", whose text and closing issue carry no REQ ID, and that an earlier check did not cover (`changes` in the record). Per REQ the reviewer reviews at full depth with the skill `review-quality`, the component-test-author adds boundary and error tests, and the `deferred` follow-ups of the REQ must be closed or labeled `accepted` (a REQ that waits for one is not reviewed yet). Each blocker and major finding becomes a fix ticket labeled `quality`, minor findings are listed. A REQ gets its pass as soon as its review produced no ticket, and progress is saved even when a run stops on a quota pause. A REQ that waits for an open `quality` ticket is not reviewed again. Unbuilt REQs do not block: they get their pass when they are merged in `maintain`. The record goes into the pull request `phase: quality check`.
 
@@ -675,7 +677,7 @@ To maintain: quality check open for 156 REQs, 3 changes without REQ
 Running:     none
 ```
 
-Without GitHub it says `unknown (GitHub not reachable)`. `leitwerk status` marks each built REQ `[done ✓]` or `[done ○]`, and the dashboard has the tile "Quality pass: N/M REQs" and the same marks on the traceability tab. `leitwerk gate pilot-exit` and the pilot exit tracking issue are gone: the command stops with `replaced: run leitwerk phase maintain` and exit code 2.
+Without GitHub it says `unknown (GitHub not reachable)`. `leitwerk status` marks each built REQ `[done ✓]` or `[done ○]`, and the dashboard has the tile "Quality pass: N/M REQs" and the same marks on the traceability tab. `leitwerk gate pilot-exit` and the pilot exit tracking issue are gone: the old command prints one line that names `leitwerk phase maintain` and exits with code 2.
 
 **Round limit and `gate:decision`.** The review round limit is the smaller of the phase rounds and `max_iterations_per_ticket`. When it is reached with blockers left, `leitwerk ticket` does not halt. It labels the issue and the PR `gate:decision`, comments the blockers, leaves the PR open and exits with code `5`. The operator then runs `leitwerk decide --issue N defer` (merge with a follow-up, only if no blocker concerns a missing acceptance criterion: the blockers go into a `deferred` issue and a confirmation review runs that does not report them again) or `leitwerk decide --issue N fix` (one targeted fix of the listed blockers followed by one more review; `gate:decision` is set again if blockers remain). In phase `maintain`, deferring blockers is refused. When the trusted gate marker lists no blockers, either action releases the gate and runs a confirmation review for manual merge. The blockers travel in a hidden marker in the `gate:decision` comment, and only comments from the owner, members and collaborators count. Exit codes of `decide`: `0` done, `1` the reviewer still requests changes, `5` `gate:decision` set again, `3` and `4` quota and auth pauses. `leitwerk fly` prints one reason line per non-zero slice.
 
@@ -734,7 +736,7 @@ leitwerk task --issue 14
 3. Cross-check and freeze the baseline:
    ```bash
    leitwerk run spec-auditor --skill consistency-check --prompt "Cross-check specs/ before baseline freeze."
-   leitwerk gate entry --baseline baseline-1
+   leitwerk baseline freeze --baseline baseline-1
    ```
 4. For Baseline 1 (or stack changes), run `leitwerk bootstrap-skills` and codify ADR boundaries in `.leitwerk/config/fitness.toml`.
 5. Turn the frozen spec into GitHub issues and blind tests:
@@ -752,8 +754,8 @@ leitwerk task --issue 14
 - **Exit code `4` (`PAUSED`, expired OAuth):** Re-run `leitwerk auth-agy` or `leitwerk auth-claude` and retry.
 - **Exit code `5` (`gate:decision`, review round limit):** Blockers remain and the PR is open. Run `leitwerk decide --issue N defer` or `fix` (see Project Phase).
 
-### Verify a Release Candidate (`leitwerk gate exit`)
-`leitwerk gate exit` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes:
+### Verify a Release Candidate (`leitwerk release check`)
+`leitwerk release check` builds the release candidate, executes every acceptance test declared in `holdout/main:manifest.yaml` against that candidate, blocks release if the manifest is empty or any test fails or is skipped, and writes `evidence.json` with candidate commit SHA, artifact SHA-256, expected test IDs, and per-test outcomes:
 
 ```yaml
 # holdout/main:manifest.yaml
@@ -766,7 +768,7 @@ tests:
 ```
 
 ```bash
-leitwerk gate exit --milestone baseline-1 --holdout-root /path/to/holdout --out-dir /tmp/evidence
+leitwerk release check --milestone baseline-1 --holdout-root /path/to/holdout --out-dir /tmp/evidence
 ```
 
 ---
@@ -816,7 +818,7 @@ Legend: ✅ implemented today · ❌ not yet implemented (planned roadmap).
 | ✅ | **Polyglot project toolchains** | Layered `Containerfile.toolchain`, multi-command `implementation.toml`, CI `implementation-check`, build-cache staging excludes |
 | ✅ | **Fast-track one-shot maintenance mode** | `leitwerk task` for small bugfixes/chores with scope caps, fitness checks, second-model review, and human merge |
 | ✅ | **Independent bugfix fail-to-pass verification** | `leitwerk task --bugfix` / `type:defect` runs new regression tests on both unfixed base commit and fixed workspace, separating behavioral failures from build/setup errors |
-| ✅ | **Executed Exit Gate holdouts** | `leitwerk gate exit` builds the release candidate, runs all `holdout/main:manifest.yaml` tests against it, blocks empty manifests/skipped tests, and writes auditable `evidence.json` |
+| ✅ | **Executed release check holdouts** | `leitwerk release check` builds the release candidate, runs all `holdout/main:manifest.yaml` tests against it, blocks empty manifests/skipped tests, and writes auditable `evidence.json` |
 | ✅ | **Deterministic architectural fitness functions** | `leitwerk fitness` + project-owned `fitness.toml` (file size limits, polyglot ADR boundary rules, anti-patterns, native tool hooks, `--metrics-file` ratchet) |
 | ✅ | **Built-in secret scanner on `implementation/` and `tests/`** | Deterministic pre-push and PR CI scan for AWS keys, GitHub tokens, private keys, and API keys |
 | ✅ | **Parallel DAG Feature Slice execution** | Configurable Flight Levels (`manual`, `queue`, `fleet`) with `leitwerk fly`, isolated `git worktrees`, `allowed_paths` disjointness, OAuth locks, and serialized reviews |
@@ -844,7 +846,7 @@ Tools in the AI coding ecosystem solve different layers of the problem. Leitwerk
 Leitwerk combines five deterministic engineering mechanisms in one small, upgradeable CLI (`uv tool`):
 
 1. **Enforced cross-vendor independence:** One model builds; a different model audits specs, writes blind tests, and reviews every PR (checked deterministically by `leitwerk validate`).
-2. **Hidden holdouts bound to real release approval:** Acceptance tests live on an isolated orphan branch (`holdout/main`) invisible to coding agents, and `leitwerk gate exit` executes them against the built release candidate before emitting `evidence.json`.
+2. **Hidden holdouts bound to real release approval:** Acceptance tests live on an isolated orphan branch (`holdout/main`) invisible to coding agents, and `leitwerk release check` executes them against the built release candidate before emitting `evidence.json`.
 3. **Pluggable isolation with host-held secrets:** Host always owns `.git` and tokens. Pick `podman` (rootless OCI container + polyglot `Containerfile.toolchain` with CI parity), `bwrap` (15 ms Linux kernel sandbox without image builds), or `unboxed` (zero-setup host execution).
 4. **Dual-speed delivery plus anti-rot enforcement:** Full spec-driven baseline flow (`manual`, `queue`, or path-disjoint parallel `fleet` worktrees) alongside bounded one-shot maintenance (`leitwerk task`, with independent base-vs-fix fail-to-pass verification for bugfixes) and deterministic architectural checks (`leitwerk fitness` + secret scanner).
 5. **Central engine, thin consumer repos:** `leitwerk init` and `leitwerk upgrade` keep factory improvements out of your implementation codebase while running governance checks via GitHub Reusable Workflows.
