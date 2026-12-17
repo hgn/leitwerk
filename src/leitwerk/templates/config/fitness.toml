@@ -5,12 +5,6 @@
 # Directories scanned for line caps, pattern rules and secrets. Missing ones are skipped.
 scan_roots = ["implementation", "tests/component", "tests/scenarios"]
 
-[size_limits]
-max_file_lines = 600            # Hard cap in maintain and threshold for size debt.
-pilot_target_file_lines = 2000  # Soft target for implementation files in pilot.
-pilot_max_file_lines = 2500     # Hard cap in pilot.
-exclude_globs = ["*.lock", "*.min.js", "*.svg", "*.json"]
-
 [security]
 # Built-in deterministic secret scanner on the scan_roots above before push and in PR CI.
 block_secrets = true

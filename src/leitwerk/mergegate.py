@@ -94,16 +94,26 @@ def _post(root: Path, sha: str, state: str, description: str) -> None:
 class ReviewGate:
     """Publishes the review outcome as a commit status on the commit that was reviewed."""
 
-    def __init__(self, root: Path, model: str, sha: str | None, branch: str | None) -> None:
+    def __init__(
+        self, root: Path, model: str, sha: str | None, branch: str | None, phase: str = ""
+    ) -> None:
         self.root = root
         self.model = model
         self.sha = sha
         self.branch = branch
+        # The phase the PR is reviewed in is recorded in every verdict description.
+        self.phase = phase
+
+    @property
+    def _who(self) -> str:
+        return f"{self.model}, phase {self.phase}" if self.phase else self.model
 
     @classmethod
-    def start(cls, root: Path, model: str, *, branch: str | None = None) -> ReviewGate:
+    def start(
+        cls, root: Path, model: str, *, branch: str | None = None, phase: str = ""
+    ) -> ReviewGate:
         branch = branch or _git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
-        gate = cls(root, model, head_sha(root), branch)
+        gate = cls(root, model, head_sha(root), branch, phase)
         try:
             gate._start()
         except (OSError, ValueError) as exc:
@@ -131,7 +141,7 @@ class ReviewGate:
 
     def fail(self, reason: str) -> None:
         line = (reason.splitlines() or ["unknown error"])[0]
-        self._publish("failure", f"Agent review failed ({self.model}): {line}")
+        self._publish("failure", f"Agent review failed ({self._who}): {line}")
 
     def finish(self, payload: dict[str, object], blocker: str = "") -> None:
         """Publish the verdict; a merge-gate `blocker` turns an approval into a failure."""
@@ -144,11 +154,11 @@ class ReviewGate:
         if approved and blocker:
             self._publish("failure", blocker)
         elif approved:
-            self._publish("success", f"Agent review approved ({self.model})")
+            self._publish("success", f"Agent review approved ({self._who})")
         elif status == "halt":
-            self._publish("failure", f"Agent review halted ({self.model})")
+            self._publish("failure", f"Agent review halted ({self._who})")
         else:
-            self._publish("failure", f"Agent review requested changes ({self.model})")
+            self._publish("failure", f"Agent review requested changes ({self._who})")
 
     def _publish(self, state: str, description: str) -> None:
         if self.sha is None or self.branch is None:

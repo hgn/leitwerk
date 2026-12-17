@@ -36,7 +36,6 @@ from leitwerk.autopilot import (
 )
 from leitwerk.cli import app as cli_app
 from leitwerk.config import (
-    USAGE_TABLE,
     load_budgets_config,
     load_fitness_config,
     load_implementation_profile,
@@ -185,6 +184,9 @@ def demo_project(tmp_path: Path) -> Path:
     proj = tmp_path / "demo-project"
     _git_init_repo(proj)
     init_project(proj, project_name="demo-project", codeowner="@dev", leitwerk_ref="v0.1.0")
+    # init stores the phase concept here (tested on its own); the phase comes from the
+    # environment fixture in these tests.
+    (proj / ".leitwerk/local.toml").unlink()
     return proj
 
 
@@ -1617,96 +1619,51 @@ def test_init_runtime_forge_implicit_podman_and_interactive(
 
 
 @pytest.mark.parametrize(
-    ("config", "expected"),
+    "config",
     [
-        ("", (600, 2000, 2500)),
-        ("max_file_lines = 200", (200, 2000, 2500)),
-        ("max_file_lines = 3000", (3000, 2000, 2500)),
-        ("target_file_lines = 400", (600, 400, 2500)),
-        ("pilot_target_file_lines = 500\npilot_max_file_lines = 500", (600, 500, 500)),
+        "",
+        "max_file_lines = 200",
+        "target_file_lines = 400",
+        # Misordered limits were an error before 0.23.0; now the whole table is ignored.
+        "pilot_target_file_lines = 2501",
+        "pilot_max_file_lines = 1999",
     ],
 )
-def test_fitness_size_defaults_and_legacy_configs(
-    tmp_path: Path, config: str, expected: tuple[int, int, int]
-) -> None:
+def test_legacy_size_limits_load_and_are_ignored(tmp_path: Path, config: str) -> None:
     config_dir = tmp_path / ".leitwerk/config"
     config_dir.mkdir(parents=True)
     (config_dir / "fitness.toml").write_text(f"[size_limits]\n{config}\n", encoding="utf-8")
-    limits = load_fitness_config(tmp_path).size_limits
-    assert (
-        limits.max_file_lines,
-        limits.pilot_target_file_lines,
-        limits.pilot_max_file_lines,
-    ) == expected
+    assert load_fitness_config(tmp_path).scan_roots == ["implementation", "tests/component"]
 
 
-@pytest.mark.parametrize(
-    "override", ["pilot_target_file_lines = 2501", "pilot_max_file_lines = 1999"]
-)
-def test_fitness_rejects_misordered_limits(demo_project: Path, override: str) -> None:
+@pytest.mark.parametrize("phase", ["concept", "develop", "maintain"])
+@pytest.mark.parametrize("lines", [601, 2001, 2501, 5000])
+def test_fitness_has_no_file_size_check(demo_project: Path, phase: str, lines: int) -> None:
+    os.environ["LEITWERK_PHASE"] = phase
     (demo_project / ".leitwerk/config/fitness.toml").write_text(
-        f"[size_limits]\n{override}\n", encoding="utf-8"
+        "[size_limits]\nmax_file_lines = 50\n", encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="pilot_max_file_lines >= pilot_target_file_lines"):
-        load_fitness_config(demo_project)
-
-
-@pytest.mark.parametrize(
-    ("phase", "lines", "cap", "warning"),
-    [
-        ("pilot", 2000, 2500, False),
-        ("pilot", 2001, 2500, True),
-        ("pilot", 2500, 2500, True),
-        ("pilot", 2501, 2500, False),
-        ("maintain", 600, 600, False),
-        ("maintain", 601, 600, False),
-        ("maintain", 2001, 600, False),
-    ],
-)
-def test_fitness_phase_caps_and_advisory_warnings(
-    demo_project: Path, phase: str, lines: int, cap: int, warning: bool
-) -> None:
-    _set_budget_phase(demo_project, phase)
-    path = demo_project / "implementation/sized.py"
-    path.write_text("# line\n" * lines, encoding="utf-8")
+    (demo_project / "implementation/sized.py").write_text("# line\n" * lines, encoding="utf-8")
     args = ["fitness", "--no-commands", "--repo-root", str(demo_project)]
     runner = CliRunner()
     result = runner.invoke(cli_app, args)
-    assert result.exit_code == int(lines > cap), result.output
-    assert ("WARNING: [size:file-lines-target]" in result.stderr) is warning
-    if lines > cap:
-        assert "VIOLATION: [size:max-file-lines] implementation/sized.py" in result.stderr
-        cap_label = "pilot cap" if phase == "pilot" else "limit"
-        assert f"({cap_label}: {cap})" in result.stderr
-    result = runner.invoke(cli_app, [*args, "--json"])
-    assert result.exit_code == int(lines > cap), result.output
-    payload = json.loads(result.stdout)
-    assert payload["ok"] is (lines <= cap)
-    if phase == "maintain":
-        assert "warnings" not in payload
-    else:
-        assert len(payload["warnings"]) == int(warning)
-    if warning:
-        assert "Aim to keep implementation files under 2000 lines" in payload["warnings"][0]
+    assert result.exit_code == 0, result.output
+    assert "WARNING" not in result.stderr and "size" not in result.stderr
+    payload = json.loads(runner.invoke(cli_app, [*args, "--json"]).stdout)
+    assert payload["ok"] is True
+    assert "warnings" not in payload
 
 
-@pytest.mark.parametrize("phase", ["pilot", "maintain"])
-def test_implementer_receives_file_lines_guidance_only_in_pilot(
-    demo_project: Path, phase: str
-) -> None:
-    _set_budget_phase(demo_project, phase)
-    (demo_project / ".leitwerk/config/fitness.toml").write_text(
-        "[size_limits]\npilot_target_file_lines = 1800\n", encoding="utf-8"
-    )
+@pytest.mark.parametrize("phase", ["develop", "maintain"])
+def test_implementer_prompt_has_no_file_size_hint(demo_project: Path, phase: str) -> None:
+    os.environ["LEITWERK_PHASE"] = phase
     args = ["run", "implementer", "--prompt", "Implement.", "--dry-run"]
     result = CliRunner().invoke(cli_app, [*args, "--repo-root", str(demo_project)])
     assert result.exit_code == 0, result.output
-    assert ("Aim to keep implementation files under" in result.stdout) is (phase == "pilot")
-    if phase == "pilot":
-        assert "Aim to keep implementation files under 1800 lines" in result.stdout
+    assert "Aim to keep implementation files under" not in result.stdout
 
 
-def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
+def test_fitness_engine_polyglot_boundaries_secrets_and_upgrade(
     demo_project: Path,
 ) -> None:
     fit_path = demo_project / ".leitwerk/config/fitness.toml"
@@ -1744,8 +1701,7 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     assert res_clean.exit_code == 0, res_clean.stdout
     assert json.loads(res_clean.stdout)["ok"] is True
 
-    # Inject size, boundary, pattern, and secret violations
-    _set_budget_phase(demo_project, "maintain")
+    # Inject boundary, pattern, and secret violations. The legacy size table is ignored.
     (demo_project / "implementation/src/big.py").write_text("x = 1\n" * 60, encoding="utf-8")
     (demo_project / "implementation/src/core/engine.rs").write_text(
         "use crate::ui::panel;\npub fn run() { Some(1).unwrap(); }\n", encoding="utf-8"
@@ -1757,7 +1713,7 @@ def test_fitness_engine_polyglot_boundaries_size_secrets_and_upgrade(
     bad = run_fitness_checks(demo_project)
     assert not bad.ok
     cats = {v.category for v in bad.violations}
-    assert {"size", "boundary", "pattern", "secret"} <= cats
+    assert {"boundary", "pattern", "secret"} == cats
 
     # Upgrade never overwrites project-owned fitness.toml, and seeds it if missing
     upgrade_project(demo_project, leitwerk_ref="v0.6.0", force=True)
@@ -1839,7 +1795,7 @@ def test_fast_track_task_scope_guard_fitness_feedback_and_approval(
                 )
             if blocking:
                 assert "aws-access-key" in role_prompt
-                assert "WARNING: [size:file-lines-target] implementation/legacy.py" in role_prompt
+                assert "legacy.py" not in role_prompt  # no size check any more
             (r / "implementation/fix.py").write_text("SAFE = True\n", encoding="utf-8")
             return (
                 {"status": "ok", "summary": "fixed secret"},
@@ -2952,6 +2908,38 @@ def test_review_gate_pending_then_success_on_reviewed_sha(
     assert fake.statuses()[1] == (sha, "success", "Agent review approved (claude/sonnet)")
 
 
+@pytest.mark.parametrize("phase", ["develop", "maintain"])
+def test_review_status_records_the_phase_of_the_review(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    fake = FakeGh(pr_repo)
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    ReviewGate.start(pr_repo, "claude/sonnet", phase=phase).finish(APPROVED)
+    description = fake.statuses()[-1][2]
+    assert description == f"Agent review approved (claude/sonnet, phase {phase})"
+    # carried-over approvals are traced back through this prefix
+    assert description.startswith("Agent review approved")
+
+
+def test_ticket_metric_records_the_review_phase() -> None:
+    from leitwerk.metrics import TicketRunMetric, build_ticket_metric
+
+    metric = build_ticket_metric(
+        issue_number="4",
+        issue_title="t",
+        outcome="approved",
+        attempts=1,
+        elapsed_seconds=1.0,
+        pr_url="",
+        steps=[],
+        phase="maintain",
+    )
+    assert metric.to_dict()["phase"] == "maintain"
+    assert TicketRunMetric.from_dict(metric.to_dict()).phase == "maintain"
+    old = {k: v for k, v in metric.to_dict().items() if k != "phase"}
+    assert TicketRunMetric.from_dict(old).phase == ""
+
+
 @pytest.mark.parametrize(
     ("payload", "text"),
     [
@@ -3865,114 +3853,539 @@ def test_run_reviewer_refreshes_status_on_open_ticket_pr(
 
 
 def _set_budget_phase(project: Path, phase: str | None = None) -> Path:
-    path = project / ".leitwerk/config/budgets.toml"
+    """Run the test in `phase`; the environment wins over local.toml and is reset after it."""
     if phase is not None:
-        path.write_text(
-            path.read_text(encoding="utf-8").replace('current = "pilot"', f'current = "{phase}"'),
-            encoding="utf-8",
-        )
-    return path
+        os.environ["LEITWERK_PHASE"] = phase
+    return project / ".leitwerk/config/budgets.toml"
 
 
-def test_phase_config_defaults_and_validation(demo_project: Path) -> None:
+def test_phase_config_defaults_and_validation() -> None:
     from pydantic import ValidationError
 
     from leitwerk.models import PhaseConfig
 
-    cfg = load_budgets_config(demo_project).phase
-    assert (cfg.current, cfg.pilot_review_rounds, cfg.maintain_review_rounds) == ("pilot", 2, 4)
-    assert cfg.review_rounds == 2
-    assert PhaseConfig(current="maintain").review_rounds == 4
-    for bad in (
-        {"current": "ship"},
-        {"current": "build"},
-        {"pilot_review_rounds": 0},
-        {"maintain_review_rounds": 11},
-    ):
+    cfg = PhaseConfig()
+    assert (cfg.develop_review_rounds, cfg.maintain_review_rounds) == (2, 4)
+    assert (cfg.review_rounds("develop"), cfg.review_rounds("maintain")) == (2, 4)
+    for bad in ({"develop_review_rounds": 0}, {"maintain_review_rounds": 11}, {"phase": "x"}):
         with pytest.raises(ValidationError):
             PhaseConfig(**bad)
 
 
-def test_phase_cli_shows_and_switches_without_touching_formatting(
+def test_legacy_phase_keys_still_load() -> None:
+    from leitwerk.models import PhaseConfig
+
+    cfg = PhaseConfig.model_validate(
+        {"current": "pilot", "pilot_review_rounds": 3, "maintain_review_rounds": 5}
+    )
+    assert (cfg.develop_review_rounds, cfg.maintain_review_rounds) == (3, 5)
+
+
+def test_unmigrated_budgets_file_loads(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8").replace(
+        "develop_review_rounds = 2", 'current = "pilot"\npilot_review_rounds = 2'
+    )
+    budgets.write_text(text, encoding="utf-8")
+    assert load_budgets_config(demo_project).phase.develop_review_rounds == 2
+
+
+@pytest.fixture
+def phase_cli(monkeypatch: pytest.MonkeyPatch, demo_project: Path) -> Path:
+    """A project whose phase comes from local.toml, and no work running on GitHub."""
+    monkeypatch.delenv("LEITWERK_PHASE")
+    monkeypatch.setattr("leitwerk.cli.running_work", lambda _r: [])
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
+    monkeypatch.setattr("leitwerk.cli.list_deferred_issues", lambda _r: [])
+    return demo_project
+
+
+def phase_of(project: Path) -> str:
+    import tomllib
+
+    data = tomllib.loads((project / ".leitwerk/local.toml").read_text(encoding="utf-8"))
+    return str(data["phase"])
+
+
+def _phase_run(project: Path, *args: str) -> Result:
+    return CliRunner().invoke(cli_app, ["phase", *args, "--repo-root", str(project)])
+
+
+def test_phase_not_set_shows_and_writes_nothing(phase_cli: Path) -> None:
+    res = _phase_run(phase_cli)
+    assert res.exit_code == 0, res.output
+    assert "Project phase: not set (this checkout)" in res.stdout
+    assert not (phase_cli / ".leitwerk/local.toml").exists()
+
+
+def test_phase_local_toml_read_write_and_budgets_untouched(phase_cli: Path) -> None:
+    budgets = phase_cli / ".leitwerk/config/budgets.toml"
+    before = budgets.read_bytes()
+    local = phase_cli / ".leitwerk/local.toml"
+    res = _phase_run(phase_cli, "develop")
+    assert res.exit_code == 0, res.output
+    assert 'phase = "develop"' in local.read_text(encoding="utf-8")
+    assert "Project phase: develop (this checkout" in _phase_run(phase_cli).stdout
+    assert budgets.read_bytes() == before
+    assert "WARNING: the concept check arrives" in res.stderr
+    assert "Project phase: develop" in format_status_text(
+        collect_project_snapshot(phase_cli, include_github=False)
+    )
+
+
+def test_phase_keeps_other_local_keys(phase_cli: Path) -> None:
+    local = phase_cli / ".leitwerk/local.toml"
+    local.write_text('work_mode = "all"\n', encoding="utf-8")
+    _phase_run(phase_cli, "develop")
+    text = local.read_text(encoding="utf-8")
+    assert 'work_mode = "all"' in text and 'phase = "develop"' in text
+
+
+def test_phase_order_down_is_free_and_up_warns(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    for target in ("maintain", "develop", "concept"):
+        res = _phase_run(phase_cli, target)
+        assert res.exit_code == 0, res.output
+    # down: no warning, no gate call
+    assert "WARNING" not in _phase_run(phase_cli, "concept").stderr
+
+    gate_calls: list[object] = []
+
+    def tracked(root: Path) -> list[str]:
+        gate_calls.append(root)
+        return []
+
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", tracked)
+    up = _phase_run(phase_cli, "maintain")
+    assert up.exit_code == 0, up.output
+    assert "WARNING: the concept check arrives" in up.stderr
+    assert gate_calls == []  # concept to maintain: no interim gate
+    _phase_run(phase_cli, "develop")
+    assert _phase_run(phase_cli, "maintain").exit_code == 0
+    assert len(gate_calls) == 1  # develop to maintain: today's pilot exit gate
+
+
+def test_phase_down_from_maintain_needs_no_gate(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    def fail(_root: Path) -> list[str]:
+        raise AssertionError("no gate when moving down")
+
+    _phase_run(phase_cli, "maintain")
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", fail)
+    res = _phase_run(phase_cli, "develop")
+    assert res.exit_code == 0, res.output
+    assert "WARNING" not in res.output
+
+
+def test_phase_develop_to_maintain_refused_without_gate(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    _phase_run(phase_cli, "develop")
+    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: ["No review recorded."])
+    res = _phase_run(phase_cli, "maintain")
+    assert res.exit_code == 1
+    assert "MISSING: No review recorded." in res.output
+    assert "Project phase: develop" in _phase_run(phase_cli).stdout
+
+
+@pytest.mark.parametrize("old", ["pilot", "build"])
+def test_phase_old_names_point_to_develop(phase_cli: Path, old: str) -> None:
+    res = _phase_run(phase_cli, old)
+    assert res.exit_code == 2
+    assert f"{old} is now develop: run leitwerk phase develop" in res.output
+    assert not (phase_cli / ".leitwerk/local.toml").exists()
+
+
+def test_phase_unknown_name_and_same_phase(phase_cli: Path) -> None:
+    assert _phase_run(phase_cli, "ship").exit_code == 2
+    _phase_run(phase_cli, "develop")
+    again = _phase_run(phase_cli, "develop")
+    assert again.exit_code == 0 and "already" in again.stdout
+
+
+def test_phase_environment_variable_wins_and_blocks_switch(
     monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
-    budgets = _set_budget_phase(demo_project)
-    before = budgets.read_text(encoding="utf-8")
-    runner = CliRunner()
-    root = ["--repo-root", str(demo_project)]
+    from leitwerk.phase import current_phase
 
-    shown = runner.invoke(cli_app, ["phase", *root])
-    assert shown.exit_code == 0, shown.output
-    assert "Project phase: pilot" in shown.stdout
-    assert "blocker" in shown.stdout
+    (demo_project / ".leitwerk/local.toml").write_text('phase = "maintain"\n', encoding="utf-8")
+    assert current_phase(demo_project) == "develop"  # the environment of the fixture
+    res = CliRunner().invoke(cli_app, ["phase", "concept", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1 and "LEITWERK_PHASE" in res.output
+    monkeypatch.delenv("LEITWERK_PHASE")
+    assert current_phase(demo_project) == "maintain"
 
-    switched = runner.invoke(cli_app, ["phase", "maintain", "--no-github", *root])
-    assert switched.exit_code == 0, switched.output
-    assert "maintain" in switched.stdout
-    after = budgets.read_text(encoding="utf-8")
-    assert after == before.replace('current = "pilot"', 'current = "maintain"')
-    assert after.count("\n\n") == before.count("\n\n")
-    assert load_budgets_config(demo_project).phase.current == "maintain"
 
-    back = runner.invoke(cli_app, ["phase", "pilot", *root])
-    assert back.exit_code == 0, back.output
-    assert "WARNING: back to pilot" in back.output
-    assert budgets.read_text(encoding="utf-8") == before
+def test_phase_invalid_value_in_local_toml_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.phase import PhaseError, current_phase
 
-    bad = runner.invoke(cli_app, ["phase", "ship", *root])
-    assert bad.exit_code == 2
+    monkeypatch.delenv("LEITWERK_PHASE")
+    (demo_project / ".leitwerk/local.toml").write_text('phase = "pilot"\n', encoding="utf-8")
+    with pytest.raises(PhaseError, match="`pilot` is now develop"):
+        current_phase(demo_project)
+    res = CliRunner().invoke(cli_app, ["phase", "--repo-root", str(demo_project)])
+    assert res.exit_code == 1
+
+
+RUNNING_ISSUES = {
+    "status:in-progress": [
+        {
+            "number": 7,
+            "title": "Mine",
+            "assignees": [{"login": "me"}],
+            "author": {"login": "me"},
+        },
+        {
+            "number": 8,
+            "title": "Theirs",
+            "assignees": [{"login": "other"}],
+            "author": {"login": "other"},
+        },
+    ],
+    "status:in-review": [
+        {"number": 9, "title": "Unassigned mine", "assignees": [], "author": {"login": "me"}}
+    ],
+}
+RUNNING_PULLS = [
+    {"number": 40, "title": "T", "headRefName": "ticket/gh-7", "author": {"login": "me"}},
+    {"number": 41, "title": "K", "headRefName": "task/fix-it", "author": {"login": "me"}},
+    {"number": 42, "title": "Docs", "headRefName": "docs/phase", "author": {"login": "me"}},
+    {"number": 43, "title": "Other", "headRefName": "ticket/gh-8", "author": {"login": "other"}},
+]
+
+
+def _fake_running_gh(
+    monkeypatch: pytest.MonkeyPatch,
+    issues: dict[str, list[dict[str, object]]],
+    pulls: list[dict[str, object]],
+) -> None:
+    def fake(args: list[str], cwd: Path) -> str:
+        if args[:2] == ["api", "user"]:
+            return json.dumps({"login": "me"})
+        if args[:2] == ["issue", "list"]:
+            return json.dumps(issues.get(args[args.index("--label") + 1], []))
+        if args[:2] == ["pr", "list"]:
+            return json.dumps(pulls)
+        raise AssertionError(args)
+
+    monkeypatch.setattr("leitwerk.running.run_gh", fake)
+    monkeypatch.setattr("leitwerk.running.get_authenticated_login", lambda _r: "me")
+
+
+def test_running_work_lists_own_items_in_individual_mode(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.running import running_work
+
+    _fake_running_gh(monkeypatch, RUNNING_ISSUES, RUNNING_PULLS)
+    assert running_work(demo_project) == [
+        "issue #7 is status:in-progress: Mine",
+        "issue #9 is status:in-review: Unassigned mine",
+        "pull request #40 (ticket/gh-7) is open: T",
+        "pull request #41 (task/fix-it) is open: K",
+    ]
+
+
+def test_running_work_lists_everything_in_work_mode_all(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.running import running_work
+
+    monkeypatch.setenv("LEITWERK_WORK_MODE", "all")
+    _fake_running_gh(monkeypatch, RUNNING_ISSUES, RUNNING_PULLS)
+    lines = running_work(demo_project)
+    assert len(lines) == 6
+    assert any("#8" in line for line in lines) and any("#43" in line for line in lines)
+
+
+def test_running_work_sees_a_held_ticket_lock(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.podman import ticket_checkout_lock
+    from leitwerk.running import running_work
+
+    _fake_running_gh(monkeypatch, {}, [])
+    assert running_work(demo_project) == []
+    with ticket_checkout_lock(demo_project, "12"):
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys;from pathlib import Path;from leitwerk.running import running_work;"
+                "import leitwerk.running as r;r.run_gh=lambda a,c:'[]';"
+                "r.get_authenticated_login=lambda _r:'me';"
+                "print(running_work(Path(sys.argv[1])))",
+                str(demo_project),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    assert "ticket #12 is running (lock held)" in probe.stdout
+    assert running_work(demo_project) == []
+
+
+def test_phase_switch_refused_while_work_runs(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    from leitwerk.running import running_work
+
+    _phase_run(phase_cli, "develop")
+    monkeypatch.setattr("leitwerk.cli.running_work", running_work)
+    _fake_running_gh(monkeypatch, RUNNING_ISSUES, RUNNING_PULLS)
+    for target in ("concept", "maintain"):  # down and up alike
+        res = _phase_run(phase_cli, target)
+        assert res.exit_code == 1, res.output
+        for item in ("issue #7", "issue #9", "pull request #40", "pull request #41"):
+            assert item in res.stderr
+        assert "#8" not in res.stderr and "#42" not in res.stderr
+    assert "Project phase: develop" in _phase_run(phase_cli).stdout
+    assert "--force" not in _phase_run(phase_cli, "--help").stdout
+
+
+def test_phase_switch_refused_without_github(
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
+) -> None:
+    from leitwerk.running import running_work
+
+    monkeypatch.setattr("leitwerk.cli.running_work", running_work)
+    refused = _phase_run(phase_cli, "develop", "--no-github")
+    assert refused.exit_code == 1 and "--no-github" in refused.stderr
+
+    def broken(_args: list[str], _cwd: Path) -> str:
+        from leitwerk.github import DataError
+
+        raise DataError("GitHub", "`gh issue list` failed: not logged in")
+
+    monkeypatch.setattr("leitwerk.running.run_gh", broken)
+    monkeypatch.setattr("leitwerk.running.get_authenticated_login", lambda _r: "me")
+    failed = _phase_run(phase_cli, "develop")
+    assert failed.exit_code == 1
+    assert "not logged in" in failed.stderr and "refused" in failed.stderr
+    assert not (phase_cli / ".leitwerk/local.toml").exists()
 
 
 def test_phase_switch_to_maintain_lists_deferred_issues(
-    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+    monkeypatch: pytest.MonkeyPatch, phase_cli: Path
 ) -> None:
-    monkeypatch.setattr("leitwerk.cli.maintain_blockers", lambda _r: [])
+    _phase_run(phase_cli, "develop")
     monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr(
         "leitwerk.cli.list_deferred_issues",
         lambda _r: [("12", "[DEFECT] Review follow-ups for #3")],
     )
-    res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
+    res = _phase_run(phase_cli, "maintain")
     assert res.exit_code == 0, res.output
     assert "hardening backlog" in res.stdout.lower()
     assert "#12 [DEFECT] Review follow-ups for #3" in res.stdout
 
 
+@pytest.mark.parametrize("command", [["ticket", "--issue", "3", "--dry-run"], ["fly", "--dry-run"]])
+@pytest.mark.parametrize(
+    ("setting", "message"),
+    [
+        (None, "no phase set in this checkout: run leitwerk phase <name>"),
+        (
+            "concept",
+            "phase concept: no implementation; switch with `leitwerk phase develop`",
+        ),
+    ],
+)
+def test_ticket_and_fly_stop_without_phase_and_in_concept(
+    monkeypatch: pytest.MonkeyPatch,
+    demo_project: Path,
+    command: list[str],
+    setting: str | None,
+    message: str,
+) -> None:
+    monkeypatch.delenv("LEITWERK_PHASE")
+    if setting:
+        (demo_project / ".leitwerk/local.toml").write_text(f'phase = "{setting}"\n')
+    res = CliRunner().invoke(cli_app, [*command, "--repo-root", str(demo_project)])
+    assert res.exit_code == 1, res.output
+    assert message in res.stderr
+
+
+@pytest.mark.parametrize("setting", [None, "concept"])
+def test_task_and_decide_stop_without_phase_and_in_concept(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, setting: str | None
+) -> None:
+    monkeypatch.delenv("LEITWERK_PHASE")
+    if setting:
+        (demo_project / ".leitwerk/local.toml").write_text(f'phase = "{setting}"\n')
+    for command in (["task", "Fix it", "--dry-run"], ["decide", "fix", "--issue", "3"]):
+        res = CliRunner().invoke(cli_app, [*command, "--repo-root", str(demo_project)])
+        assert res.exit_code == 1, res.output
+        assert ("no phase set" if setting is None else "phase concept") in res.stderr
+
+
+def test_implementation_commands_run_in_develop_and_maintain(demo_project: Path) -> None:
+    for phase in ("develop", "maintain"):
+        os.environ["LEITWERK_PHASE"] = phase
+        res = CliRunner().invoke(
+            cli_app, ["task", "Fix it", "--dry-run", "--repo-root", str(demo_project)]
+        )
+        assert res.exit_code == 0, res.output
+
+
+def test_run_autopilot_stops_without_implementation_phase(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.phase import PhaseError
+
+    monkeypatch.delenv("LEITWERK_PHASE")
+    update_flight_config(demo_project, level="queue")
+    with pytest.raises(PhaseError, match="no phase set"):
+        run_autopilot(demo_project, dry_run=True, fetch_tickets_fn=lambda _r, _m: [])
+
+
+def test_fly_passes_its_phase_to_ticket_children(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    from leitwerk.workmode import set_work_mode
+
+    (demo_project / ".leitwerk/local.toml").write_text('phase = "maintain"\n', encoding="utf-8")
+    monkeypatch.delenv("LEITWERK_PHASE")
+    set_work_mode(demo_project, "all")
+    update_flight_config(demo_project, level="queue")
+    seen: list[str | None] = []
+
+    def fake_run(
+        *_a: object, env: dict[str, str], **_k: object
+    ) -> subprocess.CompletedProcess[str]:
+        seen.append(env.get("LEITWERK_PHASE"))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr("leitwerk.autopilot.subprocess.run", fake_run)
+    sample = [
+        SliceTicket("1", "Core", "core", "OPEN", ("type:slice",), "", (), ("implementation/core",))
+    ]
+    run_autopilot(
+        demo_project, once=True, fetch_tickets_fn=lambda _r, _m: sample, use_worktrees=False
+    )
+    assert seen == ["maintain"]
+
+
 def test_status_and_dashboard_show_phase(demo_project: Path) -> None:
     snap = collect_project_snapshot(demo_project, include_github=False)
-    assert snap.project_phase == "pilot"
-    assert "Project phase: pilot" in format_status_text(snap)
+    assert snap.project_phase == "develop"
+    text = format_status_text(snap)
+    assert "Project phase: develop (this checkout)" in text
+    assert "Progress 1/5" in text and "Phase 1/5" not in text
     html = render_dashboard_html(snap)
-    assert '<div class="mf phase"><small>Phase</small><b>PILOT</b></div>' in html
+    assert (
+        '<div class="mf phase"><small>Phase</small><b>DEVELOP</b>'
+        '<span class="ph-others">concept / maintain</span></div>'
+    ) in html
     assert "Pilot exit gate" in html
     assert "Not available without GitHub" in html
     html = render_dashboard_html(dataclasses.replace(snap, project_phase="maintain"))
-    assert '<div class="mf phase maint"><small>Phase</small><b>MAINTAIN</b></div>' in html
+    assert '<b>MAINTAIN</b><span class="ph-others">concept / develop</span>' in html
     assert "Pilot exit gate" not in html
+    html = render_dashboard_html(dataclasses.replace(snap, project_phase="concept"))
+    assert '<div class="mf phase concept"><small>Phase</small><b>CONCEPT</b>' in html
+    html = render_dashboard_html(dataclasses.replace(snap, project_phase="not set"))
+    assert '<b>NOT SET</b><span class="ph-others">concept / develop / maintain</span>' in html
+    assert "run <code>leitwerk phase &lt;name&gt;</code>" in html
 
 
-def test_upgrade_adds_phase_table_to_old_budgets(demo_project: Path) -> None:
-    budgets = _set_budget_phase(demo_project)
-    old = budgets.read_text(encoding="utf-8").split("[phase]")[0].rstrip("\n") + "\n"
-    budgets.write_text(old, encoding="utf-8")
-    assert "[phase]" not in old
-    assert load_budgets_config(demo_project).phase.current == "pilot"
+def test_status_without_a_phase_says_not_set(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    monkeypatch.delenv("LEITWERK_PHASE")
+    snap = collect_project_snapshot(demo_project, include_github=False)
+    assert snap.project_phase == "not set"
+    assert "Project phase: not set (this checkout)" in format_status_text(snap)
 
-    report = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
-    assert any("[phase]" in n for n in report.notes)
+
+def test_init_sets_the_phase_concept_and_says_so(tmp_path: Path) -> None:
+    proj = tmp_path / "fresh"
+    _git_init_repo(proj)
+    report = init_project(proj, project_name="fresh", codeowner="@dev")
+    assert (proj / ".leitwerk/local.toml").read_text(encoding="utf-8").count('phase = "concept"')
+    assert any("phase of this checkout to concept" in n for n in report.notes)
+    budgets = (proj / ".leitwerk/config/budgets.toml").read_text(encoding="utf-8")
+    assert "\ncurrent" not in budgets and "pilot" not in budgets
+    assert "develop_review_rounds = 2" in budgets and "proposal_gate" not in budgets
+    again = init_project(proj, project_name="fresh", codeowner="@dev")  # a re-run keeps it
+    assert not any("phase of this checkout" in n for n in again.notes)
+
+
+OLD_BUDGETS_HEAD = "[loop]\nmax_iterations_per_ticket = 6\n\n"
+OLD_PHASE = (
+    "[phase]\n# pilot: fast feature work, narrow reviews. maintain: full review depth.\n"
+    'current   =   "{current}"   # keep this comment\npilot_review_rounds = 3\n'
+    "maintain_review_rounds = 4\n"
+)
+OLD_DISCOVERY = (
+    "[discovery]\naggregates = true\n"
+    "# Contract changes need an accepted proposal. warn becomes enforce two weeks after the\n"
+    "# day below; the maintain phase always enforces.\n"
+    'proposal_gate = "warn"\nproposal_gate_since = "2026-12-01"\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("pilot", "develop"), ("maintain", "maintain"), ("build", "develop")]
+)
+def test_upgrade_moves_the_phase_to_local_toml(demo_project: Path, old: str, new: str) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    head = budgets.read_text(encoding="utf-8").split("[phase]")[0]
+    legacy = OLD_PHASE.format(current=old)
+    if old == "build":
+        legacy = legacy.replace("pilot_review_rounds", "build_review_rounds")
+    budgets.write_text(f"{head}{legacy}\n{OLD_DISCOVERY}\n# tail\n", encoding="utf-8")
+
+    report = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
     text = budgets.read_text(encoding="utf-8")
-    assert text.startswith(old)
-    assert 'current = "pilot"' in text
-    assert (demo_project / ".agents/rules/05-project-phase.md").is_file()
+    assert any(
+        f"project phase to .leitwerk/local.toml of this checkout: {new}" in n for n in report.notes
+    )
+    assert any("Renamed pilot_review_rounds to develop_review_rounds" in n for n in report.notes)
+    assert any("Removed proposal_gate and proposal_gate_since" in n for n in report.notes)
+    local = (demo_project / ".leitwerk/local.toml").read_text(encoding="utf-8")
+    assert f'phase = "{new}"' in local
+    # Only the named lines changed; comments, spacing and the tail stay.
+    assert "[phase]\n# Review round limits per phase." in text
+    assert "\ncurrent" not in text and "proposal_gate" not in text and "pilot" not in text
+    assert "develop_review_rounds = 3\nmaintain_review_rounds = 4\n" in text
+    assert "[discovery]\naggregates = true\n\n# tail\n" in text
+    cfg = load_budgets_config(demo_project)
+    assert (cfg.phase.develop_review_rounds, cfg.phase.maintain_review_rounds) == (3, 4)
 
-    again = upgrade_project(demo_project, leitwerk_ref="v0.2.0")
-    assert not any("[phase]" in n for n in again.notes)
+    again = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
+    assert not any(
+        "project phase" in n or "Renamed pilot" in n or "Removed proposal" in n for n in again.notes
+    )
     assert budgets.read_text(encoding="utf-8") == text
+    assert (demo_project / ".leitwerk/local.toml").read_text(encoding="utf-8") == local
+
+
+def test_upgrade_migration_keeps_an_existing_local_phase(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    text = budgets.read_text(encoding="utf-8").replace("[phase]\n", '[phase]\ncurrent = "pilot"\n')
+    budgets.write_text(text, encoding="utf-8")
+    (demo_project / ".leitwerk/local.toml").write_text('phase = "maintain"\n', encoding="utf-8")
+    report = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
+    assert 'phase = "maintain"' in (demo_project / ".leitwerk/local.toml").read_text("utf-8")
+    assert any("keeps its own phase" in n for n in report.notes)
+    assert "\ncurrent" not in budgets.read_text(encoding="utf-8")
+
+
+def test_upgrade_of_a_current_project_changes_nothing_about_the_phase(demo_project: Path) -> None:
+    budgets = demo_project / ".leitwerk/config/budgets.toml"
+    before = budgets.read_bytes()
+    report = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
+    assert budgets.read_bytes() == before
+    assert not (demo_project / ".leitwerk/local.toml").exists()
+    assert not any("phase" in n.lower() and "local.toml" in n for n in report.notes)
 
 
 def test_reviewer_phase_prompt_has_phase_round_and_previous_blockers() -> None:
-    from leitwerk.models import PhaseConfig
     from leitwerk.phase import reviewer_phase_prompt
 
     blocker: dict[str, object] = {
@@ -3982,12 +4395,12 @@ def test_reviewer_phase_prompt_has_phase_round_and_previous_blockers() -> None:
         "actual": "no output",
     }
     prompt = reviewer_phase_prompt(
-        PhaseConfig(), round_no=2, round_limit=2, previous_blockers=[blocker]
+        "develop", round_no=2, round_limit=2, previous_blockers=[blocker]
     )
-    assert "Project phase: pilot" in prompt
+    assert "Project phase: develop" in prompt
     assert "Review round: 2 of 2." in prompt
     assert "F3 at a.py:1: no output" in prompt
-    assert "Review round" not in reviewer_phase_prompt(PhaseConfig(current="maintain"))
+    assert "Review round" not in reviewer_phase_prompt("maintain")
 
 
 def test_run_reviewer_prompt_includes_phase(
@@ -4020,7 +4433,7 @@ def test_run_reviewer_prompt_includes_phase(
     )
     assert res.exit_code == 0, res.output
     assert prompts[0].startswith("go")
-    assert "Project phase: pilot" in prompts[0]
+    assert "Project phase: develop" in prompts[0]
 
 
 def _patch_ticket_verify_pass(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4094,7 +4507,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     assert halted == []
     assert roles_run.count("reviewer") == 2
     assert roles_run.count("implementer") == 2
-    assert "Project phase: pilot" in review_prompts[0]
+    assert "Project phase: develop" in review_prompts[0]
     assert "Review round: 1 of 2." in review_prompts[0]
     assert "Previous blockers" not in review_prompts[0]
     assert "Review round: 2 of 2." in review_prompts[1]
@@ -4102,7 +4515,7 @@ def test_ticket_round_limit_parks_pr_for_decision(
     assert "F1" not in review_prompts[1]
     assert len(marked) == 1
     issue, pr, blockers, limit, phase = marked[0]
-    assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "pilot")
+    assert (issue, pr, limit, phase) == ("42", "https://github.com/hgn/demo/pull/42", 2, "develop")
     assert len(blockers) == 1
     assert blockers[0]["id"] == "F3"
     assert "GATE DECISION" in res.output
@@ -4160,7 +4573,7 @@ def test_mark_gate_decision_labels_issue_and_pr_and_comments(
     monkeypatch.setattr(github, "_run_gh", fake_gh)
     blocker: dict[str, object] = {"id": "F3", "location": "a.py:1", "actual": "broken <b> --> end"}
     github.mark_gate_decision(
-        tmp_path, "7", "https://x/pull/9", [blocker], round_limit=2, phase="pilot"
+        tmp_path, "7", "https://x/pull/9", [blocker], round_limit=2, phase="develop"
     )
     assert calls[0][:3] == ["label", "create", "gate:decision"]
     assert ["issue", "edit", "7", "--add-label", "gate:decision"] in calls
@@ -4214,39 +4627,6 @@ def test_phase_rule_fits_line_cap_and_templates_mention_phase() -> None:
     assert "leitwerk phase" in (TEMPLATES / "docs/operator-guide.md").read_text("utf-8")
 
 
-LEGACY_PHASE = (
-    "[phase]\n# build: fast feature work, narrow reviews. maintain: full review depth.\n"
-    'current   =   "build"   # keep this comment\nbuild_review_rounds = 3\n'
-    "maintain_review_rounds = 4\n"
-)
-
-
-def test_upgrade_migrates_legacy_build_phase_and_keeps_formatting(demo_project: Path) -> None:
-    budgets = _set_budget_phase(demo_project)
-    head = budgets.read_text(encoding="utf-8").split("[phase]")[0]
-    budgets.write_text(f"{head}{LEGACY_PHASE}\n# tail\n", encoding="utf-8")
-    with pytest.raises(Exception, match="build"):
-        load_budgets_config(demo_project)
-
-    report = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
-    assert any("`build` to `pilot`" in n for n in report.notes)
-    text = budgets.read_text(encoding="utf-8")
-    assert 'current   =   "pilot"   # keep this comment\npilot_review_rounds = 3\n' in text
-    assert "# pilot: fast feature work" in text
-    assert "\n# tail\n" in text
-    assert "\n" + USAGE_TABLE in text
-    assert load_budgets_config(demo_project).usage.days == 30
-    assert upgrade_project(demo_project, leitwerk_ref="v0.10.0") is not None
-    assert budgets.read_text(encoding="utf-8").count("[usage]") == 1
-    assert "build_review" not in text
-    cfg = load_budgets_config(demo_project).phase
-    assert (cfg.current, cfg.pilot_review_rounds) == ("pilot", 3)
-
-    again = upgrade_project(demo_project, leitwerk_ref="v0.10.0")
-    assert not any("`build`" in n for n in again.notes)
-    assert budgets.read_text(encoding="utf-8") == text
-
-
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
 
@@ -4269,6 +4649,8 @@ class PilotGh:
             if label == "pilot-exit" and self.tracking:
                 rows.append({"number": 9, "title": "[GATE] Pilot exit review", "state": "OPEN"})
             out = json.dumps(rows)
+        elif args[:2] == ["api", "user"]:
+            out = json.dumps({"login": "dev"})
         elif args[:2] == ["issue", "view"]:
             out = json.dumps({"comments": self.comments})
         elif args[:2] == ["issue", "create"]:
@@ -4282,6 +4664,13 @@ class PilotGh:
 def marker_comment(sha: str, verdict: str, assoc: str = "OWNER") -> dict[str, str]:
     body = f"<!-- leitwerk:pilot-exit sha={sha} verdict={verdict} -->\nsummary"
     return {"body": body, "authorAssociation": assoc}
+
+
+@pytest.fixture
+def local_develop(monkeypatch: pytest.MonkeyPatch, demo_project: Path) -> None:
+    """This checkout is in develop through local.toml, as after `leitwerk phase develop`."""
+    monkeypatch.delenv("LEITWERK_PHASE")
+    (demo_project / ".leitwerk/local.toml").write_text('phase = "develop"\n', encoding="utf-8")
 
 
 @pytest.fixture
@@ -4336,6 +4725,7 @@ def test_preconditions_block_on_open_slices_and_deferred(pilot_gh: PilotGh, tmp_
 )
 def test_phase_maintain_refuses(
     pilot_gh: PilotGh,
+    local_develop: None,
     demo_project: Path,
     comments: list[dict[str, str]],
     deferred: bool,
@@ -4344,16 +4734,17 @@ def test_phase_maintain_refuses(
     pilot_gh.comments = comments
     if deferred:
         pilot_gh.lists[("open", "deferred")] = [{"number": 4, "title": "Hardening"}]
-    before = _set_budget_phase(demo_project).read_text(encoding="utf-8")
+    local = demo_project / ".leitwerk/local.toml"
+    before = local.read_text(encoding="utf-8")
     res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
     assert res.exit_code == 1, res.output
     assert expected in res.output
     assert "leitwerk gate pilot-exit" in res.output
-    assert (demo_project / ".leitwerk/config/budgets.toml").read_text(encoding="utf-8") == before
+    assert local.read_text(encoding="utf-8") == before
 
 
 def test_phase_maintain_refuses_without_tracking_issue(
-    pilot_gh: PilotGh, demo_project: Path
+    pilot_gh: PilotGh, local_develop: None, demo_project: Path
 ) -> None:
     pilot_gh.tracking = False
     res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
@@ -4362,13 +4753,13 @@ def test_phase_maintain_refuses_without_tracking_issue(
 
 
 def test_phase_maintain_succeeds_after_passed_gate(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+    pilot_gh: PilotGh, local_develop: None, monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
     monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
     pilot_gh.comments = [marker_comment(OTHER_SHA, "changes_requested"), marker_comment(SHA, "ok")]
     res = CliRunner().invoke(cli_app, ["phase", "maintain", "--repo-root", str(demo_project)])
     assert res.exit_code == 0, res.output
-    assert load_budgets_config(demo_project).phase.current == "maintain"
+    assert phase_of(demo_project) == "maintain"
 
 
 def _fake_reviewer(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> list[str]:
@@ -4498,30 +4889,30 @@ def test_pilot_exit_skill_role_and_labels() -> None:
 
 
 def test_phase_switch_both_ways_needs_fresh_gate_after_maintain(
-    pilot_gh: PilotGh, monkeypatch: pytest.MonkeyPatch, demo_project: Path
+    pilot_gh: PilotGh, local_develop: None, monkeypatch: pytest.MonkeyPatch, demo_project: Path
 ) -> None:
     monkeypatch.setattr("leitwerk.cli.shutil.which", lambda _name: None)
     runner = CliRunner()
     args = ["--repo-root", str(demo_project)]
     pilot_gh.comments = [marker_comment(SHA, "ok")]
     assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
-    assert load_budgets_config(demo_project).phase.current == "maintain"
+    assert phase_of(demo_project) == "maintain"
 
-    back = runner.invoke(cli_app, ["phase", "pilot", *args])
+    back = runner.invoke(cli_app, ["phase", "develop", *args])
     assert back.exit_code == 0, back.output
-    assert "WARNING" in back.output
-    assert load_budgets_config(demo_project).phase.current == "pilot"
+    assert "WARNING" not in back.output  # down is free
+    assert phase_of(demo_project) == "develop"
 
     # main moved on during the new feature track: the old ok marker is stale
     monkeypatch.setattr("leitwerk.pilotexit.origin_main_sha", lambda _r, **_k: OTHER_SHA)
     stale = runner.invoke(cli_app, ["phase", "maintain", *args])
     assert stale.exit_code == 1
     assert "but origin/main is" in stale.output
-    assert load_budgets_config(demo_project).phase.current == "pilot"
+    assert phase_of(demo_project) == "develop"
 
     pilot_gh.comments.append(marker_comment(OTHER_SHA, "ok"))
     assert runner.invoke(cli_app, ["phase", "maintain", *args]).exit_code == 0
-    assert load_budgets_config(demo_project).phase.current == "maintain"
+    assert phase_of(demo_project) == "maintain"
 
 
 def test_banner_and_run_header_show_phase(
@@ -4529,10 +4920,10 @@ def test_banner_and_run_header_show_phase(
 ) -> None:
     from leitwerk.progress import ProgressReporter
 
-    ProgressReporter().banner("Issue #4: Demo", goal="g", runtime="bwrap", phase="pilot")
-    assert "==> Issue #4: Demo [runtime: bwrap] [phase: pilot]" in capsys.readouterr().err
+    ProgressReporter().banner("Issue #4: Demo", goal="g", runtime="bwrap", phase="develop")
+    assert "==> Issue #4: Demo [runtime: bwrap] [phase: develop]" in capsys.readouterr().err
     res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
-    assert "==> Gate ticket [phase: pilot]" in res.output
+    assert "==> Gate ticket [phase: develop]" in res.output
     res = CliRunner().invoke(
         cli_app, ["run", "reviewer", "--prompt", "x", "--dry-run", "--repo-root", str(demo_project)]
     )
@@ -4555,7 +4946,7 @@ def test_compat_rules_per_phase_in_templates() -> None:
     assert "Breaking a public interface is a `blocker`" in rule
     for skill in ("review-pr", "implement-ticket"):
         text = (TEMPLATES / f"agents/skills/{skill}/SKILL.md").read_text("utf-8")
-        assert "pilot" in text and "maintain" in text
+        assert "develop" in text and "maintain" in text
 
 
 SLICE_ITEM = {
@@ -4759,7 +5150,7 @@ def test_decide_defer_files_followup_releases_labels_and_runs_confirmation_revie
     assert ["pr", "edit", "https://x/pull/9", "--remove-label", "gate:decision"] in gh.calls
     assert "F3, F4" in prompts[0]
     assert "Do not report them again" in prompts[0]
-    assert "Project phase: pilot" in prompts[0]
+    assert "Project phase: develop" in prompts[0]
     assert "OK: #5 deferred" in res.output
 
 
@@ -4780,7 +5171,7 @@ def test_decide_defer_exits_1_when_reviewer_still_requests_changes(
 
 
 @pytest.mark.parametrize("verdict", ["approved", "empty_rejection", "outside_blocker"])
-@pytest.mark.parametrize("phase", ["pilot", "maintain"])
+@pytest.mark.parametrize("phase", ["develop", "maintain"])
 @pytest.mark.parametrize("action", ["fix", "defer"])
 def test_decide_confirms_empty_gate(
     monkeypatch: pytest.MonkeyPatch,
@@ -4885,7 +5276,7 @@ def test_decide_fix_runs_one_iteration_with_only_the_listed_blockers(
     assert [state for _, state, _ in gate.statuses()] == ["pending", "success"]
     assert "Approved plan" not in prompts["implementer"]
     assert "crashes on empty input" in prompts["implementer"]
-    assert "Project phase: pilot" in prompts["implementer"]
+    assert "Project phase: develop" in prompts["implementer"]
     assert "Review round: 1 of 1." in prompts["reviewer"]
     assert "F4 at b.py:2: wrong total" in prompts["reviewer"]
     assert ["issue", "edit", "5", "--remove-label", "gate:decision"] in gh.calls
@@ -4937,7 +5328,7 @@ def test_fast_track_task_passes_phase_line_to_implementer(
     CliRunner().invoke(
         cli_app, ["task", "Fix it", "--local", "-q", "--repo-root", str(demo_project)]
     )
-    assert "Project phase: pilot" in prompts["implementer"]
+    assert "Project phase: develop" in prompts["implementer"]
 
 
 def test_fly_prints_one_reason_line_per_failed_slice(
@@ -5459,14 +5850,14 @@ def test_header_token_only_when_a_profile_is_active(
 
     state = demo_project / ".leitwerk"
     name = active_profile_name(state)
-    ProgressReporter().banner("T", goal="g", phase="pilot", model_profile=name)
-    assert "==> T [phase: pilot]\n" in capsys.readouterr().err
+    ProgressReporter().banner("T", goal="g", phase="develop", model_profile=name)
+    assert "==> T [phase: develop]\n" in capsys.readouterr().err
     monkeypatch.setenv("LEITWERK_MODEL_PROFILE", "cheap")
     name = active_profile_name(state)
-    ProgressReporter().banner("T", goal="g", phase="pilot", model_profile=name)
-    assert "==> T [phase: pilot] [model-profile: cheap]" in capsys.readouterr().err
+    ProgressReporter().banner("T", goal="g", phase="develop", model_profile=name)
+    assert "==> T [phase: develop] [model-profile: cheap]" in capsys.readouterr().err
     res = CliRunner().invoke(cli_app, ["gate", "ticket", "--repo-root", str(demo_project)])
-    assert "==> Gate ticket [phase: pilot] [model-profile: cheap]" in res.output
+    assert "==> Gate ticket [phase: develop] [model-profile: cheap]" in res.output
 
 
 def test_status_and_metrics_carry_the_profile(
@@ -5800,6 +6191,20 @@ def remote_project(demo_project: Path, tmp_path: Path) -> Path:
     _git(demo_project, "remote", "add", "origin", str(bare))
     _git(demo_project, "push", "-u", "origin", "main")
     return demo_project
+
+
+def test_ticket_worktree_gets_the_phase_of_the_starting_checkout(
+    monkeypatch: pytest.MonkeyPatch, remote_project: Path
+) -> None:
+    from leitwerk.phase import current_phase
+    from leitwerk.worktree import ticket_worktree
+
+    monkeypatch.delenv("LEITWERK_PHASE")
+    (remote_project / ".leitwerk/local.toml").write_text('phase = "maintain"\n', encoding="utf-8")
+    with ticket_worktree(remote_project, "11") as wt:
+        assert wt != remote_project
+        assert current_phase(wt) == "maintain"
+    assert current_phase(remote_project) == "maintain"
 
 
 def _git_out(repo: Path, *args: str) -> str:
@@ -6218,13 +6623,11 @@ def test_ticket_worktree_resumes_from_existing_branch_and_merges_main(
     cleanup_ticket_worktree(remote_project, second, force=True)
 
 
-def test_implementer_prompt_carries_pilot_failing_test_rule() -> None:
-    from leitwerk.models import PhaseConfig
-
-    pilot = implementer_phase_prompt(PhaseConfig(current="pilot"))
-    maintain = implementer_phase_prompt(PhaseConfig(current="maintain"))
-    assert "no reason to halt" in pilot
-    assert "no reason to halt" not in maintain
+def test_implementer_prompt_carries_develop_failing_test_rule() -> None:
+    develop = implementer_phase_prompt("develop")
+    assert "no reason to halt" in develop
+    assert "no reason to halt" not in implementer_phase_prompt("maintain")
+    assert "no reason to halt" not in implementer_phase_prompt("concept")
 
 
 def test_decide_records_which_way_the_operator_went(
@@ -6649,36 +7052,31 @@ def test_debt_without_markers_and_outside_git(tmp_path: Path) -> None:
     assert res.exit_code == 1
 
 
-def test_debt_and_pilot_exit_report_maintain_cap_in_pilot(
+def test_debt_and_pilot_exit_ignore_file_size(
     pilot_gh: PilotGh, demo_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (demo_project / ".leitwerk/config/fitness.toml").write_text(
-        "[size_limits]\nmax_file_lines = 650\n", encoding="utf-8"
+        "[size_limits]\nmax_file_lines = 50\n", encoding="utf-8"
     )
-    (demo_project / "implementation/oversized.py").write_text("# line\n" * 651, encoding="utf-8")
-    (demo_project / "implementation/at_cap.py").write_text("# line\n" * 650, encoding="utf-8")
-    (demo_project / "implementation/ignored.svg").write_text("<line />\n" * 651, encoding="utf-8")
+    (demo_project / "implementation/oversized.py").write_text("# line\n" * 3000, encoding="utf-8")
     assert run_fitness_checks(demo_project).ok
-    expected = "[size:max-file-lines] implementation/oversized.py"
     runner = CliRunner()
     root_arg = ["--repo-root", str(demo_project)]
     result = runner.invoke(cli_app, ["debt", *root_arg])
     assert result.exit_code == 0, result.output
-    assert expected in result.stdout
-    assert "limit: 650" in result.stdout
-    assert result.stdout.count("[size:max-file-lines]") == 1
+    assert "oversized" not in result.stdout and "DEBT" not in result.stdout
 
     def fake_run_role(
         _root: Path, _role: str, prompt: str, **_kw: object
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
-        assert expected in prompt
+        assert "oversized" not in prompt and "size:" not in prompt
         return {"dry_run_command": "test reviewer"}, [], UsageMetrics()
 
     monkeypatch.setattr("leitwerk.cli._run_role", fake_run_role)
     monkeypatch.setattr("leitwerk.cli.head_sha", lambda _r: SHA)
     result = runner.invoke(cli_app, ["gate", "pilot-exit", "--dry-run", *root_arg])
     assert result.exit_code == 0, result.output
-    assert expected in result.stdout
+    assert "oversized" not in result.stdout
 
 
 def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path) -> None:
@@ -6689,7 +7087,7 @@ def test_dashboard_and_pilot_exit_carry_the_shortcut_ledger(shortcut_repo: Path)
     assert "Shortcut ledger" in html_doc
     assert "implementation/b.c:2" in html_doc
     assert "no-trigger" in html_doc
-    fit = run_fitness_checks(shortcut_repo, run_commands=False, phase="maintain")
+    fit = run_fitness_checks(shortcut_repo, run_commands=False)
     evidence = "\n".join(_pilot_exit_evidence(shortcut_repo, fit))
     assert "implementation/a.py:2, ceiling: reads all rows at once" in evidence
     assert "4 markers, 1 with no trigger." in evidence

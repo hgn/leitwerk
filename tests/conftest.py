@@ -75,3 +75,10 @@ def isolated_home(
             if hasattr(module, constant):
                 monkeypatch.setattr(module, constant, home / relative)
     yield home
+
+
+@pytest.fixture(autouse=True)
+def develop_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests run implementation commands, which need a phase. Tests of the phase itself
+    remove the variable."""
+    monkeypatch.setenv("LEITWERK_PHASE", "develop")

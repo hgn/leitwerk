@@ -10,11 +10,12 @@ from pathlib import Path
 
 import yaml
 
-from leitwerk.config import factory_state_dir, load_budgets_config, load_implementation_profile
+from leitwerk.config import factory_state_dir, load_implementation_profile
 from leitwerk.discoverygate import discovery_tree, entry_findings
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.implementation import run_implementation_checks
 from leitwerk.models import BaselineLock, HoldoutFeedback, HoldoutManifest
+from leitwerk.phase import PhaseError, current_phase
 from leitwerk.podman import FORBIDDEN_ENV_KEYS
 from leitwerk.ratchet import evaluate_ratchet
 from leitwerk.testfirst import BLIND_METRIC, blind_requirement_ids
@@ -65,7 +66,11 @@ def run_entry_gate(repo_root: Path, baseline_name: str) -> GateResult:
             messages=["specs/spec.md still has open questions; cannot freeze baseline."],
         )
 
-    phase = load_budgets_config(repo_root).phase.current
+    # Findings only block in maintain. Without a phase they are warnings, as in develop.
+    try:
+        phase = current_phase(repo_root) or "develop"
+    except PhaseError:
+        phase = "develop"
     errors, warnings = entry_findings(repo_root, phase)
     if errors:
         return GateResult(

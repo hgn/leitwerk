@@ -32,7 +32,7 @@ from leitwerk.models import (
     ForgeBackend,
     RuntimeBackend,
 )
-from leitwerk.phase import ensure_phase_table, migrate_legacy_phase_names
+from leitwerk.phase import migrate_phase_settings, set_phase
 from leitwerk.projectblocks import (
     BEGIN,
     END,
@@ -42,7 +42,6 @@ from leitwerk.projectblocks import (
     merge_project_parts,
     migrate_role_card,
 )
-from leitwerk.proposalgate import ensure_gate_keys
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -412,8 +411,13 @@ def init_project(
             seed_dst.write_bytes(_render_template(seed_src, tokens))
             report.created.append(dst_rel)
 
-    if ensure_gate_keys(root):
-        report.notes.append("Stored the proposal gate switch day in budgets.toml (warn, 14 days).")
+    if ".leitwerk/config/budgets.toml" not in report.skipped_existing:
+        # A new project starts by designing it. A re-run keeps the phase the checkout has.
+        set_phase(root, "concept")
+        report.notes.append(
+            "Set the phase of this checkout to concept (a new project starts by designing). "
+            "Switch with `leitwerk phase develop` when the concept is ready."
+        )
 
     _write_version_toml(
         root,
@@ -646,21 +650,13 @@ def upgrade_project(
         )
 
     if (factory_state_dir(root) / "config/budgets.toml").is_file():
-        if migrate_legacy_phase_names(root):
-            report.notes.append("Renamed phase `build` to `pilot` in budgets.toml.")
-        if ensure_phase_table(root):
-            report.notes.append("Added [phase] table to budgets.toml (default: pilot).")
+        report.notes.extend(migrate_phase_settings(root))
         if ensure_usage_table(root):
             report.notes.append("Added [usage] table to budgets.toml (default: 30 days).")
         if ensure_agents_md_project_key(root):
             report.notes.append(
                 "Added agents_md_project = 40 to [line_limits] in budgets.toml "
                 "(cap for the AGENTS.md project blocks)."
-            )
-        if ensure_gate_keys(root):
-            report.notes.append(
-                "Stored the proposal gate switch day in budgets.toml: contract changes without "
-                "an accepted proposal warn for 14 days, then fail."
             )
 
     _write_version_toml(

@@ -9,6 +9,7 @@ description: >-
 
 ## Precondition
 - `specs/baseline.lock.json` exists and `leitwerk gate ticket` passes.
+- Cutting tickets works in every phase. Running them (`leitwerk ticket`, `fly`) needs the phase `develop` or `maintain`; in `concept` they stop.
 
 ## Procedure
 1. Read `specs/requirements.yaml`, `specs/spec.md`, and `specs/adr/*.md`.

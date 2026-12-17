@@ -4,6 +4,7 @@ proposal guard, and the discovery numbers of status and the dashboard."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -22,13 +23,7 @@ from leitwerk.gates import run_entry_gate
 from leitwerk.github import GhResult, IssueThread
 from leitwerk.models import HlrFile, RequirementsFile
 from leitwerk.proposal import ChangePackage, Touch, package_comment
-from leitwerk.proposalgate import (
-    effective_mode,
-    ensure_gate_keys,
-    is_contract_path,
-    referenced_proposals,
-)
-from leitwerk.scaffold import upgrade_project
+from leitwerk.proposalgate import is_contract_path, referenced_proposals
 from leitwerk.status import collect_project_snapshot, format_status_text
 from leitwerk.validate import validate_repo
 
@@ -101,11 +96,9 @@ def project(demo_project: Path) -> Path:  # noqa: F811
 
 
 def set_phase(root: Path, phase: str) -> None:
-    path = root / ".leitwerk/config/budgets.toml"
-    path.write_text(
-        path.read_text(encoding="utf-8").replace('current = "pilot"', f'current = "{phase}"'),
-        encoding="utf-8",
-    )
+    """The phase of this checkout. The environment wins over local.toml; the conftest
+    fixture undoes the change after the test."""
+    os.environ["LEITWERK_PHASE"] = phase
 
 
 # links into the contract
@@ -206,7 +199,7 @@ def dirty_discovery(root: Path) -> None:
     write_contract(root)
 
 
-def test_pilot_reports_discovery_findings_as_warnings(project: Path) -> None:
+def test_develop_reports_discovery_findings_as_warnings(project: Path) -> None:
     dirty_discovery(project)
     res = run_entry_gate(project, "baseline-1")
     assert res.ok
@@ -214,6 +207,13 @@ def test_pilot_reports_discovery_findings_as_warnings(project: Path) -> None:
     assert "1 [OPEN] marker" in joined
     assert "HLR-0001 is touched by open hotspot(s) HS-1" in joined
     assert "HLR-0001 is new in this baseline and has no `source`" in joined
+
+
+def test_concept_reports_discovery_findings_as_warnings(project: Path) -> None:
+    dirty_discovery(project)
+    set_phase(project, "concept")
+    res = run_entry_gate(project, "baseline-1")
+    assert res.ok and len(res.warnings) == 3
 
 
 def test_maintain_turns_the_same_findings_into_errors(project: Path) -> None:
@@ -232,7 +232,7 @@ def test_clean_discovery_has_no_findings(project: Path) -> None:
 
 def test_old_hlrs_need_no_source_in_maintain(project: Path) -> None:
     write_contract(project)
-    run_entry_gate(project, "baseline-1")  # pilot freeze with warnings
+    run_entry_gate(project, "baseline-1")  # develop freeze with warnings
     commit_all(project, "freeze")
     set_phase(project, "maintain")
     write_discovery(project)
@@ -240,7 +240,7 @@ def test_old_hlrs_need_no_source_in_maintain(project: Path) -> None:
     assert run_entry_gate(project, "baseline-2").ok
 
 
-@pytest.mark.parametrize("phase", ["pilot", "maintain"])
+@pytest.mark.parametrize("phase", ["concept", "develop", "maintain"])
 def test_invalid_events_always_fail(project: Path, phase: str) -> None:
     set_phase(project, phase)
     (project / "discovery/events.yaml").write_text(
@@ -337,65 +337,22 @@ def change_contract(root: Path, message: str = "specs: change") -> None:
     commit_all(root, message)
 
 
-def set_mode(root: Path, mode: str, since: str | None = None) -> None:
-    path = root / ".leitwerk/config/budgets.toml"
-    text = path.read_text(encoding="utf-8")
-    lines = [ln for ln in text.splitlines() if not ln.startswith("proposal_gate")]
-    text = "\n".join(lines) + "\n"
-    text = text.replace("[discovery]\n", f'[discovery]\nproposal_gate = "{mode}"\n', 1)
-    if since:
-        text = text.replace("[discovery]\n", f'[discovery]\nproposal_gate_since = "{since}"\n', 1)
-    path.write_text(text, encoding="utf-8")
-
-
-def rebase_config(root: Path, mode: str, since: str | None = None) -> None:
-    """The guard reads budgets from the base ref, so put the mode there."""
-    git(root, "checkout", "-q", "base")
-    set_mode(root, mode, since)
-    commit_all(root, "config")
-    git(root, "checkout", "-q", "change")
-    git(root, "rebase", "-q", "base")
-
-
-def test_no_reference_fails_in_enforce_mode(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
+def test_no_reference_fails(repo: Path, forge: Forge) -> None:
     change_contract(repo)
     code, out = guard(repo, "base")
     assert code == 1
     assert "names no proposal" in out and "specs/glossary.yaml" in out
 
 
-def test_no_reference_only_warns_in_warn_mode(
-    repo: Path, forge: Forge, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("leitwerk.proposalgate.today", lambda: date(2026, 12, 20))
-    rebase_config(repo, "warn", since="2026-12-16")
+@pytest.mark.parametrize("phase", ["concept", "develop", "maintain"])
+def test_the_gate_enforces_in_every_phase(repo: Path, forge: Forge, phase: str) -> None:
+    set_phase(repo, phase)
     change_contract(repo)
     code, out = guard(repo, "base")
-    assert code == 0
-    assert "WARNING" in out and "mode: warn" in out
-
-
-def test_warn_turns_into_enforce_after_two_weeks(
-    repo: Path, forge: Forge, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("leitwerk.proposalgate.today", lambda: date(2026, 12, 30))
-    rebase_config(repo, "warn", since="2026-12-16")
-    change_contract(repo)
-    assert guard(repo, "base")[0] == 1
-
-
-def test_maintain_always_enforces(repo: Path, forge: Forge) -> None:
-    set_phase(repo, "maintain")
-    commit_all(repo, "phase")
-    git(repo, "branch", "-f", "base")
-    change_contract(repo)
-    code, out = guard(repo, "base")
-    assert code == 1 and "mode: enforce (phase maintain)" in out
+    assert code == 1 and "names no proposal" in out
 
 
 def test_issue_without_accepted_label_fails(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.issues[7] = ["proposal"]
     forge.body = "Proposal: #7"
     change_contract(repo)
@@ -404,7 +361,6 @@ def test_issue_without_accepted_label_fails(repo: Path, forge: Forge) -> None:
 
 
 def test_label_set_by_a_non_member_does_not_count(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.accept(7, by="stranger")
     forge.body = "Proposal: #7"
     change_contract(repo)
@@ -413,7 +369,6 @@ def test_label_set_by_a_non_member_does_not_count(repo: Path, forge: Forge) -> N
 
 
 def test_label_removed_again_does_not_count(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.accept(7)
     forge.events[7].append({"event": "unlabeled", "label": "accepted", "actor": "maintainer"})
     forge.issues[7] = ["proposal", "accepted"]
@@ -423,7 +378,6 @@ def test_label_removed_again_does_not_count(repo: Path, forge: Forge) -> None:
 
 
 def test_accepted_proposal_in_the_body_passes(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.accept(7)
     forge.body = "Adds a term.\n\nProposal: #7\n"
     change_contract(repo)
@@ -432,14 +386,12 @@ def test_accepted_proposal_in_the_body_passes(repo: Path, forge: Forge) -> None:
 
 
 def test_accepted_proposal_in_a_commit_message_passes(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.accept(7)
     change_contract(repo, "specs: add a term\n\nProposal: #7\n")
     assert guard(repo, "base")[0] == 0
 
 
 def test_any_one_accepted_reference_is_enough(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.accept(8)
     forge.issues[7] = ["proposal"]
     forge.body = "Proposal: #7\nProposal: #8"
@@ -448,7 +400,6 @@ def test_any_one_accepted_reference_is_enough(repo: Path, forge: Forge) -> None:
 
 
 def test_diff_outside_the_contract_passes(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     (repo / "implementation").mkdir(exist_ok=True)
     (repo / "implementation/a.txt").write_text("a\n", encoding="utf-8")
     commit_all(repo)
@@ -457,21 +408,26 @@ def test_diff_outside_the_contract_passes(repo: Path, forge: Forge) -> None:
 
 
 def test_lock_only_diff_passes(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     (repo / "specs/baseline.lock.json").write_text('{"baseline": "b", "frozen_at": "x"}\n')
     commit_all(repo)
     assert guard(repo, "base")[0] == 0
 
 
-def test_a_pr_cannot_loosen_its_own_gate(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
-    set_mode(repo, "warn", since="2999-01-01")
+def test_old_date_switch_keys_are_ignored(repo: Path, forge: Forge) -> None:
+    path = repo / ".leitwerk/config/budgets.toml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "[discovery]\n",
+            '[discovery]\nproposal_gate = "warn"\nproposal_gate_since = "2999-01-01"\n',
+        ),
+        encoding="utf-8",
+    )
+    assert load_budgets_config(repo).discovery.aggregates is False
     change_contract(repo)
     assert guard(repo, "base")[0] == 1
 
 
 def test_unreadable_issue_fails_closed(repo: Path, forge: Forge) -> None:
-    rebase_config(repo, "enforce")
     forge.body = "Proposal: #99"
     change_contract(repo)
     code, out = guard(repo, "base")
@@ -500,39 +456,9 @@ def test_references_are_read_from_line_starts() -> None:
     ]
 
 
-def test_effective_mode_rules(project: Path) -> None:
-    cfg = load_budgets_config(project)
-    assert effective_mode(cfg, date(2026, 12, 16))[0] == "warn"  # stored today
-    assert effective_mode(cfg, date(2027, 1, 1))[0] == "enforce"
-    cfg.phase.current = "maintain"
-    assert effective_mode(cfg, date(2026, 12, 16))[0] == "enforce"
-
-
-def test_init_stores_the_switch_day_and_upgrade_adds_it(project: Path) -> None:
-    cfg = load_budgets_config(project)
-    assert cfg.discovery.proposal_gate == "warn"
-    assert cfg.discovery.proposal_gate_since is not None
-    path = project / ".leitwerk/config/budgets.toml"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace("proposal_gate_since", "# gone"), encoding="utf-8")
-    report = upgrade_project(project)
-    assert any("proposal gate switch day" in n for n in report.notes)
-    assert load_budgets_config(project).discovery.proposal_gate_since is not None
-    assert not ensure_gate_keys(project)  # idempotent
-
-
-def test_ensure_keeps_other_tables_and_adds_a_missing_section(tmp_path: Path) -> None:
-    (tmp_path / ".leitwerk/config").mkdir(parents=True)
-    path = tmp_path / ".leitwerk/config/budgets.toml"
-    path.write_text("[loop]\nx = 1\n\n[discovery]\naggregates = true\n\n[usage]\ndays = 3\n")
-    assert ensure_gate_keys(tmp_path, date(2026, 12, 16))
-    text = path.read_text(encoding="utf-8")
-    assert 'proposal_gate_since = "2026-12-16"' in text
-    assert text.index("[discovery]") < text.index("proposal_gate") < text.index("[usage]")
-    assert "aggregates = true" in text
-    path.write_text("[loop]\nx = 1\n", encoding="utf-8")
-    assert ensure_gate_keys(tmp_path, date(2026, 12, 16))
-    assert path.read_text(encoding="utf-8").endswith('proposal_gate_since = "2026-12-16"\n')
+def test_init_writes_no_gate_switch_day(project: Path) -> None:
+    text = (project / ".leitwerk/config/budgets.toml").read_text(encoding="utf-8")
+    assert "proposal_gate" not in text
 
 
 # status and dashboard

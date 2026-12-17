@@ -42,6 +42,7 @@ from leitwerk.models import (
     RequirementsFile,
     strip_ticket_prefix,
 )
+from leitwerk.phase import phase_label
 from leitwerk.pilotexit import gate_state_lines
 from leitwerk.workmode import get_work_mode
 
@@ -204,7 +205,7 @@ class ProjectSnapshot:
     github_connected: bool = False
     runtime_backend: str = "podman"
     flight_level: str = "manual"
-    project_phase: str = "pilot"
+    project_phase: str = "not set"
     model_profile: str = ""
     pilot_exit_lines: list[str] = field(default_factory=list)
     flight_max_parallel: int = 1
@@ -572,7 +573,7 @@ def collect_project_snapshot(
     runtime_backend = "podman"
     flight_level = "manual"
     flight_parallel = 1
-    project_phase = "pilot"
+    project_phase = phase_label(repo_root)
     usage_days = 30
     auto_merge = False
     if (factory_state_dir(repo_root) / "config/budgets.toml").is_file():
@@ -580,7 +581,6 @@ def collect_project_snapshot(
         runtime_backend = b_cfg.container.runtime
         flight_level = b_cfg.flight.level
         flight_parallel = b_cfg.flight.max_parallel
-        project_phase = b_cfg.phase.current
         usage_days = b_cfg.usage.days
         auto_merge = b_cfg.flight.auto_merge
 
@@ -619,7 +619,7 @@ def collect_project_snapshot(
         gh_connected = github is not None
     if github is not None:
         milestones, pull_requests = github.milestones, github.prs
-        if project_phase == "pilot":
+        if project_phase == "develop":
             pilot_exit_lines = gate_state_lines(repo_root)
         for item in sorted(github.issues, key=lambda x: int(x["number"])):
             num = str(item["number"])
@@ -856,7 +856,7 @@ def format_status_text(snap: ProjectSnapshot) -> str:
 
     lines = [
         f"FACTORY STATUS: {snap.repo_name} ({snap.language})",
-        f"Phase {snap.phase_index}/5: {snap.phase_name}",
+        f"Progress {snap.phase_index}/5: {snap.phase_name}",
         f"Baseline: {snap.baseline_name or 'unfrozen'} | "
         f"Feature Slices: {_progress_bar(done_slices, total_slices)} | "
         f"REQs: {done_reqs}/{len(snap.reqs)} done",
@@ -864,7 +864,7 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"{snap.holdout_test_count} holdout test(s) | "
         f"Runtime: {snap.runtime_backend} | "
         f"Flight level: {snap.flight_level} (parallel={snap.flight_max_parallel}) | "
-        f"Project phase: {snap.project_phase}"
+        f"Project phase: {snap.project_phase} (this checkout)"
         + (f" | Model profile: {snap.model_profile}" if snap.model_profile else ""),
     ]
 
@@ -1026,7 +1026,7 @@ def format_status_markdown(snap: ProjectSnapshot) -> str:
         f"> ```bash\n"
         f"> {snap.next_command}\n"
         f"> ```\n\n"
-        f"**Phase {snap.phase_index}/5:** {stepper}\n\n"
+        f"**Progress {snap.phase_index}/5:** {stepper}\n\n"
         f"**Project phase:** `{snap.project_phase}`\n\n"
         "| Baseline | Feature Slice Progress | Requirements Done | Blind Tests | Updated |\n"
         "| --- | --- | ---: | --- | --- |\n"

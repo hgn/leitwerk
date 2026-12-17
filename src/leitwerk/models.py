@@ -228,19 +228,31 @@ class FlightConfig(StrictModel):
     poll_interval_seconds: int = Field(default=30, ge=5, le=600)
 
 
-ProjectPhase = Literal["pilot", "maintain"]
+ProjectPhase = Literal["concept", "develop", "maintain"]
+PROJECT_PHASES: tuple[ProjectPhase, ...] = ("concept", "develop", "maintain")
 
 
 class PhaseConfig(StrictModel):
-    current: ProjectPhase = "pilot"
-    pilot_review_rounds: int = Field(default=2, ge=1, le=10)
+    """Shared review round limits. The phase itself lives in local.toml, per checkout."""
+
+    develop_review_rounds: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+        validation_alias=AliasChoices("develop_review_rounds", "pilot_review_rounds"),
+    )
     maintain_review_rounds: int = Field(default=4, ge=1, le=10)
 
-    @property
-    def review_rounds(self) -> int:
-        if self.current == "pilot":
-            return self.pilot_review_rounds
-        return self.maintain_review_rounds
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_current(cls, data: Any) -> Any:
+        # `current` moved to local.toml in 0.23.0; an un-upgraded budgets.toml still loads.
+        if isinstance(data, dict) and "current" in data:
+            data = {key: value for key, value in data.items() if key != "current"}
+        return data
+
+    def review_rounds(self, phase: str) -> int:
+        return self.maintain_review_rounds if phase == "maintain" else self.develop_review_rounds
 
 
 class FastTrackBudget(StrictModel):
@@ -259,11 +271,10 @@ class DiscoveryConfig(StrictModel):
     aggregates: bool = False
     # Months a research file in discovery/research/ stays valid before it is flagged expired.
     research_expiry_months: int = Field(default=12, ge=1, le=120)
-    # "warn" reports a contract change without an accepted proposal, then turns into "enforce"
-    # two weeks after `proposal_gate_since` (the day `init` or `upgrade` stored). The maintain
-    # phase always enforces.
-    proposal_gate: Literal["warn", "enforce"] = "warn"
-    proposal_gate_since: dt.date | None = None
+    # Legacy keys of the removed date switch. They still load and are ignored: the proposal
+    # gate always enforces.
+    proposal_gate: Literal["warn", "enforce"] | None = Field(default=None, exclude=True)
+    proposal_gate_since: dt.date | None = Field(default=None, exclude=True)
 
 
 class GithubConfig(StrictModel):
@@ -303,26 +314,6 @@ class BudgetsConfig(StrictModel):
     local_verify: LocalVerifyConfig = Field(default_factory=LocalVerifyConfig)
 
 
-class SizeLimitsConfig(StrictModel):
-    max_file_lines: int = Field(default=600, ge=50)
-    pilot_target_file_lines: int = Field(
-        default=2000,
-        ge=1,
-        validation_alias=AliasChoices("pilot_target_file_lines", "target_file_lines"),
-    )
-    pilot_max_file_lines: int = Field(default=2500, ge=50)
-    exclude_globs: list[str] = Field(
-        default_factory=lambda: ["*.lock", "*.min.js", "*.svg", "*.json"]
-    )
-
-    @model_validator(mode="after")
-    def _ordered_limits(self) -> SizeLimitsConfig:
-        if self.pilot_max_file_lines < self.pilot_target_file_lines:
-            msg = "Size limits must satisfy pilot_max_file_lines >= pilot_target_file_lines"
-            raise ValueError(msg)
-        return self
-
-
 class SecurityFitnessConfig(StrictModel):
     block_secrets: bool = True
 
@@ -354,7 +345,8 @@ DEFAULT_FITNESS_SCAN_ROOTS: tuple[str, ...] = ("implementation", "tests/componen
 
 class FitnessConfig(StrictModel):
     scan_roots: list[str] = Field(default_factory=lambda: list(DEFAULT_FITNESS_SCAN_ROOTS))
-    size_limits: SizeLimitsConfig = Field(default_factory=SizeLimitsConfig)
+    # Legacy [size_limits] of fitness.toml is accepted and ignored since 0.23.0.
+    size_limits: dict[str, Any] | None = Field(default=None, exclude=True)
     security: SecurityFitnessConfig = Field(default_factory=SecurityFitnessConfig)
     boundary_rules: list[BoundaryRule] = Field(default_factory=list)
     pattern_rules: list[PatternRule] = Field(default_factory=list)

@@ -22,6 +22,7 @@ from leitwerk.github import (
 )
 from leitwerk.metrics import StepMetric, build_ticket_metric, record_ticket_metric
 from leitwerk.modelprofile import active_profile_name
+from leitwerk.phase import phase_label
 from leitwerk.regression import run_fail_to_pass_probe
 
 RoleExecutorFn = Callable[
@@ -247,7 +248,6 @@ def run_fast_track_task(
     task_start = time.monotonic()
     all_changed: set[str] = set()
     feedback = ""
-    fitness_warnings = ""
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
     label_id = issue_number or "task"
@@ -285,6 +285,7 @@ def run_fast_track_task(
                     steps=step_metrics,
                     kind="task",
                     model_profile=active_profile_name(factory_state_dir(repo_root)),
+                    phase=phase_label(repo_root),
                 ),
             )
         return result
@@ -301,7 +302,6 @@ def run_fast_track_task(
             "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
             f"Task:\n{task_context}"
             + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
-            + fitness_warnings
         )
         try:
             impl_payload, changed, impl_usage = execute_role_fn(
@@ -359,7 +359,6 @@ def run_fast_track_task(
 
         # Deterministic architectural fitness & secret scan before reviewer tokens
         fit_report = run_fitness_checks(repo_root)
-        fitness_warnings = fit_report.format_warnings()
         if not fit_report.ok:
             feedback = "Deterministic fitness/security violations:\n" + fit_report.format_feedback()
             if attempt >= budgets.max_iterations:

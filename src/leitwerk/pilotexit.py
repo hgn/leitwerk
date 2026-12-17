@@ -236,7 +236,7 @@ def verdict_of(payload: dict[str, object]) -> str:
 
 _PILOT_EXIT_EXPLAINER = (
     "The pilot exit is the full review of the whole codebase that must pass before the project "
-    "moves from phase `pilot` to phase `maintain`."
+    "moves from phase `develop` to phase `maintain`."
 )
 
 
@@ -316,7 +316,7 @@ def record_result(
                 "--label",
                 PILOT_EXIT_LABEL,
                 "--body",
-                "Tracks the big full review that gates the switch from phase `pilot` to "
+                "Tracks the big full review that gates the switch from phase `develop` to "
                 "`maintain`. Each run adds a comment. Do not edit the marker lines.",
             ],
             cwd=root,

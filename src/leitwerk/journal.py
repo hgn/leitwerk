@@ -13,6 +13,7 @@ from pathlib import Path
 from leitwerk.config import load_budgets_config
 from leitwerk.github import DataError
 from leitwerk.modelprofile import active_profile_name
+from leitwerk.phase import phase_label
 from leitwerk.workmode import get_work_mode
 
 JOURNAL_RELATIVE_PATH = ".leitwerk/orchestrator.jsonl"
@@ -102,7 +103,7 @@ def append_entry(
         "operator": operator,
         "branch": _git_value(root, "branch", "--show-current"),
         "revision": _git_value(root, "rev-parse", "HEAD"),
-        "phase": budgets.phase.current,
+        "phase": phase_label(root),
         "flight_level": budgets.flight.level,
         "auto_merge": budgets.flight.auto_merge,
         "max_parallel": budgets.flight.max_parallel,
