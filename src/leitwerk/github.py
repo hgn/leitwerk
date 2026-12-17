@@ -18,6 +18,9 @@ from leitwerk.models import FEATURE_SLICE_PREFIX, strip_ticket_prefix
 from leitwerk.phase import format_blocker
 from leitwerk.validate import is_path_allowed_for_role
 
+# Anonymous commenters must not be able to forge a decision or a marker.
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
 STATUS_ISSUE_TITLE = "[DASHBOARD] Project Status"
 _LEGACY_DASHBOARD_TITLES: frozenset[str] = frozenset(
     {STATUS_ISSUE_TITLE, "[DASHBOARD] Factory Mission Control", "[DASHBOARD] Factory KPIs"}
@@ -37,7 +40,8 @@ FACTORY_LABELS: tuple[tuple[str, str, str], ...] = (
     ("gate:human-decision", "d4c5f9", "Waiting on a human gate decision"),
     ("gate:decision", "d4c5f9", "Review round limit reached; operator decides how to proceed"),
     ("deferred", "ededed", "Non-blocking review finding, part of the hardening backlog"),
-    ("pilot-exit", "0e8a16", "Pilot exit review: gate, findings and tracking issue"),
+    ("concept-check", "0e8a16", "Blocking finding of the concept check"),
+    ("quality", "0e8a16", "Fix ticket from the quality check, reviewed at maintain depth"),
     ("accepted", "c5def5", "Human accepted it: a deferred finding's risk or a proposal"),
     ("run:agent", "c2e0c6", "Trigger isolated agent container run"),
     ("role:implementer", "c5def5", "PR opened by implementer role"),
@@ -839,11 +843,14 @@ def commit_ticket_branch(
     changed_files: list[str] | None = None,
     wip_note: str = "",
     area: str = "implementation",
+    extra_paths: tuple[str, ...] = (),
 ) -> str:
     """Switch to ticket/gh-<nr> and commit with -s; returns the branch name.
 
     By default, discover changes in the implementer's writable paths, including untracked
-    files. A caller may supply explicit paths. A stopped run adds its note to the message.
+    files. A caller may supply explicit paths. `extra_paths` are files Leitwerk itself writes
+    (the phase check record) and that join the commit when they changed. A stopped run adds its
+    note to the message.
     """
     branch = f"ticket/gh-{issue_number}"
     git = ["git", "--literal-pathspecs", "-C", str(repo_root)]
@@ -863,7 +870,11 @@ def commit_ticket_branch(
     candidates = [os.fsdecode(entry[3:]) for entry in status.stdout.split(b"\0") if entry]
     if changed_files is None:
         allowed = load_role_cards(repo_root)["implementer"].mount_rw
-        paths = [path for path in candidates if is_path_allowed_for_role(path, allowed)]
+        paths = [
+            path
+            for path in candidates
+            if is_path_allowed_for_role(path, allowed) or path in extra_paths
+        ]
     else:
         paths = sorted(set(candidates).intersection(changed_files))
     if paths:
@@ -992,7 +1003,7 @@ def format_finding(finding: dict[str, object]) -> str:
     expected = str(finding.get("expected", "")).strip()
     case = str(finding.get("case", "")).strip()
     skipped = str(finding.get("if_skipped", "")).strip()
-    fix = _first_sentence(expected, 200) if expected else "Decide during the pilot exit review."
+    fix = _first_sentence(expected, 200) if expected else "Decide in the quality check."
     impact = _IMPACT_BY_SEVERITY.get(str(finding.get("severity")), _IMPACT_BY_SEVERITY["minor"])
     raw = [
         ("Severity", finding.get("severity", "")),
@@ -1032,16 +1043,16 @@ def format_followup_body(
         intro = (
             f"These are blockers from the review{pr_part} for slice #{issue_number}{title_part}. "
             "The review round limit was reached, and the operator decided to merge and fix them "
-            "later. They are fixed in the maintain phase. Open `deferred` issues must be closed "
-            "before the pilot exit gate passes."
+            "later. They are fixed in the maintain phase. Open `deferred` issues of a REQ must be "
+            "closed before its quality check passes."
         )
     else:
         intro = (
             f"These are non-blocking findings from the review{pr_part} for slice "
             f"#{issue_number}{title_part}. The reviewer approved the change. In phase `develop` "
             "only blockers stop a merge, so these findings were deferred. They are fixed in the "
-            "maintain phase. Open `deferred` issues must be closed before the pilot exit gate "
-            "passes."
+            "maintain phase. Open `deferred` issues of a REQ must be closed before its quality "
+            "check passes."
         )
     return "\n".join([intro, "", *(format_finding(f) for f in findings)])
 

@@ -6,8 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from leitwerk.github import GATE_MARKER_RE, _run_gh
-from leitwerk.pilotexit import TRUSTED_ASSOCIATIONS
+from leitwerk.github import GATE_MARKER_RE, TRUSTED_ASSOCIATIONS, _run_gh
 
 GATE_LABEL = "gate:decision"
 

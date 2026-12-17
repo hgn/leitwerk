@@ -13,8 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from leitwerk.github import _run_gh
-from leitwerk.pilotexit import TRUSTED_ASSOCIATIONS
+from leitwerk.github import TRUSTED_ASSOCIATIONS, _run_gh
 
 DECISIONS_MARKER_RE = re.compile(r"<!-- leitwerk:decisions issue=(\d+) items=(\[.*?\]) -->")
 _SECTION_RE = re.compile(r"^##\s+Operator decisions\s*$", re.IGNORECASE | re.MULTILINE)
