@@ -1762,7 +1762,7 @@ def _record_role_run(
     label: str,
     status: str,
     elapsed: float,
-    usage: UsageMetrics,
+    usage: UsageMetrics | None,
     decision: str = "",
     metrics_root: Path | None = None,
 ) -> None:
@@ -1775,11 +1775,13 @@ def _record_role_run(
         effort=role_cfg.effort if role_cfg else "",
         status=status,
         elapsed_seconds=elapsed,
-        input_tokens=usage.input_tokens or 0,
-        output_tokens=usage.output_tokens or 0,
-        cached_input_tokens=usage.cached_input_tokens or 0,
-        cache_creation_tokens=usage.cache_creation_tokens or 0,
-        cost_usd=usage.cost_usd or 0.0,
+        input_tokens=(usage.input_tokens or 0) if usage else 0,
+        output_tokens=(usage.output_tokens or 0) if usage else 0,
+        cached_input_tokens=(usage.cached_input_tokens or 0) if usage else 0,
+        cache_creation_tokens=(usage.cache_creation_tokens or 0) if usage else 0,
+        cost_usd=(usage.cost_usd or 0.0) if usage else 0.0,
+        cache_tracked=usage is not None,
+        usage_available=usage is not None,
         ended_at=utc_stamp(),
     )
     record_ticket_metric(

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
@@ -13,7 +15,8 @@ import yaml
 from pydantic import ValidationError
 
 from leitwerk import github
-from leitwerk.adapters import AuthExpiredError, QuotaExceededError
+from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
+from leitwerk.cache import main_checkout
 from leitwerk.config import find_repo_root, load_roles_config
 from leitwerk.discovery import vision_is_empty
 from leitwerk.models import RoleModelConfig
@@ -43,6 +46,7 @@ proposal_app = typer.Typer(
 STATE_ORDER = ("open", "parked", "accepted", "rejected", "closed")
 _TITLE_TAG = re.compile(r"^\s*\[[A-Za-z ]+\]\s*")
 TITLE_LIMIT = 80
+_DISCARD_METRICS = "LEITWERK_DISCARD_DISCOVERY_METRICS"
 
 
 def _root(repo_root: Path | None) -> Path:
@@ -80,8 +84,9 @@ def _role_runner(
     def run(prompt: str) -> dict[str, Any] | None:
         from leitwerk import cli  # imported late: cli registers this module
 
+        started = time.monotonic()
         try:
-            payload, _changed, _usage = cli._run_role(
+            payload, _changed, usage = cli._run_role(
                 root,
                 role,
                 prompt,
@@ -100,9 +105,47 @@ def _role_runner(
         if dry_run:
             typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
             return None
+        record_discovery_run(
+            root,
+            role,
+            skill,
+            number,
+            str(payload.get("status", "ok")),
+            time.monotonic() - started,
+            usage=usage,
+        )
         return dict(payload)
 
     return run
+
+
+def record_discovery_run(
+    root: Path,
+    role: str,
+    activity: str,
+    number: int | None,
+    status: str,
+    elapsed: float,
+    *,
+    usage: UsageMetrics | None = None,
+) -> None:
+    if os.environ.get(_DISCARD_METRICS) == "1":
+        return
+    from leitwerk import cli
+
+    try:
+        cli._record_role_run(
+            root,
+            role,
+            issue=str(number) if number is not None else None,
+            label=f"{role}/{activity}",
+            status=status,
+            elapsed=elapsed,
+            usage=usage,
+            metrics_root=main_checkout(root),
+        )
+    except OSError as exc:
+        typer.echo(f"WARNING: could not record {role} metrics: {exc}", err=True)
 
 
 def _discoverer_runner(
@@ -434,6 +477,12 @@ def _interactive_command(cfg: RoleModelConfig, prompt: str) -> list[str]:
     return ["agy", "--model", cfg.model, "--effort", cfg.effort, "-i", prompt]
 
 
+def run_session(cmd: list[str], cwd: Path, *, dry_run: bool = False) -> int:
+    """Keep the terminal attached, including when a shape preview launches child commands."""
+    env = {**os.environ, _DISCARD_METRICS: "1"} if dry_run else None
+    return subprocess.run(cmd, cwd=str(cwd), env=env, check=False).returncode
+
+
 def discover_prompt(*, proposal: int | None, catch_up: bool) -> str:
     role = "Act as the `discoverer` role (.agents/roles/discoverer.md). "
     issue = (
@@ -499,6 +548,15 @@ def discover(
     if dry_run:
         typer.echo("DRY-RUN: " + " ".join(cmd))
         return
-    proc = subprocess.run(cmd, cwd=str(root), check=False)
-    if proc.returncode != 0:
-        raise typer.Exit(code=proc.returncode)
+    started = time.monotonic()
+    code = run_session(cmd, root)
+    record_discovery_run(
+        root,
+        "discoverer",
+        "discover",
+        proposal,
+        "error" if code else "ok",
+        time.monotonic() - started,
+    )
+    if code != 0:
+        raise typer.Exit(code=code)

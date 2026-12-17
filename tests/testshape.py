@@ -4,12 +4,13 @@ import json
 import subprocess
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from testproposal import FakeForge, add_existing_hlr, fill_vision, git, invoke
 
-from leitwerk.adapters import ClaudeAdapter, InvocationSpec, claude_denied_tools
+from leitwerk.adapters import ClaudeAdapter, InvocationSpec, UsageMetrics, claude_denied_tools
 from leitwerk.brief import (
     brief_package,
     render_brief,
@@ -19,6 +20,7 @@ from leitwerk.brief import (
 )
 from leitwerk.config import load_role_cards, load_roles_config
 from leitwerk.github import GhResult
+from leitwerk.metrics import load_ticket_metrics
 from leitwerk.models import RoleModelConfig
 from leitwerk.proposal import ChangePackage, Touch, package_comment
 from leitwerk.research import (
@@ -464,7 +466,11 @@ def fake_researcher(
         calls.append({"prompt": prompt, **kwargs})
         if kwargs["dry_run"]:
             return {"runtime": "unboxed", "dry_run_command": "agy --print ..."}, [], None
-        return payload, [], None
+        return (
+            payload,
+            [],
+            UsageMetrics(input_tokens=25, output_tokens=5, cached_input_tokens=10, cost_usd=0.005),
+        )
 
     monkeypatch.setattr("leitwerk.cli._run_role", run_role)
 
@@ -506,6 +512,19 @@ def test_research_missing_dispatches_and_writes(
     assert inspect_research(project / "discovery/research/oauth-pkce.md", TODAY).status == "valid"
     assert validate_repo(project).ok
     assert len(calls) == 1 and "Today is 2026-12-16" in calls[0]["prompt"]
+    (record,) = load_ticket_metrics(project)
+    (step,) = record.steps
+    assert (record.issue_title, step.role, step.status) == (
+        "researcher/research",
+        "researcher",
+        "ok",
+    )
+    assert (step.input_tokens, step.output_tokens, step.cached_input_tokens, step.cost_usd) == (
+        25,
+        5,
+        10,
+        0.005,
+    )
 
 
 def test_research_valid_file_dispatches_nothing(
@@ -517,6 +536,7 @@ def test_research_valid_file_dispatches_nothing(
     result = invoke(project, "research", "Which PKCE flow?", "--topic", "oauth-pkce")
     assert result.exit_code == 0 and result.output.startswith("VALID until ")
     assert calls == []
+    assert load_ticket_metrics(project) == []
 
 
 @pytest.mark.parametrize("state", ["expired", "invalid"])
@@ -545,6 +565,7 @@ def test_research_dry_run_dispatches_nothing_and_writes_nothing(
     assert result.exit_code == 0 and "DRY-RUN: agy --print" in result.output
     assert calls[0]["dry_run"] is True
     assert not (project / "discovery/research").exists()
+    assert load_ticket_metrics(project) == []
 
 
 @pytest.mark.parametrize(
@@ -605,7 +626,7 @@ class Session:
         self.work = work
         monkeypatch.setattr("leitwerk.shapecli.run_session", self)
 
-    def __call__(self, cmd: list[str], cwd: Path) -> int:
+    def __call__(self, cmd: list[str], cwd: Path, *, dry_run: bool = False) -> int:
         self.cmds.append(cmd)
         self.cwds.append(cwd)
         return int(self.work(cwd) or 0)
@@ -642,6 +663,32 @@ def test_shape_dry_run_writes_no_file(
     assert git(project, "branch", "--list", "proposal/*").strip() == ""
     assert git(project, "worktree", "list").count("\n") == 1
     assert forge.issues[1]["comments"] == comments
+    assert load_ticket_metrics(project) == []
+
+
+def test_shape_dry_run_excludes_metrics_from_nested_research(
+    project: Path, forge: ShapeForge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_proposal(forge)
+    calls: list[dict[str, Any]] = []
+    fake_researcher(monkeypatch, research_answer(), calls)
+
+    def run(
+        cmd: list[str], *, cwd: str, env: dict[str, str], check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert not check
+        key = "LEITWERK_DISCARD_DISCOVERY_METRICS"
+        with monkeypatch.context() as child:
+            child.setenv(key, env[key])
+            result = invoke(Path(cwd), "research", "Which PKCE flow?")
+        assert result.exit_code == 0, result.output
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("leitwerk.proposalcli.subprocess", SimpleNamespace(run=run))
+    result = invoke(project, "shape", "1", "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert load_ticket_metrics(project) == []
 
 
 def test_shape_writes_the_brief_posts_the_package_and_commits(
@@ -657,6 +704,14 @@ def test_shape_writes_the_brief_posts_the_package_and_commits(
     assert f"git push origin {branch}" in result.output
     # The session ran in a worktree on the branch, which is gone again; the checkout stayed put.
     assert session.cwds[0] != project and not session.cwds[0].exists()
+    (record,) = load_ticket_metrics(project)
+    (step,) = record.steps
+    assert (record.issue_number, record.issue_title, record.outcome) == (
+        "1",
+        "discoverer/shape",
+        "ok",
+    )
+    assert not step.usage_available
     assert git(project, "branch", "--show-current").strip() == "main"
     assert not (project / "discovery/initiatives").exists()
     assert git(project, "log", "-1", "--format=%an|%B", branch).startswith(
@@ -747,6 +802,9 @@ def test_shape_failing_session_leaves_everything(
     result = invoke(project, "shape", "1")
     assert result.exit_code == 7
     assert len(forge.issues[1]["comments"]) == 1
+    (record,) = load_ticket_metrics(project)
+    assert record.outcome == "error" and record.steps[0].status == "error"
+    assert not record.steps[0].usage_available
 
 
 @pytest.mark.parametrize(
