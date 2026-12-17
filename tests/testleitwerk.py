@@ -364,6 +364,7 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
         "assets/mission-control-dashboard.png",
         "assets/pr-run-summary.png",
         "assets/leitwerk-phases.svg",
+        "assets/leitwerk-project-phases.svg",
     ):
         assert (LEITWERK_ROOT / img).is_file(), f"Missing image {img}"
         assert img in readme
