@@ -108,7 +108,10 @@ class FakeForge:
                 if a == "--add-label":
                     issue["labels"].add(args[i + 1])
                 if a == "--remove-label":
-                    issue["labels"].discard(args[i + 1])
+                    label = args[i + 1]
+                    if label not in issue["labels"]:
+                        return GhResult(False, "", f"'{label}' not found")
+                    issue["labels"].remove(label)
         elif head == ["issue", "close"]:
             issue["state"] = "CLOSED"
         else:
@@ -571,8 +574,8 @@ def test_accept_writes_explicit_contract_non_goals_without_hlr_drafts(
         )
     )
     result = invoke(project, "proposal", "accept", "2")
-    assert result.exit_code == 0, result.output
     assert forge.issues[2]["labels"] == {"proposal", "accepted", "baseline-next"}
+    assert result.exit_code == 0, result.output
     hlr = yaml.safe_load(git(project, "show", "proposal/2-update-scope:specs/hlr.yaml"))
     assert hlr["non_goals"] == ["No merge UI"]
 
@@ -598,14 +601,34 @@ def test_park_and_reject_require_a_reason(
     assert "Because." in forge.issues[1]["comments"][0]
 
 
-def test_reject_closes_and_park_labels(project: Path, forge: FakeForge) -> None:
-    forge.add(1, "A", ["proposal", "accepted", "baseline-next"])
+@pytest.mark.parametrize("old_labels", [[], ["parked"], ["accepted", "baseline-next"]])
+def test_reject_closes_and_park_labels(
+    project: Path, forge: FakeForge, old_labels: list[str]
+) -> None:
+    forge.add(1, "A", ["proposal", *old_labels])
     forge.add(2, "B", ["proposal"])
-    invoke(project, "proposal", "reject", "1", "--reason", "Out of scope")
+    result = invoke(project, "proposal", "reject", "1", "--reason", "Out of scope")
+    assert result.exit_code == 0, result.output
     invoke(project, "proposal", "park", "2", "--question", "Who pays?")
     assert forge.issues[1]["labels"] == {"proposal", "rejected"}
     assert forge.issues[1]["state"] == "CLOSED"
     assert forge.issues[2]["labels"] == {"proposal", "parked"}
+
+
+def test_reject_reports_label_edit_errors(
+    project: Path, forge: FakeForge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reject_edit(args: list[str], cwd: Path, *, input_text: str | None = None) -> GhResult:
+        if args[:2] == ["issue", "edit"]:
+            return GhResult(False, "", "HTTP 403: permission denied")
+        return forge(args, cwd, input_text=input_text)
+
+    forge.add(1, "A", ["proposal", "parked"])
+    monkeypatch.setattr("leitwerk.github._run_gh", reject_edit)
+    result = invoke(project, "proposal", "reject", "1", "--reason", "Out of scope")
+    assert result.exit_code == 1
+    assert "cannot edit labels of issue #1: HTTP 403: permission denied" in result.output
+    assert forge.issues[1]["state"] == "OPEN"
 
 
 def test_list_orders_by_state_with_route(project: Path, forge: FakeForge) -> None:
