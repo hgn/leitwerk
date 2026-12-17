@@ -11,7 +11,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypedDict, Unpack
 
 import typer
 
@@ -27,6 +27,7 @@ from leitwerk.adapters import (
     strictify_schema_for_openai,
 )
 from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
+from leitwerk.cache import main_checkout
 from leitwerk.checkflow import QUALITY_LABEL, CheckError, CheckPauseError, CheckResult, RoleRunner
 from leitwerk.cleanup import remove_finished_worktrees
 from leitwerk.conceptcheck import ensure_concept_check
@@ -43,7 +44,12 @@ from leitwerk.dashboard import write_dashboard_html
 from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.decisions import decisions_block, record_decisions
-from leitwerk.fasttrack import run_fast_track_task
+from leitwerk.fasttrack import (
+    AgentStoppedError,
+    role_error_status,
+    role_error_step,
+    run_fast_track_task,
+)
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
@@ -162,7 +168,7 @@ from leitwerk.podman import (
     stage_workspace,
 )
 from leitwerk.progress import ProgressReporter
-from leitwerk.proposalcli import discover, proposal_app
+from leitwerk.proposalcli import _interactive_command, discover, proposal_app
 from leitwerk.proposalgate import run_guard
 from leitwerk.qualitycheck import ensure_quality_check, quality_scope
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
@@ -515,23 +521,32 @@ def _check_runner(root: Path) -> RoleRunner:
         started = time.monotonic()
         try:
             payload, _changed, usage = _run_role(wt, role, full, skill=skill)
-        except AuthExpiredError as exc:
-            raise CheckPauseError(
-                f"auth expired; re-run leitwerk auth-<harness>: {exc}", 4
-            ) from None
-        except QuotaExceededError as exc:
-            _echo_quota_action(exc.label)
-            raise CheckPauseError(f"quota or rate limit: {exc}", 3) from None
-        except (ValueError, RuntimeError, PermissionError) as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
+            _record_role_error(
+                wt,
+                role,
+                label=f"phase check: {skill}",
+                started=started,
+                exc=exc,
+                metrics_root=root,
+            )
+            if isinstance(exc, AuthExpiredError):
+                raise CheckPauseError(
+                    f"auth expired; re-run leitwerk auth-<harness>: {exc}", 4
+                ) from None
+            if isinstance(exc, QuotaExceededError):
+                _echo_quota_action(exc.label)
+                raise CheckPauseError(f"quota or rate limit: {exc}", 3) from None
             raise CheckError(f"the {role} stopped: {exc}") from None
         _record_role_run(
-            root,
+            wt,
             role,
             issue=None,
             label=f"phase check: {skill}",
-            status="ok",
+            status=str(payload.get("status", "ok")),
             elapsed=time.monotonic() - started,
             usage=usage,
+            metrics_root=root,
         )
         return payload
 
@@ -1326,9 +1341,8 @@ def grill(
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    """Start an interactive agy specifier grilling session on specs/hlr.yaml."""
+    """Start an interactive specifier grilling session on specs/hlr.yaml."""
     root = _root(repo_root)
-    spec_cfg = load_roles_config(root).roles["specifier"]
     starter_prompt = (
         "Act as the `specifier` role (.agents/roles/specifier.md). "
         "Read specs/hlr.yaml and existing files in specs/. "
@@ -1340,21 +1354,7 @@ def grill(
         "specs/requirements.yaml (via `derive-requirements`), and specs/spec.md "
         "(via `write-spec`), and run `leitwerk validate`."
     )
-    cmd = [
-        "agy",
-        "--model",
-        spec_cfg.model,
-        "--effort",
-        spec_cfg.effort,
-        "-i",
-        starter_prompt,
-    ]
-    if dry_run:
-        typer.echo("DRY-RUN: " + " ".join(cmd))
-        return
-    proc = subprocess.run(cmd, cwd=str(root), check=False)
-    if proc.returncode != 0:
-        raise typer.Exit(code=proc.returncode)
+    _run_specifier_session(root, "grill", starter_prompt, dry_run=dry_run)
 
 
 @app.command("bootstrap-skills")
@@ -1364,7 +1364,6 @@ def bootstrap_skills(
 ) -> None:
     """Run a guided grilling session to add stack, security, testing, and token-saving skills."""
     root = _root(repo_root)
-    spec_cfg = load_roles_config(root).roles["specifier"]
     state_dir = factory_state_dir(root)
     state_rel = state_dir.relative_to(root).as_posix()
     language = "unconfigured"
@@ -1384,19 +1383,26 @@ def bootstrap_skills(
         "AST10, keep each SKILL.md <= 150 lines, wire every new skill into .agents/roles/, "
         f"update {state_rel}/config/implementation.toml, and run `leitwerk validate`."
     )
-    cmd = [
-        "agy",
-        "--model",
-        spec_cfg.model,
-        "--effort",
-        spec_cfg.effort,
-        "-i",
-        starter_prompt,
-    ]
+    _run_specifier_session(root, "bootstrap-skills", starter_prompt, dry_run=dry_run)
+
+
+def _run_specifier_session(root: Path, label: str, prompt: str, *, dry_run: bool) -> None:
+    cfg = load_roles_config(root).roles["specifier"]
+    cmd = _interactive_command(cfg, prompt)
     if dry_run:
         typer.echo("DRY-RUN: " + " ".join(cmd))
         return
+    started = time.monotonic()
     proc = subprocess.run(cmd, cwd=str(root), check=False)
+    _record_role_run(
+        root,
+        "specifier",
+        issue=None,
+        label=label,
+        status="ok" if proc.returncode == 0 else "error",
+        elapsed=time.monotonic() - started,
+        usage=None,
+    )
     if proc.returncode != 0:
         raise typer.Exit(code=proc.returncode)
 
@@ -1410,27 +1416,6 @@ def _output_tail(stdout: str | bytes | None, stderr: str | bytes | None, lines: 
         if part:
             parts.extend(line[:300] for line in part.splitlines() if line.strip())
     return "\n".join(parts[-lines:])
-
-
-class AgentStoppedError(RuntimeError):
-    """An agent run failed after it may have written files.
-
-    `applied` are the files salvaged into the working tree, `rejected` the ones the path guard
-    kept out. Both are empty for roles that do not salvage.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        applied: list[str] | None = None,
-        rejected: list[str] | None = None,
-        *,
-        timed_out: bool = False,
-    ) -> None:
-        super().__init__(message)
-        self.applied = applied or []
-        self.rejected = rejected or []
-        self.timed_out = timed_out
 
 
 def _salvage_notes(role: str, exc: AgentStoppedError, branch: str) -> str:
@@ -1496,6 +1481,7 @@ def _execute_role(
         if no_github
         else ReviewGate.start(root, model, branch=review_branch, phase=_review_phase(root))
     )
+    usage = None
     try:
         payload, changed, usage = _run_role(
             root,
@@ -1514,14 +1500,19 @@ def _execute_role(
     except Exception as exc:
         if gate:
             gate.fail(str(exc) or type(exc).__name__)
+        if usage is not None and isinstance(exc, (RuntimeError, ValueError, PermissionError)):
+            raise AgentStoppedError(str(exc), usage=usage) from exc
         raise
     if gate:
-        blocker = (
-            blind_test_blocker(root, issue=issue, base=review_base(root) or "HEAD", head="HEAD")
-            if issue and not no_github
-            else ""
-        )
-        gate.finish(payload, blocker)
+        try:
+            blocker = (
+                blind_test_blocker(root, issue=issue, base=review_base(root) or "HEAD", head="HEAD")
+                if issue and not no_github
+                else ""
+            )
+            gate.finish(payload, blocker)
+        except (RuntimeError, ValueError, PermissionError) as exc:
+            raise AgentStoppedError(str(exc), usage=usage) from exc
     return payload, changed, usage
 
 
@@ -1718,10 +1709,13 @@ def _run_role_once(
         try:
             changed = apply_verified_changes(root, card, staged, holdout_root=effective_holdout)
         except PermissionError as exc:
-            raise AgentStoppedError(str(exc), *salvage()) from exc
+            raise AgentStoppedError(str(exc), *salvage(), usage=usage) from exc
         if role == "implementer" and changed:
             # Host toolchain, deterministic: formatting never goes through the LLM or review.
-            changed = sorted(set(changed) | set(run_format_stage(root, role).changed))
+            try:
+                changed = sorted(set(changed) | set(run_format_stage(root, role).changed))
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                raise AgentStoppedError(str(exc), usage=usage) from exc
         if auto_wt is not None and changed:
             commit_msg = f"holdout: update acceptance tests via {role}"
         return result.model_dump(mode="json"), changed, usage
@@ -1768,6 +1762,7 @@ def _record_role_run(
 ) -> None:
     """Record a standalone role run using its checkout's model configuration."""
     role_cfg = load_roles_config(root).roles.get(role)
+    usage_available = usage is not None and usage.format_compact() != "-"
     step = StepMetric(
         role=role,
         adapter=role_cfg.adapter if role_cfg else "unknown",
@@ -1780,12 +1775,12 @@ def _record_role_run(
         cached_input_tokens=(usage.cached_input_tokens or 0) if usage else 0,
         cache_creation_tokens=(usage.cache_creation_tokens or 0) if usage else 0,
         cost_usd=(usage.cost_usd or 0.0) if usage else 0.0,
-        cache_tracked=usage is not None,
-        usage_available=usage is not None,
+        cache_tracked=usage_available,
+        usage_available=usage_available,
         ended_at=utc_stamp(),
     )
     record_ticket_metric(
-        metrics_root or root,
+        main_checkout(metrics_root or root),
         build_ticket_metric(
             issue_number=issue or f"run:{role}",
             issue_title=label,
@@ -1799,6 +1794,32 @@ def _record_role_run(
             decision=decision,
         ),
     )
+
+
+def _record_role_error(
+    root: Path,
+    role: str,
+    *,
+    label: str,
+    started: float,
+    exc: BaseException,
+    issue: str | None = None,
+    decision: str = "",
+    metrics_root: Path | None = None,
+) -> None:
+    status = role_error_status(exc)
+    if status is not None:
+        _record_role_run(
+            root,
+            role,
+            issue=issue,
+            label=label,
+            status=status,
+            elapsed=time.monotonic() - started,
+            usage=exc.usage if isinstance(exc, AgentStoppedError) else None,
+            decision=decision,
+            metrics_root=metrics_root,
+        )
 
 
 @app.command(help="Run one role with a prompt in its sandbox.")
@@ -1913,6 +1934,16 @@ def _run_in(
                 no_github=not publish_status,
             )
         except AuthExpiredError as exc:
+            if not dry_run:
+                _record_role_error(
+                    root,
+                    role,
+                    label=f"{role}/{skill}" if skill else role,
+                    started=started,
+                    exc=exc,
+                    issue=issue,
+                    metrics_root=metrics_root,
+                )
             adapter_name = role_cfg.adapter if role_cfg else "agy"
             step_ui.fail(
                 f"auth expired: {exc}",
@@ -1921,6 +1952,16 @@ def _run_in(
             typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True)
             raise typer.Exit(code=4) from None
         except QuotaExceededError as exc:
+            if not dry_run:
+                _record_role_error(
+                    root,
+                    role,
+                    label=f"{role}/{skill}" if skill else role,
+                    started=started,
+                    exc=exc,
+                    issue=issue,
+                    metrics_root=metrics_root,
+                )
             step_ui.fail(
                 f"quota/rate-limit: {exc}",
                 next_step="Wait for provider quota reset or switch role model in roles.toml.",
@@ -1928,7 +1969,17 @@ def _run_in(
             typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
             _echo_quota_action(exc.label)
             raise typer.Exit(code=3) from None
-        except (ValueError, RuntimeError, PermissionError) as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
+            if not dry_run:
+                _record_role_error(
+                    root,
+                    role,
+                    label=f"{role}/{skill}" if skill else role,
+                    started=started,
+                    exc=exc,
+                    issue=issue,
+                    metrics_root=metrics_root,
+                )
             step_ui.fail(str(exc), next_step="Inspect the error above and fix before retrying.")
             typer.echo(f"ERROR: {exc}", err=True)
             raise typer.Exit(code=1) from None
@@ -1943,8 +1994,6 @@ def _run_in(
             usage=usage.format_compact(),
             next_step="Check `leitwerk status` or `leitwerk dashboard --open` for project state.",
         )
-    if role == "reviewer" and issue and run_status == "ok" and not no_github:
-        _file_followups(root, issue, payload, review_pr or "")
     _record_role_run(
         root,
         role,
@@ -1955,6 +2004,8 @@ def _run_in(
         usage=usage,
         metrics_root=metrics_root,
     )
+    if role == "reviewer" and issue and run_status == "ok" and not no_github:
+        _file_followups(root, issue, payload, review_pr or "")
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
 
 
@@ -2001,6 +2052,8 @@ class _TicketProgress:
     title: str = ""
     commit_sha: str | None = None
     verify_infrastructure_error: bool = False
+    attempts: int = 0
+    record_kpi: Callable[[str, int], None] | None = None
     steps: list[JournalStep] = field(default_factory=list)
     files: set[str] = field(default_factory=set)
 
@@ -2071,6 +2124,8 @@ def _run_ticket_in(
         )
     except Exception as exc:
         # typer.Exit is a RuntimeError too; exit code 0 is a normal end.
+        if getattr(exc, "exit_code", 1) != 0 and prog.record_kpi is not None:
+            prog.record_kpi("error", prog.attempts)
         if (
             not dry_run
             and not prog.verify_infrastructure_error
@@ -2128,6 +2183,13 @@ def _preserve_ticket_work(
     typer.echo(f"Work saved on branch {branch} ({note}).", err=True)
 
 
+class _TicketRoleOptions(TypedDict, total=False):
+    skill: str
+    issue: str
+    dry_run: bool
+    review_pr: str | None
+
+
 def _ticket_steps(
     issue: str,
     prog: _TicketProgress,
@@ -2175,7 +2237,7 @@ def _ticket_steps(
     all_changed = prog.files
 
     def record_kpi(outcome: str, attempts_used: int, paused_role: str = "") -> None:
-        if dry_run:
+        if dry_run or not journal_steps or prog.record_kpi is None:
             return
         step_metrics = [
             StepMetric(
@@ -2193,6 +2255,7 @@ def _ticket_steps(
                 cache_creation_tokens=s.cache_creation_tokens,
                 cost_usd=s.cost_usd,
                 ended_at=s.ended_at,
+                usage_available=s.usage != "-",
             )
             for s in journal_steps
         ]
@@ -2210,6 +2273,7 @@ def _ticket_steps(
             paused_role=paused_role,
         )
         record_ticket_metric(root, metric)
+        prog.record_kpi = None
         if not no_github:
             try:
                 snap = collect_project_snapshot(root, include_github=True)
@@ -2217,8 +2281,24 @@ def _ticket_steps(
             except RuntimeError as kpi_exc:
                 typer.echo(f"WARNING: failed to sync project status issue: {kpi_exc}", err=True)
 
-    def halt_on_step_error(role: str, started_at: float, attempt_num: int, exc: Exception) -> None:
-        cfg = roles_cfg.roles[role]
+    prog.record_kpi = record_kpi
+
+    def execute_step(
+        root: Path,
+        role: str,
+        prompt: str,
+        **kwargs: Unpack[_TicketRoleOptions],
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
+        started = time.monotonic()
+        try:
+            return _execute_role(root, role, prompt, **kwargs)
+        except Exception as exc:
+            step = role_error_step(role, roles_cfg.roles[role], started, exc)
+            if step is not None:
+                journal_steps.append(step)
+            raise
+
+    def halt_on_step_error(role: str, attempt_num: int, exc: Exception) -> None:
         if isinstance(exc, AgentStoppedError):
             all_changed.update(exc.applied)
             notes = _salvage_notes(role, exc, branch)
@@ -2226,17 +2306,7 @@ def _ticket_steps(
             notes = ""
         raw_err = str(exc).strip()
         err_line = raw_err.splitlines()[0][:160] if raw_err else type(exc).__name__
-        journal_steps.append(
-            JournalStep(
-                role=role,
-                adapter=cfg.adapter,
-                model=cfg.model,
-                effort=cfg.effort,
-                status="error",
-                elapsed_seconds=time.monotonic() - started_at,
-                detail=err_line[:240],
-            )
-        )
+        record_kpi("error", attempt_num)
         journal_md = format_execution_journal(
             issue,
             branch,
@@ -2251,7 +2321,6 @@ def _ticket_steps(
             if pr_url:
                 update_pr_body(root, pr_url, f"Closes #{issue}\n\n{journal_md}")
                 post_pr_comment(root, pr_url, f"Run halted on `{role}` error: {err_line}")
-        record_kpi("error", attempt_num)
         typer.echo(f"HALT (error) in {role} for issue #{issue}: {err_line}", err=True)
         if notes:
             typer.echo(notes.replace("`", ""), err=True)
@@ -2305,7 +2374,7 @@ def _ticket_steps(
             goal=f"Design a minimal file-exact test-first plan for issue #{issue}.",
         ) as plan_ui:
             try:
-                plan_payload, _, plan_usage = _execute_role(
+                plan_payload, _, plan_usage = execute_step(
                     root,
                     "planner",
                     "Research codebase and produce a minimal test-first plan for:\n\n"
@@ -2323,6 +2392,7 @@ def _ticket_steps(
                     f"PAUSED (auth expired) in planner for issue #{issue}: {exc}",
                     err=True,
                 )
+                record_kpi("paused", 0, "planner")
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 plan_ui.fail(
@@ -2343,7 +2413,7 @@ def _ticket_steps(
                         f"Fix the planner error, remove gate:halt on issue #{issue}, and retry."
                     ),
                 )
-                halt_on_step_error("planner", t0, 0, exc)
+                halt_on_step_error("planner", 0, exc)
             if not dry_run:
                 if plan_payload.get("status") == "halt":
                     plan_ui.fail(
@@ -2363,7 +2433,7 @@ def _ticket_steps(
                         ),
                     )
         if dry_run:
-            impl_payload, _, _ = _execute_role(
+            impl_payload, _, _ = execute_step(
                 root,
                 "implementer",
                 f"Implement issue #{issue} strictly from the approved plan "
@@ -2371,7 +2441,7 @@ def _ticket_steps(
                 issue=issue,
                 dry_run=True,
             )
-            rev_payload, _, _ = _execute_role(
+            rev_payload, _, _ = execute_step(
                 root,
                 "reviewer",
                 f"Run two-stage review-pr for issue #{issue}.",
@@ -2429,7 +2499,7 @@ def _ticket_steps(
             goal=f"Write blind component tests for issue #{issue} before any code exists.",
         ) as ta_ui:
             try:
-                ta_payload, ta_changed, ta_usage = _execute_role(
+                ta_payload, ta_changed, ta_usage = execute_step(
                     root,
                     "component-test-author",
                     "Write black-box component tests from specs/ and the acceptance criteria "
@@ -2448,6 +2518,7 @@ def _ticket_steps(
                     f"PAUSED (auth expired) in component-test-author for issue #{issue}: {exc}",
                     err=True,
                 )
+                record_kpi("paused", 0, "component-test-author")
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 ta_ui.fail(
@@ -2466,7 +2537,7 @@ def _ticket_steps(
                     str(exc).splitlines()[0][:160],
                     next_step=f"Inspect error, remove gate:halt on issue #{issue}, and retry.",
                 )
-                halt_on_step_error("component-test-author", t_ta, 0, exc)
+                halt_on_step_error("component-test-author", 0, exc)
             if ta_payload.get("status") == "halt":
                 ta_ui.fail(
                     str(ta_payload.get("summary", "component-test-author halted"))[:160],
@@ -2479,6 +2550,23 @@ def _ticket_steps(
                     next_step=f"Start [3/{total_steps}] implementer [{impl_cfg.spec}].",
                 )
         all_changed.update(ta_changed)
+        journal_steps.append(
+            JournalStep(
+                role="component-test-author",
+                adapter=ta_cfg.adapter,
+                model=ta_cfg.model,
+                effort=ta_cfg.effort,
+                status=str(ta_payload.get("status", "unknown")),
+                elapsed_seconds=time.monotonic() - t_ta,
+                detail=str(ta_payload.get("summary", ""))[:360],
+                usage=ta_usage.format_compact(),
+                input_tokens=ta_usage.input_tokens or 0,
+                output_tokens=ta_usage.output_tokens or 0,
+                cached_input_tokens=ta_usage.cached_input_tokens or 0,
+                cache_creation_tokens=ta_usage.cache_creation_tokens or 0,
+                cost_usd=ta_usage.cost_usd or 0.0,
+            )
+        )
         if ta_payload.get("status") != "halt" and ta_changed:
             commit_ticket_branch(
                 root,
@@ -2493,23 +2581,10 @@ def _ticket_steps(
                 test_first_note = f"WARNING: red check could not run: {exc}"
             if test_first_note:
                 typer.echo(test_first_note, err=True)
-        journal_steps.append(
-            JournalStep(
-                role="component-test-author",
-                adapter=ta_cfg.adapter,
-                model=ta_cfg.model,
-                effort=ta_cfg.effort,
-                status=str(ta_payload.get("status", "unknown")),
-                elapsed_seconds=time.monotonic() - t_ta,
-                detail=(f"{str(ta_payload.get('summary', ''))[:360]} {test_first_note}".strip()),
-                usage=ta_usage.format_compact(),
-                input_tokens=ta_usage.input_tokens or 0,
-                output_tokens=ta_usage.output_tokens or 0,
-                cached_input_tokens=ta_usage.cached_input_tokens or 0,
-                cache_creation_tokens=ta_usage.cache_creation_tokens or 0,
-                cost_usd=ta_usage.cost_usd or 0.0,
-            )
-        )
+                entry = journal_steps[-1]
+                journal_steps[-1] = replace(
+                    entry, detail=f"{entry.detail} {test_first_note}".strip()
+                )
         if ta_payload.get("status") == "halt":
             reason = str(ta_payload.get("summary", "component-test-author halted"))
             prog.reason = reason
@@ -2525,6 +2600,7 @@ def _ticket_steps(
     feedback = json.dumps(fix_blockers) if fix_blockers is not None else ""
 
     for attempt in range(1, loop_budget.max_iterations_per_ticket + 1):
+        prog.attempts = attempt - 1
         elapsed_total = time.monotonic() - ticket_start
         if elapsed_total > loop_budget.max_runtime_seconds_per_run:
             reason = (
@@ -2537,9 +2613,11 @@ def _ticket_steps(
                     issue, branch, attempt, changed, journal_steps
                 )
                 mark_issue_halt(root, issue, "coordinator", reason, journal_md=journal_md)
+            record_kpi("halt", prog.attempts)
             typer.echo(f"HALT: issue #{issue} {reason}.", err=True)
             raise typer.Exit(code=2)
 
+        prog.attempts = attempt
         t_impl = time.monotonic()
         prog.step = "implementer"
         impl_prompt = (
@@ -2572,11 +2650,18 @@ def _ticket_steps(
             goal=impl_goal,
         ) as impl_ui:
             try:
-                impl_payload, changed, impl_usage = _execute_role(
+                impl_payload, changed, impl_usage = execute_step(
                     root, "implementer", impl_prompt, issue=issue
                 )
                 if run_test_author:
-                    guard_component_tests(changed)
+                    try:
+                        guard_component_tests(changed)
+                    except PermissionError as exc:
+                        stopped = AgentStoppedError(str(exc), usage=impl_usage)
+                        step = role_error_step("implementer", impl_cfg, t_impl, stopped)
+                        if step is not None:
+                            journal_steps.append(step)
+                        raise
             except AuthExpiredError as exc:
                 impl_ui.fail(
                     f"auth expired: {exc}",
@@ -2587,6 +2672,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"auth expired: {exc}"
+                record_kpi("paused", attempt, "implementer")
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 impl_ui.fail(
@@ -2606,7 +2692,7 @@ def _ticket_steps(
                     str(exc).splitlines()[0][:160],
                     next_step=f"Inspect error, remove gate:halt on issue #{issue}, and retry.",
                 )
-                halt_on_step_error("implementer", t_impl, attempt, exc)
+                halt_on_step_error("implementer", attempt, exc)
             if impl_payload.get("status") == "halt":
                 impl_ui.fail(
                     str(impl_payload.get("summary", "implementer halted"))[:160],
@@ -2687,12 +2773,13 @@ def _ticket_steps(
                     f"{excerpt}\n\n{implementer_phase_prompt(phase)}"
                 )
                 try:
-                    fix_payload, fix_changed, fix_usage = _execute_role(
+                    fix_payload, fix_changed, fix_usage = execute_step(
                         root, "implementer", fix_prompt, issue=issue
                     )
                 except AuthExpiredError as exc:
                     typer.echo(f"PAUSED (auth expired) in implementer: {exc}", err=True)
                     prog.reason = f"auth expired: {exc}"
+                    record_kpi("paused", attempt, "implementer")
                     raise typer.Exit(code=4) from None
                 except QuotaExceededError as exc:
                     typer.echo(f"PAUSED (quota/rate-limit) in implementer: {exc}", err=True)
@@ -2701,7 +2788,7 @@ def _ticket_steps(
                     record_kpi("paused", attempt, "implementer")
                     raise typer.Exit(code=3) from None
                 except (RuntimeError, ValueError, PermissionError) as exc:
-                    halt_on_step_error("implementer", t_fix, attempt, exc)
+                    halt_on_step_error("implementer", attempt, exc)
                 all_changed.update(fix_changed)
                 journal_steps.append(
                     JournalStep(
@@ -2856,7 +2943,7 @@ def _ticket_steps(
             goal=f"Independently audit PR against specs and code quality for issue #{issue}.",
         ) as rev_ui:
             try:
-                rev_payload, _, rev_usage = _execute_role(
+                rev_payload, _, rev_usage = execute_step(
                     root,
                     "reviewer",
                     rev_prompt,
@@ -2874,6 +2961,7 @@ def _ticket_steps(
                     err=True,
                 )
                 prog.reason = f"auth expired: {exc}"
+                record_kpi("paused", attempt, "reviewer")
                 raise typer.Exit(code=4) from None
             except QuotaExceededError as exc:
                 rev_ui.fail(
@@ -2893,7 +2981,7 @@ def _ticket_steps(
                     str(exc).splitlines()[0][:160],
                     next_step=f"Fix reviewer error, remove gate:halt on issue #{issue}, and retry.",
                 )
-                halt_on_step_error("reviewer", t_rev, attempt, exc)
+                halt_on_step_error("reviewer", attempt, exc)
             rev_verdict = str(rev_payload.get("status", "unknown"))
             if rev_verdict == "ok":
                 rev_ui.ok(
@@ -3206,13 +3294,40 @@ def _decide_in(
             root, "reviewer", prompt, skill="review-pr", issue=issue, review_pr=pr_url
         )
     except AuthExpiredError as exc:
+        _record_role_error(
+            root,
+            "reviewer",
+            label="reviewer/review-pr",
+            started=started,
+            exc=exc,
+            issue=issue,
+            decision=action,
+        )
         typer.echo(f"PAUSED (auth expired): {exc}\n{retry}", err=True)
         raise typer.Exit(code=4) from None
     except QuotaExceededError as exc:
+        _record_role_error(
+            root,
+            "reviewer",
+            label="reviewer/review-pr",
+            started=started,
+            exc=exc,
+            issue=issue,
+            decision=action,
+        )
         typer.echo(f"PAUSED (quota/rate-limit): {exc}\n{retry}", err=True)
         _echo_quota_action(exc.label)
         raise typer.Exit(code=3) from None
-    except (RuntimeError, ValueError, PermissionError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
+        _record_role_error(
+            root,
+            "reviewer",
+            label="reviewer/review-pr",
+            started=started,
+            exc=exc,
+            issue=issue,
+            decision=action,
+        )
         typer.echo(f"ERROR: {exc}\n{retry}", err=True)
         raise typer.Exit(code=1) from None
     _record_role_run(

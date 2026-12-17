@@ -22,6 +22,7 @@ from leitwerk.github import (
 )
 from leitwerk.metrics import StepMetric, build_ticket_metric, record_ticket_metric
 from leitwerk.modelprofile import active_profile_name
+from leitwerk.models import RoleModelConfig
 from leitwerk.phase import phase_label
 from leitwerk.regression import run_fail_to_pass_probe
 
@@ -29,6 +30,63 @@ RoleExecutorFn = Callable[
     [Path, str, str, str | None],
     tuple[dict[str, object], list[str], UsageMetrics],
 ]
+
+
+class AgentStoppedError(RuntimeError):
+    """An agent run failed after it may have written files.
+
+    `applied` are the files salvaged into the working tree, `rejected` the ones the path guard
+    kept out. Both are empty for roles that do not salvage.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        applied: list[str] | None = None,
+        rejected: list[str] | None = None,
+        *,
+        timed_out: bool = False,
+        usage: UsageMetrics | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.applied = applied or []
+        self.rejected = rejected or []
+        self.timed_out = timed_out
+        self.usage = usage
+
+
+def role_error_status(exc: BaseException) -> str | None:
+    if isinstance(exc, AuthExpiredError):
+        return "auth"
+    if isinstance(exc, QuotaExceededError):
+        return "paused"
+    if isinstance(exc, AgentStoppedError):
+        return "error"
+    return None
+
+
+def role_error_step(
+    role: str, cfg: RoleModelConfig, started: float, exc: BaseException
+) -> JournalStep | None:
+    status = role_error_status(exc)
+    if status is None:
+        return None
+    usage = (exc.usage if isinstance(exc, AgentStoppedError) else None) or UsageMetrics()
+    return JournalStep(
+        role=role,
+        adapter=cfg.adapter,
+        model=cfg.model,
+        effort=cfg.effort,
+        status=status,
+        elapsed_seconds=time.monotonic() - started,
+        detail=str(exc).strip().split("\n", 1)[0][:240],
+        usage=usage.format_compact(),
+        input_tokens=usage.input_tokens or 0,
+        output_tokens=usage.output_tokens or 0,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        cache_creation_tokens=usage.cache_creation_tokens or 0,
+        cost_usd=usage.cost_usd or 0.0,
+    )
 
 
 PROPOSAL_HINT = (
@@ -247,13 +305,16 @@ def run_fast_track_task(
     journal_steps: list[JournalStep] = []
     task_start = time.monotonic()
     all_changed: set[str] = set()
-    feedback = ""
     impl_cfg = roles_cfg.roles["implementer"]
     rev_cfg = roles_cfg.roles["reviewer"]
     label_id = issue_number or "task"
 
-    def _finish(result: FastTrackResult, outcome: str) -> FastTrackResult:
-        if journal_steps:
+    recorded = False
+
+    def _record(outcome: str, attempts: int, pr_url: str = "") -> None:
+        nonlocal recorded
+        if journal_steps and not recorded:
+            recorded = True
             step_metrics = [
                 StepMetric(
                     role=s.role,
@@ -270,6 +331,7 @@ def run_fast_track_task(
                     cache_creation_tokens=s.cache_creation_tokens,
                     cost_usd=s.cost_usd,
                     ended_at=s.ended_at,
+                    usage_available=s.usage != "-",
                 )
                 for s in journal_steps
             ]
@@ -279,211 +341,269 @@ def run_fast_track_task(
                     issue_number=label_id,
                     issue_title=task_title,
                     outcome=outcome,
-                    attempts=result.attempts,
+                    attempts=attempts,
                     elapsed_seconds=time.monotonic() - task_start,
-                    pr_url=result.pr_url,
+                    pr_url=pr_url,
                     steps=step_metrics,
                     kind="task",
+                    paused_role=journal_steps[-1].role if outcome == "paused" else "",
                     model_profile=active_profile_name(factory_state_dir(repo_root)),
                     phase=phase_label(repo_root),
                 ),
             )
+
+    def _finish(result: FastTrackResult, outcome: str) -> FastTrackResult:
+        _record(outcome, result.attempts, result.pr_url)
         return result
 
-    for attempt in range(1, budgets.max_iterations + 1):
-        t_impl = time.monotonic()
-        impl_prompt = (
-            f"Fast-track maintenance/bugfix task (stay within <= {max_files} files and "
-            f"<= {max_lines} diff lines).\n"
-            "Rules:\n"
-            "- Read specs/ and specs/adr/ read-only; if this task requires changing requirements "
-            "or architecture, return status='halt' immediately and name "
-            "`leitwerk proposal new --from N` in the summary.\n"
-            "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
-            f"Task:\n{task_context}"
-            + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
-        )
+    def _execute(
+        role: str,
+        cfg: RoleModelConfig,
+        role_prompt: str,
+        started: float,
+    ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         try:
-            impl_payload, changed, impl_usage = execute_role_fn(
-                repo_root, "implementer", impl_prompt, issue_number
-            )
-        except AuthExpiredError as exc:
-            return FastTrackResult(4, branch, attempt, sorted(all_changed), summary=str(exc))
-        except QuotaExceededError as exc:
-            return FastTrackResult(3, branch, attempt, sorted(all_changed), summary=str(exc))
-        except (RuntimeError, ValueError, PermissionError) as exc:
-            return FastTrackResult(2, branch, attempt, sorted(all_changed), summary=str(exc))
+            return execute_role_fn(repo_root, role, role_prompt, issue_number)
+        except Exception as exc:
+            step = role_error_step(role, cfg, started, exc)
+            if step is not None:
+                journal_steps.append(step)
+            raise
 
-        all_changed.update(changed)
-        tracked = sorted(all_changed)
-        journal_steps.append(
-            JournalStep(
-                role="implementer",
-                adapter=impl_cfg.adapter,
-                model=impl_cfg.model,
-                effort=impl_cfg.effort,
-                status=str(impl_payload.get("status", "unknown")),
-                elapsed_seconds=time.monotonic() - t_impl,
-                detail=(
-                    f"Fast-track attempt {attempt}: {str(impl_payload.get('summary', ''))[:320]}"
-                ),
-                usage=impl_usage.format_compact(),
-                input_tokens=impl_usage.input_tokens or 0,
-                output_tokens=impl_usage.output_tokens or 0,
-                cached_input_tokens=impl_usage.cached_input_tokens or 0,
-                cache_creation_tokens=impl_usage.cache_creation_tokens or 0,
-                cost_usd=impl_usage.cost_usd or 0.0,
-            )
-        )
-        if impl_payload.get("status") == "halt":
-            return FastTrackResult(
-                2,
-                branch,
-                attempt,
-                tracked,
-                summary=str(impl_payload.get("summary", "implementer halted")) + PROPOSAL_HINT,
-            )
+    attempt = 0
 
-        # Deterministic scope guard before spending any reviewer tokens
-        scope_errors = check_fast_track_scope(
-            repo_root, tracked, max_files=max_files, max_diff_lines=max_lines
-        )
-        if scope_errors:
-            return FastTrackResult(
-                2,
-                branch,
-                attempt,
-                tracked,
-                summary="Fast-track scope guard halted: " + " ".join(scope_errors),
+    def _run() -> FastTrackResult:
+        nonlocal attempt
+        feedback = ""
+        for attempt in range(1, budgets.max_iterations + 1):
+            t_impl = time.monotonic()
+            impl_prompt = (
+                f"Fast-track maintenance/bugfix task (stay within <= {max_files} files and "
+                f"<= {max_lines} diff lines).\n"
+                "Rules:\n"
+                "- Read specs/ and specs/adr/ read-only; if this task requires changing "
+                "requirements or architecture, return status='halt' immediately and name "
+                "`leitwerk proposal new --from N` in the summary.\n"
+                "- For any bugfix, write a failing regression test first and verify it passes.\n\n"
+                f"Task:\n{task_context}"
+                + (f"\n\nFix these findings from previous check:\n{feedback}" if feedback else "")
             )
-
-        # Deterministic architectural fitness & secret scan before reviewer tokens
-        fit_report = run_fitness_checks(repo_root)
-        if not fit_report.ok:
-            feedback = "Deterministic fitness/security violations:\n" + fit_report.format_feedback()
-            if attempt >= budgets.max_iterations:
-                return FastTrackResult(
-                    2,
-                    branch,
-                    attempt,
-                    tracked,
-                    summary=f"Fitness checks failed after {attempt} attempts:\n{feedback}",
+            try:
+                impl_payload, changed, impl_usage = _execute(
+                    "implementer", impl_cfg, impl_prompt, t_impl
                 )
-            continue
+            except AuthExpiredError as exc:
+                return _finish(
+                    FastTrackResult(4, branch, attempt, sorted(all_changed), summary=str(exc)),
+                    "paused",
+                )
+            except QuotaExceededError as exc:
+                return _finish(
+                    FastTrackResult(3, branch, attempt, sorted(all_changed), summary=str(exc)),
+                    "paused",
+                )
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                return _finish(
+                    FastTrackResult(2, branch, attempt, sorted(all_changed), summary=str(exc)),
+                    "error",
+                )
 
-        # Independent fail-to-pass regression probe for bugfixes (not pure refactorings)
-        repro_block = ""
-        if is_bugfix:
-            probe = run_fail_to_pass_probe(
-                repo_root,
-                changed_files=tracked,
-                test_command=test_command_override,
+            all_changed.update(changed)
+            tracked = sorted(all_changed)
+            journal_steps.append(
+                JournalStep(
+                    role="implementer",
+                    adapter=impl_cfg.adapter,
+                    model=impl_cfg.model,
+                    effort=impl_cfg.effort,
+                    status=str(impl_payload.get("status", "unknown")),
+                    elapsed_seconds=time.monotonic() - t_impl,
+                    detail=(
+                        f"Fast-track attempt {attempt}: "
+                        f"{str(impl_payload.get('summary', ''))[:320]}"
+                    ),
+                    usage=impl_usage.format_compact(),
+                    input_tokens=impl_usage.input_tokens or 0,
+                    output_tokens=impl_usage.output_tokens or 0,
+                    cached_input_tokens=impl_usage.cached_input_tokens or 0,
+                    cache_creation_tokens=impl_usage.cache_creation_tokens or 0,
+                    cost_usd=impl_usage.cost_usd or 0.0,
+                )
             )
-            repro_block = (
-                "\n\n"
-                + probe.format_for_reviewer()
-                + "\nBugfix review rule: Verify Run 1 failed on the reported defect behavior "
-                "(not a build or setup error) and Run 2 passed. If the new test passed on BOTH "
-                "base and fix, or if Run 1 had a build/setup error, you MUST return "
-                "status='changes_requested'."
-            )
+            if impl_payload.get("status") == "halt":
+                return _finish(
+                    FastTrackResult(
+                        2,
+                        branch,
+                        attempt,
+                        tracked,
+                        summary=str(impl_payload.get("summary", "implementer halted"))
+                        + PROPOSAL_HINT,
+                    ),
+                    "halt",
+                )
 
-        # Independent cross-vendor second-model review
-        t_rev = time.monotonic()
-        rev_prompt = (
-            f"Fast-track review for task:\n{task_context}\n\n"
-            f"Changed files: {', '.join(tracked)}\n"
-            "Stage 1: Verify the diff does not contradict specs/ or specs/adr/ and fits a small "
-            "maintenance/bugfix scope. Explicitly state in your summary whether any Spec/ADR "
-            "follow-up is needed ('Spec/ADR impact: none' or concrete follow-up).\n"
-            "Stage 2: Verify code quality, regression test coverage, and zero regressions."
-            + repro_block
-        )
-        try:
-            rev_payload, _, rev_usage = execute_role_fn(
-                repo_root, "reviewer", rev_prompt, issue_number
+            # Deterministic scope guard before spending any reviewer tokens
+            scope_errors = check_fast_track_scope(
+                repo_root, tracked, max_files=max_files, max_diff_lines=max_lines
             )
-        except AuthExpiredError as exc:
-            return FastTrackResult(4, branch, attempt, tracked, summary=str(exc))
-        except QuotaExceededError as exc:
-            return FastTrackResult(3, branch, attempt, tracked, summary=str(exc))
-        except (RuntimeError, ValueError, PermissionError) as exc:
-            return FastTrackResult(2, branch, attempt, tracked, summary=str(exc))
+            if scope_errors:
+                return _finish(
+                    FastTrackResult(
+                        2,
+                        branch,
+                        attempt,
+                        tracked,
+                        summary="Fast-track scope guard halted: " + " ".join(scope_errors),
+                    ),
+                    "halt",
+                )
 
-        rev_status = str(rev_payload.get("status", "changes_requested"))
-        journal_steps.append(
-            JournalStep(
-                role="reviewer",
-                adapter=rev_cfg.adapter,
-                model=rev_cfg.model,
-                effort=rev_cfg.effort,
-                status=rev_status,
-                elapsed_seconds=time.monotonic() - t_rev,
-                detail=f"Fast-track attempt {attempt}: {str(rev_payload.get('summary', ''))[:320]}",
-                usage=rev_usage.format_compact(),
-                input_tokens=rev_usage.input_tokens or 0,
-                output_tokens=rev_usage.output_tokens or 0,
-                cached_input_tokens=rev_usage.cached_input_tokens or 0,
-                cache_creation_tokens=rev_usage.cache_creation_tokens or 0,
-                cost_usd=rev_usage.cost_usd or 0.0,
-            )
-        )
-        if rev_status == "ok":
-            journal_md = format_execution_journal(
-                label_id,
-                branch,
-                attempt,
-                tracked,
-                journal_steps,
-                reviewer_verdict="approved",
-                auto_merge_status="human-merge-required (fast-track)",
-            )
-            pr_url = ""
-            if tracked:
-                pr_url = commit_fast_track_pr(
+            # Deterministic architectural fitness & secret scan before reviewer tokens
+            fit_report = run_fitness_checks(repo_root)
+            if not fit_report.ok:
+                feedback = (
+                    "Deterministic fitness/security violations:\n" + fit_report.format_feedback()
+                )
+                if attempt >= budgets.max_iterations:
+                    return _finish(
+                        FastTrackResult(
+                            2,
+                            branch,
+                            attempt,
+                            tracked,
+                            summary=f"Fitness checks failed after {attempt} attempts:\n{feedback}",
+                        ),
+                        "halt",
+                    )
+                continue
+
+            # Independent fail-to-pass regression probe for bugfixes (not pure refactorings)
+            repro_block = ""
+            if is_bugfix:
+                probe = run_fail_to_pass_probe(
                     repo_root,
-                    branch=branch,
-                    title=task_title,
                     changed_files=tracked,
-                    journal_md=journal_md,
-                    issue_number=issue_number,
-                    push_and_pr=not local_only,
+                    test_command=test_command_override,
                 )
-            return _finish(
-                FastTrackResult(
-                    exit_code=0,
-                    branch=branch,
-                    attempts=attempt,
-                    changed_files=tracked,
-                    pr_url=pr_url,
-                    summary=str(rev_payload.get("summary", "Approved")),
-                ),
-                "approved",
-            )
+                repro_block = (
+                    "\n\n"
+                    + probe.format_for_reviewer()
+                    + "\nBugfix review rule: Verify Run 1 failed on the reported defect behavior "
+                    "(not a build or setup error) and Run 2 passed. If the new test passed on BOTH "
+                    "base and fix, or if Run 1 had a build/setup error, you MUST return "
+                    "status='changes_requested'."
+                )
 
-        if rev_status == "halt":
-            return _finish(
-                FastTrackResult(
-                    2,
+            # Independent cross-vendor second-model review
+            t_rev = time.monotonic()
+            rev_prompt = (
+                f"Fast-track review for task:\n{task_context}\n\n"
+                f"Changed files: {', '.join(tracked)}\n"
+                "Stage 1: Verify the diff does not contradict specs/ or specs/adr/ and fits a "
+                "small maintenance/bugfix scope. Explicitly state in your summary whether any "
+                "Spec/ADR follow-up is needed ('Spec/ADR impact: none' or concrete follow-up).\n"
+                "Stage 2: Verify code quality, regression test coverage, and zero regressions."
+                + repro_block
+            )
+            try:
+                rev_payload, _, rev_usage = _execute("reviewer", rev_cfg, rev_prompt, t_rev)
+            except AuthExpiredError as exc:
+                return _finish(
+                    FastTrackResult(4, branch, attempt, tracked, summary=str(exc)), "paused"
+                )
+            except QuotaExceededError as exc:
+                return _finish(
+                    FastTrackResult(3, branch, attempt, tracked, summary=str(exc)), "paused"
+                )
+            except (RuntimeError, ValueError, PermissionError) as exc:
+                return _finish(
+                    FastTrackResult(2, branch, attempt, tracked, summary=str(exc)), "error"
+                )
+
+            rev_status = str(rev_payload.get("status", "changes_requested"))
+            journal_steps.append(
+                JournalStep(
+                    role="reviewer",
+                    adapter=rev_cfg.adapter,
+                    model=rev_cfg.model,
+                    effort=rev_cfg.effort,
+                    status=rev_status,
+                    elapsed_seconds=time.monotonic() - t_rev,
+                    detail=(
+                        f"Fast-track attempt {attempt}: {str(rev_payload.get('summary', ''))[:320]}"
+                    ),
+                    usage=rev_usage.format_compact(),
+                    input_tokens=rev_usage.input_tokens or 0,
+                    output_tokens=rev_usage.output_tokens or 0,
+                    cached_input_tokens=rev_usage.cached_input_tokens or 0,
+                    cache_creation_tokens=rev_usage.cache_creation_tokens or 0,
+                    cost_usd=rev_usage.cost_usd or 0.0,
+                )
+            )
+            if rev_status == "ok":
+                journal_md = format_execution_journal(
+                    label_id,
                     branch,
                     attempt,
                     tracked,
-                    summary=str(rev_payload.get("summary", "reviewer halted")),
+                    journal_steps,
+                    reviewer_verdict="approved",
+                    auto_merge_status="human-merge-required (fast-track)",
+                )
+                pr_url = ""
+                if tracked:
+                    pr_url = commit_fast_track_pr(
+                        repo_root,
+                        branch=branch,
+                        title=task_title,
+                        changed_files=tracked,
+                        journal_md=journal_md,
+                        issue_number=issue_number,
+                        push_and_pr=not local_only,
+                    )
+                return _finish(
+                    FastTrackResult(
+                        exit_code=0,
+                        branch=branch,
+                        attempts=attempt,
+                        changed_files=tracked,
+                        pr_url=pr_url,
+                        summary=str(rev_payload.get("summary", "Approved")),
+                    ),
+                    "approved",
+                )
+
+            if rev_status == "halt":
+                return _finish(
+                    FastTrackResult(
+                        2,
+                        branch,
+                        attempt,
+                        tracked,
+                        summary=str(rev_payload.get("summary", "reviewer halted")),
+                    ),
+                    "halt",
+                )
+
+            feedback = json.dumps(rev_payload.get("findings", []), indent=2)
+
+        return _finish(
+            FastTrackResult(
+                exit_code=2,
+                branch=branch,
+                attempts=budgets.max_iterations,
+                changed_files=sorted(all_changed),
+                summary=(
+                    f"Fast-track reached max_iterations ({budgets.max_iterations}) "
+                    "without approval."
                 ),
-                "halt",
-            )
-
-        feedback = json.dumps(rev_payload.get("findings", []), indent=2)
-
-    return _finish(
-        FastTrackResult(
-            exit_code=2,
-            branch=branch,
-            attempts=budgets.max_iterations,
-            changed_files=sorted(all_changed),
-            summary=(
-                f"Fast-track reached max_iterations ({budgets.max_iterations}) without approval."
             ),
-        ),
-        "halt",
-    )
+            "halt",
+        )
+
+    try:
+        return _run()
+    except Exception:
+        _record("error", attempt)
+        raise

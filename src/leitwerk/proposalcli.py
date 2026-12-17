@@ -16,9 +16,9 @@ from pydantic import ValidationError
 
 from leitwerk import github
 from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
-from leitwerk.cache import main_checkout
 from leitwerk.config import find_repo_root, load_roles_config
 from leitwerk.discovery import vision_is_empty
+from leitwerk.fasttrack import AgentStoppedError, role_error_status
 from leitwerk.models import RoleModelConfig
 from leitwerk.proposal import (
     LEVELS,
@@ -94,13 +94,26 @@ def _role_runner(
                 issue=str(number) if number is not None else None,
                 dry_run=dry_run,
             )
-        except AuthExpiredError as exc:
-            typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True)
-            raise typer.Exit(code=4) from None
-        except QuotaExceededError as exc:
-            typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-            raise typer.Exit(code=3) from None
         except (ValueError, RuntimeError, PermissionError) as exc:
+            status = role_error_status(exc)
+            if not dry_run and status is not None:
+                record_discovery_run(
+                    root,
+                    role,
+                    skill,
+                    number,
+                    status,
+                    time.monotonic() - started,
+                    usage=exc.usage if isinstance(exc, AgentStoppedError) else None,
+                )
+            if isinstance(exc, AuthExpiredError):
+                typer.echo(
+                    f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True
+                )
+                raise typer.Exit(code=4) from None
+            if isinstance(exc, QuotaExceededError):
+                typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
+                raise typer.Exit(code=3) from None
             raise ProposalError(f"the {role} stopped: {exc}") from None
         if dry_run:
             typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
@@ -142,7 +155,6 @@ def record_discovery_run(
             status=status,
             elapsed=elapsed,
             usage=usage,
-            metrics_root=main_checkout(root),
         )
     except OSError as exc:
         typer.echo(f"WARNING: could not record {role} metrics: {exc}", err=True)
