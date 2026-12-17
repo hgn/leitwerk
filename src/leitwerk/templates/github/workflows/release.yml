@@ -1,4 +1,4 @@
-name: Exit Gate and Human Release
+name: Release Check and Human Release
 
 on:
   workflow_dispatch:

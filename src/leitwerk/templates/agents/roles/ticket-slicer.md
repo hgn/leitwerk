@@ -1,6 +1,6 @@
 ---
 role: ticket-slicer
-trigger: After baseline lock (Gate 1)
+trigger: After baseline freeze
 mount_ro: [specs]
 mount_rw: []
 hidden: [implementation, tests/component, holdout]

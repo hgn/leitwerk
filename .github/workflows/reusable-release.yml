@@ -1,4 +1,4 @@
-name: Reusable Exit Gate and Human Release
+name: Reusable Release Check and Human Release
 
 on:
   workflow_call:
@@ -47,12 +47,12 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Run Exit Gate and export evidence
+      - name: Run release check and export evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           LEITWERK=(uvx --from "git+https://github.com/${{ inputs.leitwerk_repo }}@${{ inputs.leitwerk_ref }}" leitwerk)
-          "${LEITWERK[@]}" gate exit \
+          "${LEITWERK[@]}" release check \
             --repo-root "$GITHUB_WORKSPACE/main" \
             --holdout-root "$GITHUB_WORKSPACE/holdout" \
             --milestone "${{ inputs.milestone }}" \
@@ -62,7 +62,7 @@ jobs:
             --milestone "${{ inputs.milestone }}" \
             --out-file "$GITHUB_WORKSPACE/evidence/feature-list.json"
 
-      - name: Upload Exit Gate evidence artifact
+      - name: Upload release check evidence artifact
         uses: actions/upload-artifact@v4
         with:
           name: exit-gate-evidence-${{ inputs.release_tag }}
@@ -116,4 +116,4 @@ jobs:
           gh release create "${{ inputs.release_tag }}" \
             "${assets[@]}" \
             --title "Release ${{ inputs.release_tag }} (${{ inputs.milestone }})" \
-            --notes "Approved after Exit Gate and human sign-off."
+            --notes "Approved after release check and human sign-off."

@@ -115,7 +115,7 @@ The gate always fails. There is no warning period, no date and no switch, and it
 on the phase. The old keys `proposal_gate` and `proposal_gate_since` are ignored, and
 `leitwerk upgrade` removes them.
 
-`leitwerk gate entry` records the Git tree hash of `discovery/` in `baseline.lock.json`
+`leitwerk baseline freeze` records the Git tree hash of `discovery/` in `baseline.lock.json`
 (`discovery_tree`, informative, never verified) and checks discovery: `[OPEN]` markers left in
 the vision, open hotspots that touch an HLR, new HLRs without `source`. They are warnings in
 `concept` and `develop` and errors in `maintain`. An invalid `events.yaml` is always an error.
@@ -219,7 +219,7 @@ checkouts have no phase until someone runs `leitwerk phase <name>` there. Worktr
 starts for a ticket take the phase of the checkout that starts them. A review records the phase
 it ran in, in the `leitwerk/review` status and in the ticket metrics.
 
-The phase shows in the header line of `ticket`, `task`, `run`, `fly` and `gate`, in
+The phase shows in the header line of `ticket`, `task`, `run`, `fly`, `baseline` and `release`, in
 `leitwerk status` and in the dashboard.
 
 ## Model profiles

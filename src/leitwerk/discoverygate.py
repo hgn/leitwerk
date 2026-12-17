@@ -1,4 +1,4 @@
-"""What the entry gate asks of discovery: the origin tree hash and the phase-dependent checks."""
+"""What the baseline freeze asks of discovery: the origin tree hash and the phase checks."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def previous_hlr_ids(root: Path) -> set[str]:
 
 
 def discovery_findings(root: Path, hlr_file: HlrFile, req_file: RequirementsFile) -> list[str]:
-    """Open points in discovery. The entry gate reports them as warnings or errors."""
+    """Open points in discovery. The baseline freeze reports them as warnings or errors."""
     findings: list[str] = []
     vision = root / DISCOVERY_DIR / "vision.md"
     if vision.is_file():

@@ -216,9 +216,13 @@ app = typer.Typer(
     help="Reusable agentic software factory engine (Rootless Podman, Holdouts, Project Status).",
     no_args_is_help=True,
 )
-gate_app = typer.Typer(help="Deterministic gates (entry, ticket, exit).")
+baseline_app = typer.Typer(help="Contract baseline (freeze, check).")
+release_app = typer.Typer(help="Release candidate (check).")
+gate_app = typer.Typer(help="Old gate commands, replaced by `baseline` and `release`.")
 ratchet_app = typer.Typer(help="Metric ratchet baseline (check, update).")
-app.add_typer(gate_app, name="gate")
+app.add_typer(baseline_app, name="baseline")
+app.add_typer(release_app, name="release")
+app.add_typer(gate_app, name="gate", hidden=True)
 app.add_typer(ratchet_app, name="ratchet")
 app.add_typer(report_app, name="report")
 app.add_typer(security_app, name="security")
@@ -612,7 +616,7 @@ def _implementation_phase(root: Path) -> ProjectPhase:
 
 def _gate_header(root: Path, name: str) -> None:
     phase = _phase_name(root)
-    typer.echo(f"==> Gate {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
+    typer.echo(f"==> {name} [phase: {phase}]{header_tag(factory_state_dir(root))}", err=True)
 
 
 def _echo_quota_action(adapter_name: str | None = None) -> None:
@@ -685,7 +689,7 @@ def upgrade(
             typer.echo(f"HINT: branch protection {detail}. Run `leitwerk protect`.")
 
 
-@app.command()
+@app.command(help="Check that the tools Leitwerk needs are installed.")
 def doctor(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
@@ -856,7 +860,7 @@ def guide() -> None:
     typer.echo((TEMPLATES_DIR / "docs/operator-guide.md").read_text(encoding="utf-8"), nl=False)
 
 
-@app.command()
+@app.command(help="Validate specs/ and the factory files.")
 def validate(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
@@ -900,7 +904,7 @@ def _run_path_guard(role: str, base: str, head: str, repo_root: Path | None) -> 
     raise typer.Exit(code=1)
 
 
-@app.command("validate-diff")
+@app.command("validate-diff", help="Check that a role changed only the paths it may write.")
 def validate_diff(
     role: Annotated[str, typer.Option("--role")],
     base: Annotated[str, typer.Option("--base")],
@@ -946,7 +950,7 @@ def proposal_guard(
     typer.echo("OK: proposal gate passed" + (" with warnings." if result.warnings else "."))
 
 
-@ratchet_app.command("check")
+@ratchet_app.command("check", help="Compare observed metrics with the ratchet baseline.")
 def ratchet_check(
     metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
     metrics_file: Annotated[
@@ -978,7 +982,7 @@ def ratchet_check(
     typer.echo("OK: ratchet passed.")
 
 
-@ratchet_app.command("update")
+@ratchet_app.command("update", help="Raise the ratchet baseline to the observed metrics.")
 def ratchet_update(
     metrics_json: Annotated[str | None, typer.Option("--metrics-json")] = None,
     metrics_file: Annotated[
@@ -1007,12 +1011,12 @@ def ratchet_update(
     typer.echo("OK: ratchet updated.")
 
 
-@gate_app.command("entry")
-def gate_entry(
+@baseline_app.command("freeze", help="Freeze the contract in specs/ into baseline.lock.json.")
+def baseline_freeze(
     baseline: Annotated[str, typer.Option("--baseline")],
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    _gate_header(_root(repo_root), "entry")
+    _gate_header(_root(repo_root), "Baseline freeze")
     res = run_entry_gate(_root(repo_root), baseline)
     for msg in res.messages:
         typer.echo(msg, err=not res.ok)
@@ -1022,11 +1026,11 @@ def gate_entry(
         raise typer.Exit(code=1)
 
 
-@gate_app.command("ticket")
-def gate_ticket(
+@baseline_app.command("check", help="Check that specs/ still matches the frozen baseline.")
+def baseline_check(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    _gate_header(_root(repo_root), "ticket")
+    _gate_header(_root(repo_root), "Baseline check")
     res = run_ticket_gate(_root(repo_root))
     for msg in res.messages:
         typer.echo(msg, err=not res.ok)
@@ -1034,14 +1038,16 @@ def gate_ticket(
         raise typer.Exit(code=1)
 
 
-@gate_app.command("exit")
-def gate_exit(
+@release_app.command(
+    "check", help="Build the release candidate, run the holdouts, write evidence.json."
+)
+def release_check(
     milestone: Annotated[str, typer.Option("--milestone")],
     out_dir: Annotated[Path, typer.Option("--out-dir")],
     holdout_root: Annotated[Path | None, typer.Option("--holdout-root")] = None,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
-    _gate_header(_root(repo_root), "exit")
+    _gate_header(_root(repo_root), "Release check")
     res = run_exit_gate(
         _root(repo_root),
         holdout_root=holdout_root,
@@ -1054,14 +1060,32 @@ def gate_exit(
         raise typer.Exit(code=1)
 
 
-@gate_app.command("pilot-exit", hidden=True)
-def gate_pilot_exit() -> None:
-    """Replaced by the quality check of `leitwerk phase maintain`."""
-    typer.echo("ERROR: replaced: run leitwerk phase maintain", err=True)
-    raise typer.Exit(code=2)
+_OLD_GATE_COMMANDS = {
+    "entry": "leitwerk baseline freeze",
+    "ticket": "leitwerk baseline check",
+    "exit": "leitwerk release check",
+    "pilot-exit": "leitwerk phase maintain",
+}
 
 
-@app.command("init-github")
+def _old_gate_command(old_name: str, new_command: str) -> Callable[[], None]:
+    def command() -> None:
+        typer.echo(f"`gate {old_name}` is now `{new_command}`", err=True)
+        raise typer.Exit(code=2)
+
+    command.__doc__ = f"Replaced by `{new_command}`."
+    return command
+
+
+for _old_name, _new_command in _OLD_GATE_COMMANDS.items():
+    # Swallow the old options so the hint shows instead of a usage error.
+    gate_app.command(
+        _old_name,
+        context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    )(_old_gate_command(_old_name, _new_command))
+
+
+@app.command("init-github", help="Create the GitHub labels Leitwerk uses.")
 def init_github(
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
 ) -> None:
@@ -1175,7 +1199,7 @@ def protect(
     typer.echo(f"OK: '{target}' protected ({', '.join(required_checks(root))}).")
 
 
-@app.command("sync-snapshot")
+@app.command("sync-snapshot", help="Export the issues of a milestone to a JSON file.")
 def sync_snapshot(
     milestone: Annotated[str, typer.Option("--milestone")],
     out_file: Annotated[Path, typer.Option("--out-file")],
@@ -1755,7 +1779,7 @@ def _record_role_run(
     )
 
 
-@app.command()
+@app.command(help="Run one role with a prompt in its sandbox.")
 def run(
     role: Annotated[str, typer.Argument(help="Role name from .agents/roles/")],
     prompt: Annotated[str | None, typer.Option("--prompt", help="Task prompt text")] = None,
@@ -3704,7 +3728,7 @@ def implementation_check_cmd(
         raise typer.Exit(code=1)
 
 
-@app.command()
+@app.command(help="Check the sandbox and the role cards of this project.")
 def selftest(
     allow_no_podman: Annotated[bool, typer.Option("--allow-no-podman")] = False,
     repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,

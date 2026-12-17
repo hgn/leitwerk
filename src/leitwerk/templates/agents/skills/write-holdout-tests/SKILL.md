@@ -16,7 +16,7 @@ description: >-
 3. Write end-to-end user tests in `holdout/tests/` exercising only the public user interface.
    Scope by project phase (the prompt names it). In `develop`, cover acceptance criteria, spec examples and the error paths a normal user hits, so that features work flawlessly for real use. Write no edge-case matrix and no exotic input probes. In `maintain`, add boundary cases.
 4. Update `holdout/manifest.yaml` with exact `test_id`, `req_ids`, `hlr_only`, and `description`.
-5. Ensure every assertion failure prints one crisp single-line description of observed user behavior (Exit Gate returns only that line, never source code).
+5. Ensure every assertion failure prints one crisp single-line description of observed user behavior (the release check returns only that line, never source code).
    *Done when:* manifest validates, >= 30% of tests are `hlr_only: true`, and `verification-before-completion` passes.
 
 ## Red Flags

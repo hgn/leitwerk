@@ -120,7 +120,7 @@ ENTRY = {
     "ticket-slicer": ("create-issues",),
     "planner": ("ticket \u00b7 fly",),
 }
-GATE_ENTRY = "gate entry"  # on the edge from the spec auditor to the slicer
+GATE_ENTRY = "baseline freeze"  # on the edge from the spec auditor to the slicer
 FAST_TRACK = "task \u00b7 bugfix"
 # Where the flow waits for a human decision: the nodes that get a hand badge.
 HUMAN_BOXES = (PROPOSAL, MERGE)
@@ -814,7 +814,7 @@ def agent_flow(
                 gate[0].cx + GATE_SHIFT - 16 - _pill_width(GATE_ENTRY),
                 gate[0].bottom + 5,
                 GATE_ENTRY,
-                "start here: leitwerk gate entry (the freeze)",
+                "start here: leitwerk baseline freeze",
             )[0]
         )
     task = _task_entry(layout, tasks, peak_all)
