@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import webbrowser
+from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -26,6 +27,8 @@ from leitwerk.adapters import (
     strictify_schema_for_openai,
 )
 from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
+from leitwerk.checkflow import QUALITY_LABEL, CheckError, CheckPauseError, CheckResult, RoleRunner
+from leitwerk.conceptcheck import ensure_concept_check
 from leitwerk.config import (
     factory_state_dir,
     find_repo_root,
@@ -40,7 +43,7 @@ from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.decisions import decisions_block, record_decisions
 from leitwerk.fasttrack import run_fast_track_task
-from leitwerk.fitness import FitnessReport, run_fitness_checks
+from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
@@ -136,21 +139,14 @@ from leitwerk.phase import (
     implementer_phase_prompt,
     is_upward,
     phase_label,
+    phase_rank,
     require_implementation_phase,
     review_round_limit,
     reviewer_phase_prompt,
     set_phase,
 )
-from leitwerk.pilotexit import (
-    acceptance_criteria_block,
-    check_preconditions,
-    file_findings,
-    maintain_blockers,
-    origin_main_sha,
-    record_result,
-    review_prompt,
-    verdict_of,
-)
+from leitwerk.phasechecks import record_rel, record_ticket_phase
+from leitwerk.phasesummary import summary_lines
 from leitwerk.podman import (
     FACTORY_AGY_HOME,
     FACTORY_CLAUDE_HOME,
@@ -167,6 +163,7 @@ from leitwerk.podman import (
 from leitwerk.progress import ProgressReporter
 from leitwerk.proposalcli import discover, proposal_app
 from leitwerk.proposalgate import run_guard
+from leitwerk.qualitycheck import ensure_quality_check, quality_scope
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import review_base, stage_review_context
@@ -435,6 +432,14 @@ def phase(
         str | None,
         typer.Argument(help="Target phase: concept, develop or maintain (omit to inspect)"),
     ] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option(
+            "--baseline",
+            help="Name of the baseline the concept check freezes "
+            "(default: the last lock name with its number raised)",
+        ),
+    ] = None,
     no_github: Annotated[
         bool, typer.Option("--no-github", help="Do not use GitHub (a switch is then refused)")
     ] = False,
@@ -443,6 +448,8 @@ def phase(
     """Show or switch the project phase of this checkout: concept, develop or maintain.
 
     Moving down is always free. Moving up needs the phase checks. No switch while work runs.
+    A check that finds work stops with its findings and a pull request: fix, merge, run again.
+    Exit codes: 0 switched or shown, 1 refused or check open, 2 usage, 3 quota pause, 4 auth pause.
     """
     root = _root(repo_root)
     try:
@@ -451,7 +458,7 @@ def phase(
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=1) from None
     if target is None:
-        _show_phase(root, current)
+        _show_phase(root, current, no_github=no_github)
         return
 
     normalized = target.strip().lower()
@@ -478,46 +485,86 @@ def phase(
 
     _refuse_while_running(root, no_github=no_github)
     upward = is_upward(current, wanted)
-    if upward and current == "develop" and wanted == "maintain":
-        # Interim until the phase checks of the next release: today's pilot exit gate guards
-        # develop to maintain, so this path does not regress.
-        try:
-            problems = maintain_blockers(root)
-        except (RuntimeError, ValueError) as exc:
-            problems = [f"Cannot check the pilot exit gate: {exc}"]
-        if problems:
-            for problem in problems:
-                typer.echo(f"MISSING: {problem}", err=True)
-            typer.echo(
-                "ERROR: phase maintain needs the quality check (for now: a passed pilot exit "
-                "gate). Run `leitwerk gate pilot-exit` on the current main.",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-    elif upward:
-        # Interim: the concept check (and for maintain the quality check) is not built yet.
-        # Refusing would leave projects stuck, so the move is allowed with a warning.
-        typer.echo(
-            "WARNING: the concept check arrives in the next Leitwerk release; "
-            "this switch is not checked yet.",
-            err=True,
-        )
+    if upward:
+        _run_phase_checks(root, current, wanted, baseline=baseline)
     set_phase(root, wanted)
     typer.echo(f"OK: project phase set to '{wanted}' (this checkout, .leitwerk/local.toml).")
     typer.echo(PHASE_RULES[wanted])
-    if upward and current == "develop" and wanted == "maintain":
+    if upward and wanted == "maintain":
         _print_hardening_backlog(root, no_github=no_github)
 
 
-def _show_phase(root: Path, current: ProjectPhase | None) -> None:
+def _check_runner(root: Path) -> RoleRunner:
+    """The role runner of the phase checks: one structured answer, pauses become CheckPauseError."""
+
+    def run(wt: Path, role: str, skill: str, prompt: str) -> dict[str, object]:
+        full = f"{prompt}\n\n{reviewer_phase_prompt(phase_label(root))}"
+        started = time.monotonic()
+        try:
+            payload, _changed, usage = _run_role(wt, role, full, skill=skill)
+        except AuthExpiredError as exc:
+            raise CheckPauseError(
+                f"auth expired; re-run leitwerk auth-<harness>: {exc}", 4
+            ) from None
+        except QuotaExceededError as exc:
+            _echo_quota_action(exc.label)
+            raise CheckPauseError(f"quota or rate limit: {exc}", 3) from None
+        except (ValueError, RuntimeError, PermissionError) as exc:
+            raise CheckError(f"the {role} stopped: {exc}") from None
+        _record_role_run(
+            root,
+            role,
+            issue=None,
+            label=f"phase check: {skill}",
+            status="ok",
+            elapsed=time.monotonic() - started,
+            usage=usage,
+        )
+        return payload
+
+    return run
+
+
+def _run_phase_checks(
+    root: Path, current: ProjectPhase | None, wanted: ProjectPhase, *, baseline: str | None
+) -> None:
+    """The checks of an upward switch, in order: concept, then quality. Exits when one is open."""
+    runner = _check_runner(root)
+    steps: list[Callable[[], CheckResult]] = []
+    if phase_rank(current) < 1 <= phase_rank(wanted):
+        steps.append(
+            lambda: ensure_concept_check(root, target=wanted, baseline=baseline, runner=runner)
+        )
+    if wanted == "maintain":
+        steps.append(lambda: ensure_quality_check(root, target=wanted, runner=runner))
+    for step in steps:
+        try:
+            result = step()
+        except CheckError as exc:
+            typer.echo(f"ERROR: {exc}", err=True)
+            raise typer.Exit(code=exc.code if isinstance(exc, CheckPauseError) else 1) from None
+        for line in result.lines:
+            typer.echo(line, err=not result.passed)
+        if not result.passed:
+            raise typer.Exit(code=result.exit_code or 1)
+
+
+def _show_phase(root: Path, current: ProjectPhase | None, *, no_github: bool = False) -> None:
     if current is None:
         typer.echo("Project phase: not set (this checkout). Run `leitwerk phase <name>`.")
         typer.echo(f"Phases: {', '.join(PROJECT_PHASES)}.")
-        return
-    rounds = load_budgets_config(root).phase.review_rounds(current)
-    typer.echo(f"Project phase: {current} (this checkout, review rounds: {rounds})")
-    typer.echo(PHASE_RULES[current])
-    typer.echo("Down is always free. Up needs the phase checks.")
+    else:
+        rounds = load_budgets_config(root).phase.review_rounds(current)
+        typer.echo(f"Project phase: {current} (this checkout, review rounds: {rounds})")
+        typer.echo(PHASE_RULES[current])
+    for line in summary_lines(
+        root,
+        current,
+        github=not no_github,
+        running_fn=running_work,
+        scope_fn=quality_scope,
+    ):
+        typer.echo(line)
 
 
 def _refuse_while_running(root: Path, *, no_github: bool) -> None:
@@ -1007,118 +1054,11 @@ def gate_exit(
         raise typer.Exit(code=1)
 
 
-@gate_app.command("pilot-exit")
-def gate_pilot_exit(
-    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
-    repo_root: Annotated[Path | None, typer.Option("--repo-root")] = None,
-) -> None:
-    """Big full review of main. Required before `leitwerk phase maintain`.
-
-    Exit codes: 0 passed, 1 preconditions not met or review requested changes, 3 quota pause,
-    4 auth pause.
-    """
-    root = _root(repo_root)
-    _gate_header(root, "pilot-exit")
-    try:
-        pre = check_preconditions(root)
-    except (RuntimeError, ValueError) as exc:
-        typer.echo(f"ERROR: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    for n, title in pre.accepted:
-        typer.echo(f"ACCEPTED RISK: #{n} {title}")
-    if not pre.ok:
-        for line in pre.missing():
-            typer.echo(f"MISSING: {line}", err=True)
-        typer.echo(
-            "Next: fix the items above, then run `leitwerk gate pilot-exit` again.", err=True
-        )
-        raise typer.Exit(code=1)
-
-    sha = origin_main_sha(root)
-    dirty = subprocess.run(
-        ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if sha is None or head_sha(root) != sha or dirty:
-        typer.echo(
-            "ERROR: the review needs a clean checkout of the current origin/main. "
-            "Run `git checkout main && git pull`, then try again.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-
-    try:
-        fit = run_fitness_checks(root)
-        prompt = review_prompt(acceptance_criteria_block(root), _pilot_exit_evidence(root, fit))
-        payload, _changed, _usage = _run_role(
-            root, "reviewer", prompt, skill="review-pilot-exit", dry_run=dry_run
-        )
-    except AuthExpiredError as exc:
-        typer.echo(f"PAUSED (auth expired; re-run leitwerk auth-<harness>): {exc}", err=True)
-        raise typer.Exit(code=4) from None
-    except QuotaExceededError as exc:
-        typer.echo(f"PAUSED (quota/rate-limit): {exc}", err=True)
-        _echo_quota_action(exc.label)
-        raise typer.Exit(code=3) from None
-    except (ValueError, RuntimeError, PermissionError) as exc:
-        typer.echo(f"ERROR: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    if dry_run:
-        typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
-        return
-
-    verdict = verdict_of(payload)
-    try:
-        refs = file_findings(root, sha, payload)
-        number = record_result(
-            root, sha, verdict, payload, refs, pre.accepted, _shortcut_ledger(root)
-        )
-    except RuntimeError as exc:
-        typer.echo(f"ERROR: the result could not be recorded on GitHub: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    typer.echo(f"Pilot exit review of {sha[:12]}: {verdict}. Result recorded in #{number}.")
-    typer.echo(f"Summary: {payload.get('summary', '')}")
-    for ref in refs:
-        typer.echo(f"  filed {ref}")
-    if verdict != "ok":
-        typer.echo(
-            "Next: fix the filed blockers with `leitwerk ticket` or `leitwerk task`, merge, "
-            "then run `leitwerk gate pilot-exit` again.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    typer.echo("Gate passed. A human can now run `leitwerk phase maintain`.")
-
-
-def _pilot_exit_evidence(root: Path, fit: FitnessReport) -> list[str]:
-    """Host-run check and fitness results the sandboxed reviewer cannot produce itself."""
-    lines: list[str] = []
-    try:
-        checks = run_implementation_checks(root)
-    except (ValueError, FileNotFoundError, RuntimeError) as exc:
-        lines.append(f"- implementation checks could not run: {exc}")
-    else:
-        if checks.skipped:
-            lines.append("- implementation checks: none configured")
-        for step in checks.steps:
-            verdict = "PASS" if step.returncode == 0 else f"FAIL({step.returncode})"
-            lines.append(f"- [{verdict}] {step.stage}: {' '.join(step.argv)}")
-    lines.append(f"- fitness: {'OK' if fit.ok else f'{len(fit.violations)} violation(s)'}")
-    lines.extend(f"  {v.format_line()}" for v in fit.violations[:50])
-    lines.extend(_shortcut_ledger(root))
-    return lines
-
-
-def _shortcut_ledger(root: Path) -> list[str]:
-    try:
-        return [
-            "- shortcut ledger (check every marker):",
-            *(f"  {r}" for r in format_ledger(collect_shortcuts(root))),
-        ]
-    except RuntimeError as exc:
-        return [f"- shortcut ledger could not be read: {exc}"]
+@gate_app.command("pilot-exit", hidden=True)
+def gate_pilot_exit() -> None:
+    """Replaced by the quality check of `leitwerk phase maintain`."""
+    typer.echo("ERROR: replaced: run leitwerk phase maintain", err=True)
+    raise typer.Exit(code=2)
 
 
 @app.command("init-github")
@@ -2169,6 +2109,7 @@ def _ticket_steps(
         if fix_blockers is not None
         else review_round_limit(phase_cfg, phase, loop_budget.max_iterations_per_ticket)
     )
+    review_phase = phase
     review_round = 0
     previous_blockers: list[dict[str, object]] = list(fix_blockers or [])
     progress = ProgressReporter(enabled=(not quiet and not dry_run))
@@ -2275,6 +2216,13 @@ def _ticket_steps(
         issue_title = gh_issue.title
         issue_context = f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}"
         issue_labels, issue_body = gh_issue.labels, gh_issue.body
+        if QUALITY_LABEL in issue_labels and phase != "maintain":
+            # A `quality` ticket is reviewed at maintain depth, even in develop.
+            review_phase = "maintain"
+            if fix_blockers is None:
+                round_limit = review_round_limit(
+                    phase_cfg, review_phase, loop_budget.max_iterations_per_ticket
+                )
         prog.title = issue_title
         set_issue_status(root, issue, "status:in-progress")
 
@@ -2661,7 +2609,20 @@ def _ticket_steps(
         verify_cfg = budgets_cfg.local_verify
         if verify_cfg.enabled or not no_github:
             prog.step = "commit"
-            commit_ticket_branch(root, issue_number=issue, issue_title=issue_title)
+            # The pass bookkeeping merges with the code: the phase cannot change while a ticket
+            # runs, so the phase of this checkout is the phase the ticket is reviewed in.
+            record_ticket_phase(
+                root,
+                requirement_ids(issue_body),
+                phase,
+                quality_ticket=QUALITY_LABEL in issue_labels,
+            )
+            commit_ticket_branch(
+                root,
+                issue_number=issue,
+                issue_title=issue_title,
+                extra_paths=(record_rel(root),),
+            )
             prog.commit_sha = head_sha(root)
             _stamp_step_sha(journal_steps, "implementer", prog.commit_sha or "")
         if verify_cfg.enabled:
@@ -2830,7 +2791,7 @@ def _ticket_steps(
             review_round >= round_limit or attempt >= loop_budget.max_iterations_per_ticket
         )
         phase_prompt = reviewer_phase_prompt(
-            phase,
+            review_phase,
             round_no=review_round,
             round_limit=round_limit,
             previous_blockers=previous_blockers,

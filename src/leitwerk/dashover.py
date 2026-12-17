@@ -53,7 +53,7 @@ def _mode_note(phase: str) -> str:
     if phase == "develop":
         return (
             "Develop: normal user flow first, corner cases are deferred. Maintain needs the "
-            "quality check (for now: <code>leitwerk gate pilot-exit</code>)."
+            "quality check: <code>leitwerk phase maintain</code>."
         )
     if phase == "maintain":
         return "Maintain: changes follow the regular flow, develop shortcuts no longer apply."
@@ -302,6 +302,11 @@ def overview(ctx: Ctx) -> str:
                 f"{sum(1 for r in s.reqs if r.status == 'done')}<small>/{len(s.reqs)}</small>",
                 f"{len(s.hlrs)} HLRs",
             ),
+            tile(
+                "Quality pass",
+                f"{s.quality_passed}<small>/{s.quality_built} REQs</small>",
+                "built REQs with a valid quality pass",
+            ),
             tile("Total cost", money(totals.cost_usd), "API-billed runs only"),
             tile("Active time", short_time(totals.seconds), f"{len(s.metrics)} records"),
             tile(
@@ -446,9 +451,6 @@ def _completeness_table(ctx: Ctx) -> str:
 
 def project(ctx: Ctx) -> str:
     s, ln = ctx.snap, ctx.links
-    gate = "".join(f"<li>{esc(line)}</li>" for line in s.pilot_exit_lines) or (
-        "<li>Not available without GitHub.</li>" if s.project_phase == "develop" else ""
-    )
     configs = ", ".join(
         f"{esc(name)}{icon(ln.file(rel), name)}"
         for name, rel in (
@@ -460,8 +462,9 @@ def project(ctx: Ctx) -> str:
         if ln.file(rel)
     )
     gate_card = (
-        '<div class="card-p"><div class="eyebrow">Pilot exit gate</div><ul class="plain">'
-        f"{gate}<li>Run <code>leitwerk gate pilot-exit</code> before switching to maintain.</li>"
+        '<div class="card-p"><div class="eyebrow">Quality check</div><ul class="plain">'
+        f"<li>Quality pass: {s.quality_passed}/{s.quality_built} built REQs.</li>"
+        "<li>Run <code>leitwerk phase maintain</code> to run the quality check.</li>"
         f"<li>Config: {configs}</li></ul></div>"
         if s.project_phase == "develop"
         else f'<div class="card-p"><div class="eyebrow">Configuration</div>{configs}</div>'

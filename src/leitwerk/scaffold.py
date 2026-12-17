@@ -25,14 +25,15 @@ from leitwerk.github import FACTORY_LABELS, init_github_labels
 from leitwerk.implementation import build_layered_images
 from leitwerk.journal import ensure_journal_files
 from leitwerk.mergegate import apply_protection, default_branch
-from leitwerk.modelprofile import GITIGNORE_LINE, legacy_files
+from leitwerk.modelprofile import GITIGNORE_LINE, legacy_files, load_local
 from leitwerk.models import (
     PLANNED_FORGES,
     SUPPORTED_FORGES,
     ForgeBackend,
     RuntimeBackend,
 )
-from leitwerk.phase import migrate_phase_settings, set_phase
+from leitwerk.phase import legacy_phase, migrate_phase_settings, set_phase
+from leitwerk.phasechecks import record_path, save_phase_checks, seed_record
 from leitwerk.projectblocks import (
     BEGIN,
     END,
@@ -42,6 +43,7 @@ from leitwerk.projectblocks import (
     merge_project_parts,
     migrate_role_card,
 )
+from leitwerk.qualitycheck import built_requirements
 from leitwerk.runtime import update_runtime_config
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -67,6 +69,79 @@ def _managed_hash(rel_dst: str, data: bytes) -> str:
     if rel_dst.endswith(".md"):
         return _sha256_bytes(canonical(data.decode("utf-8")).encode("utf-8"))
     return _sha256_bytes(data)
+
+
+# Managed files that a release renamed. An unmodified old copy is removed on upgrade.
+RETIRED_MANAGED_FILES = (
+    ".agents/skills/review-pilot-exit/SKILL.md",
+    ".agents/skills/review-pilot-exit/schema.json",
+)
+
+
+def _retire_managed_files(
+    root: Path,
+    prev_hashes: dict[str, str],
+    new_hashes: dict[str, str],
+    force: bool,
+    report: ScaffoldReport,
+) -> None:
+    for rel in RETIRED_MANAGED_FILES:
+        path = root / rel
+        if not path.is_file():
+            new_hashes.pop(rel, None)
+            continue
+        skill = path.parent.name
+        if any(
+            skill in card.read_text(encoding="utf-8")
+            for card in (root / ".agents/roles").glob("*.md")
+        ):
+            # A role card that was edited locally may still name the old skill.
+            report.notes.append(f"Kept {rel}: a role card still names the skill `{skill}`.")
+            continue
+        known = prev_hashes.get(rel)
+        if force or (known is not None and _managed_hash(rel, path.read_bytes()) == known):
+            path.unlink()
+            new_hashes.pop(rel, None)
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+            report.notes.append(f"Removed {rel} (replaced in this release).")
+        else:
+            report.notes.append(f"Kept {rel}: it was modified. It is no longer used; delete it.")
+
+
+def _seed_phase_checks(root: Path, old_phase: str | None, report: ScaffoldReport) -> None:
+    """Create phase-checks.yaml (0.24.0): every element counts as concept checked.
+
+    A project in `maintain` also gets the quality pass for every built REQ; a project in
+    `develop` or `pilot` gets none. Without GitHub the built REQs are unknown, so a maintain
+    project waits for the next upgrade instead of getting a wrong record.
+    """
+    if record_path(root).is_file():
+        return
+    phase = old_phase or str(load_local(factory_state_dir(root)).get("phase", ""))
+    built: list[str] = []
+    if phase == "maintain":
+        try:
+            built = built_requirements(root)
+        except (RuntimeError, ValueError, OSError) as exc:
+            detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            report.notes.append(
+                f"Did not create .leitwerk/phase-checks.yaml: the built REQs need GitHub "
+                f"({detail}). "
+                "Run `leitwerk upgrade` again when GitHub is reachable."
+            )
+            return
+    checks = seed_record(root, quality_for=built)
+    save_phase_checks(root, checks)
+    report.created.append(record_path(root).relative_to(root).as_posix())
+    report.notes.append(
+        f"Created phase-checks.yaml: {len(checks.concept)} element(s) count as concept checked; "
+        + (
+            f"quality pass for {len(checks.quality)} built REQ(s)."
+            if phase == "maintain"
+            else "no quality pass yet."
+        )
+    )
 
 
 def _slugify_image_name(name: str) -> str:
@@ -649,6 +724,9 @@ def upgrade_project(
             "(maker:model@effort/harness); both files are project-owned and left as they are."
         )
 
+    _retire_managed_files(root, prev_hashes, new_hashes, force, report)
+
+    old_phase = legacy_phase(root)
     if (factory_state_dir(root) / "config/budgets.toml").is_file():
         report.notes.extend(migrate_phase_settings(root))
         if ensure_usage_table(root):
@@ -658,6 +736,8 @@ def upgrade_project(
                 "Added agents_md_project = 40 to [line_limits] in budgets.toml "
                 "(cap for the AGENTS.md project blocks)."
             )
+
+    _seed_phase_checks(root, old_phase, report)
 
     _write_version_toml(
         root,

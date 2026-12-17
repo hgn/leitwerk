@@ -43,7 +43,13 @@ from leitwerk.models import (
     strip_ticket_prefix,
 )
 from leitwerk.phase import phase_label
-from leitwerk.pilotexit import gate_state_lines
+from leitwerk.phasechecks import (
+    PhaseChecks,
+    PhaseChecksError,
+    element_hashes,
+    load_phase_checks,
+    quality_valid,
+)
 from leitwerk.workmode import get_work_mode
 
 _REQ_ID_RE = re.compile(r"\bREQ-\d{4}\b")
@@ -156,6 +162,8 @@ class ReqStatus:
     verification: str
     status: str
     tickets: tuple[str, ...] = ()
+    # Quality pass of a built REQ: "pass" or "open"; empty while the REQ is not done.
+    quality: str = ""
 
 
 @dataclass(frozen=True)
@@ -207,7 +215,8 @@ class ProjectSnapshot:
     flight_level: str = "manual"
     project_phase: str = "not set"
     model_profile: str = ""
-    pilot_exit_lines: list[str] = field(default_factory=list)
+    quality_passed: int = 0
+    quality_built: int = 0
     flight_max_parallel: int = 1
     project_summary: str = ""
     roles: tuple[RoleInfo, ...] = ()
@@ -603,7 +612,6 @@ def collect_project_snapshot(
     gh_connected = False
     repo_url = ""
     tickets: list[TicketStatus] = []
-    pilot_exit_lines: list[str] = []
     work_items: list[TicketStatus] = []
     internal_items: list[TicketStatus] = []
     milestones: tuple[MilestoneInfo, ...] = ()
@@ -619,8 +627,6 @@ def collect_project_snapshot(
         gh_connected = github is not None
     if github is not None:
         milestones, pull_requests = github.milestones, github.prs
-        if project_phase == "develop":
-            pilot_exit_lines = gate_state_lines(repo_root)
         for item in sorted(github.issues, key=lambda x: int(x["number"])):
             num = str(item["number"])
             title = str(item["title"])
@@ -658,6 +664,11 @@ def collect_project_snapshot(
         for req_id in t.req_ids:
             tickets_by_req.setdefault(req_id, []).append(t)
 
+    try:
+        checks = load_phase_checks(repo_root)
+        req_hashes = element_hashes(repo_root)
+    except PhaseChecksError:
+        checks, req_hashes = PhaseChecks(), {}
     req_statuses: list[ReqStatus] = []
     reqs_by_hlr: dict[str, list[ReqStatus]] = {}
     for req in req_file.requirements:
@@ -670,6 +681,11 @@ def collect_project_snapshot(
             verification=req.verification,
             status=r_status,
             tickets=tuple(f"#{t.number}" for t in linked),
+            quality=(
+                ("pass" if quality_valid(checks, req_hashes, req.id) else "open")
+                if r_status == "done"
+                else ""
+            ),
         )
         req_statuses.append(rs)
         reqs_by_hlr.setdefault(req.parent_id, []).append(rs)
@@ -756,7 +772,8 @@ def collect_project_snapshot(
         flight_level=flight_level,
         project_phase=project_phase,
         model_profile=active_profile_name(factory_state_dir(repo_root)),
-        pilot_exit_lines=pilot_exit_lines,
+        quality_passed=sum(1 for r in req_statuses if r.quality == "pass"),
+        quality_built=sum(1 for r in req_statuses if r.status == "done"),
         flight_max_parallel=flight_parallel,
         roles=collect_roles(repo_root),
         shortcuts=_shortcuts(repo_root),
@@ -859,7 +876,12 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"Progress {snap.phase_index}/5: {snap.phase_name}",
         f"Baseline: {snap.baseline_name or 'unfrozen'} | "
         f"Feature Slices: {_progress_bar(done_slices, total_slices)} | "
-        f"REQs: {done_reqs}/{len(snap.reqs)} done",
+        f"REQs: {done_reqs}/{len(snap.reqs)} done"
+        + (
+            f" (quality pass {snap.quality_passed}/{snap.quality_built})"
+            if snap.quality_built
+            else ""
+        ),
         f"Blind tests: {snap.component_test_files} component file(s), "
         f"{snap.holdout_test_count} holdout test(s) | "
         f"Runtime: {snap.runtime_backend} | "
@@ -867,9 +889,6 @@ def format_status_text(snap: ProjectSnapshot) -> str:
         f"Project phase: {snap.project_phase} (this checkout)"
         + (f" | Model profile: {snap.model_profile}" if snap.model_profile else ""),
     ]
-
-    if snap.pilot_exit_lines:
-        lines.append("Pilot exit gate: " + "; ".join(snap.pilot_exit_lines))
 
     if snap.hlrs:
         lines.append("")
@@ -879,7 +898,8 @@ def format_status_text(snap: ProjectSnapshot) -> str:
             for r in snap.reqs:
                 if r.parent_id == h.hlr_id:
                     t_hint = f" ({', '.join(r.tickets)})" if r.tickets else ""
-                    lines.append(f"      - [{r.status:<11}] {r.req_id}: {r.title}{t_hint}")
+                    mark = {"pass": " ✓", "open": " ○"}.get(r.quality, "")
+                    lines.append(f"      - [{r.status + mark:<11}] {r.req_id}: {r.title}{t_hint}")
 
     if snap.tickets:
         lines.append("")
