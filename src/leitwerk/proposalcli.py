@@ -347,7 +347,7 @@ def proposal_accept(
         labels = ["accepted", *(["baseline-next"] if package.touches_contract else [])]
         for label in labels:
             github.ensure_label(root, label)
-        github.edit_issue_labels(root, number, add=tuple(labels), remove=("parked",))
+        github.edit_issue_labels(root, number, add=tuple(labels))
         typer.echo(f"Accepted proposal #{number}: {', '.join(labels)}.")
 
     _guarded(action)
@@ -384,12 +384,13 @@ def proposal_reject(
     text = _require_text(reason, "--reason")
 
     def action() -> None:
-        _proposal_thread(root, number)
+        thread = _proposal_thread(root, number)
         github.comment_issue(root, number, f"Rejected. Reason: {text}")
         github.ensure_label(root, "rejected")
-        github.edit_issue_labels(
-            root, number, add=("rejected",), remove=("parked", "accepted", "baseline-next")
+        remove = tuple(
+            label for label in ("parked", "accepted", "baseline-next") if label in thread.labels
         )
+        github.edit_issue_labels(root, number, add=("rejected",), remove=remove)
         github.close_issue(root, number)
         typer.echo(f"Rejected proposal #{number}.")
 
