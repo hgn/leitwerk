@@ -160,13 +160,14 @@ def contract(demo_project: Path, tmp_path: Path) -> Path:  # noqa: F811
 class Roles:
     """A fake role runner. Answers by role; the test author writes a tagged test file."""
 
-    def __init__(self, wt_tests: bool = True) -> None:
+    def __init__(self, wt_tests: bool = True, auto_cases: bool = True) -> None:
         self.calls: list[tuple[str, str, str]] = []
         self.audit: dict[str, Any] = {"status": "ok", "summary": "fine", "findings": []}
         self.review: dict[str, Any] = {"status": "ok", "summary": "fine", "findings": []}
         self.reviews: dict[str, dict[str, Any]] = {}
-        self.ideas: list[dict[str, Any]] = []
+        self.cases: list[dict[str, Any]] = []
         self.write_tests = wt_tests
+        self.auto_cases = auto_cases
         self.pause_on: str | None = None
 
     def __call__(self, wt: Path, role: str, skill: str, prompt: str) -> dict[str, Any]:
@@ -182,16 +183,19 @@ class Roles:
             return self.review
         for req_id in ("REQ-0001", "REQ-0002"):
             if self.write_tests and req_id in prompt and "Concept check" in prompt:
+                # a misbehaving role: the check must drop what it writes under tests/
                 (wt / "tests/component").mkdir(parents=True, exist_ok=True)
                 (wt / f"tests/component/test-{req_id.lower()}.py").write_text(
                     f"# {req_id}\n", encoding="utf-8"
                 )
-        return {
-            "status": "ok",
-            "summary": "tests",
-            "req_ids": [],
-            "test_ideas": self.ideas,
-        }
+        cases = self.cases
+        if not cases and self.auto_cases:
+            cases = [
+                {"req_id": rid, "cases": [f"Given {rid}, when run, then it works"]}
+                for rid in ("REQ-0001", "REQ-0002")
+                if rid in prompt
+            ]
+        return {"status": "ok", "summary": "tests", "req_ids": [], "test_cases": cases}
 
     def roles(self) -> list[str]:
         return [role for role, _skill, _prompt in self.calls]
@@ -243,7 +247,9 @@ def test_record_text_is_deterministic_and_round_trips(contract: Path) -> None:
     day = pc.today()
     checks = pc.PhaseChecks(
         concept={
-            "REQ-0002": pc.ConceptEntry(hash="1234567890123456", checked=day, ideas=['a "b"', "c"]),
+            "REQ-0002": pc.ConceptEntry(
+                hash="1234567890123456", checked=day, cases=['a "b"', "c"], ideas=["old"]
+            ),
             "ADR-0001": pc.ConceptEntry(hash="abcdef0123456789", checked=day),
             "TERM:Row": pc.ConceptEntry(hash="0000000000000000", checked=day),
         },
@@ -255,7 +261,7 @@ def test_record_text_is_deterministic_and_round_trips(contract: Path) -> None:
     assert lines[0] == "concept:"
     assert lines[1].startswith("  ADR-0001: {hash: abcdef0123456789, checked: ")
     assert lines[3].startswith('  "TERM:Row": {hash: 0000000000000000')
-    assert "ideas: [" in text and text.endswith("\n")
+    assert "cases: [" in text and "ideas: [" in text and text.endswith("\n")
     assert pc.render_phase_checks(checks) == text
     assert pc.save_phase_checks(contract, checks) is True
     assert pc.save_phase_checks(contract, checks) is False  # unchanged text, no write
@@ -263,7 +269,8 @@ def test_record_text_is_deterministic_and_round_trips(contract: Path) -> None:
     # digits-only and zero-led hashes stay strings
     assert loaded.concept["REQ-0002"].hash == "1234567890123456"
     assert loaded.concept["TERM:Row"].hash == "0000000000000000"
-    assert loaded.concept["REQ-0002"].ideas == ['a "b"', "c"]
+    assert loaded.concept["REQ-0002"].cases == ['a "b"', "c"]
+    assert pc.test_cases(loaded, "REQ-0002") == ['a "b"', "c", "old"]
     assert pc.render_phase_checks(loaded) == text
 
 
@@ -443,7 +450,11 @@ def test_concept_check_runs_roles_files_findings_and_opens_the_pr(
 ) -> None:
     roles = Roles()
     roles.audit = {"status": "changes_requested", "summary": "x", "findings": [_blocker("clash")]}
-    roles.ideas = [{"req_id": "REQ-0002", "ideas": ["Feed a file with one bad line"]}]
+    given = "Given a file with one bad line, when it is loaded, then exit code 1"
+    roles.cases = [
+        {"req_id": "REQ-0001", "cases": ["Given a file, when loaded, then rows are listed"]},
+        {"req_id": "REQ-0002", "cases": [given]},
+    ]
     result = ensure_concept_check(contract, target="develop", baseline="baseline-1", runner=roles)
     assert not result.passed and result.exit_code == 1
     assert roles.roles() == ["spec-auditor", "discovery-auditor", "component-test-author"]
@@ -451,7 +462,8 @@ def test_concept_check_runs_roles_files_findings_and_opens_the_pr(
     assert all(key in audit_prompt for key in ("HLR-0001", "REQ-0001", "ADR-0001", "TERM:Row"))
     assert roles.calls[0][1] == "consistency-check"
     assert "main flows" in roles.calls[2][2] and "REQ-0001" in roles.calls[2][2]
-    # one blocking issue for the contradiction, none for the REQs: both have a test approach
+    assert "NO files" in roles.calls[2][2]
+    # one blocking issue for the contradiction, none for the REQs: both have test cases
     assert gh.titles("concept-check") == ["[DEFECT] Concept check: clash"]
     assert len(gh.created_prs) == 1 and gh.created_prs[0]["title"] == "phase: concept check"
     assert gh.created_prs[0]["branch"].startswith("phase/concept-")
@@ -462,23 +474,24 @@ def test_concept_check_runs_roles_files_findings_and_opens_the_pr(
     shown = _git(contract, "ls-tree", "-r", "--name-only", f"origin/{gh.created_prs[0]['branch']}")
     for path in (".leitwerk/phase-checks.yaml", "specs/baseline.lock.json"):
         assert path in shown
-    assert "tests/component/test-req-0001.py" in shown
+    # the role wrote test files, the check dropped them
+    assert not [path for path in shown.splitlines() if path.startswith("tests/component/test-")]
     record = _git(
         contract, "show", f"origin/{gh.created_prs[0]['branch']}:.leitwerk/phase-checks.yaml"
     )
-    assert "Feed a file with one bad line" in record and "REQ-0002" in record
+    assert given in record and "REQ-0002" in record and "cases: [" in record
     assert "baseline" in gh.created_prs[0]["body"].lower()
     # the checkout of the human is untouched and the scratch branch is gone
     assert not pc.record_path(contract).exists()
     assert "phase/concept" not in _git(contract, "branch", "--list")
 
 
-def test_req_without_test_approach_is_a_blocking_finding(contract: Path, gh: FakeGh) -> None:
-    roles = Roles(wt_tests=False)
+def test_req_without_test_case_is_a_blocking_finding(contract: Path, gh: FakeGh) -> None:
+    roles = Roles(auto_cases=False)
     result = ensure_concept_check(contract, target="develop", baseline="b-1", runner=roles)
     assert gh.titles("concept-check") == [
-        "[DEFECT] Concept check: REQ-0001 has no test approach",
-        "[DEFECT] Concept check: REQ-0002 has no test approach",
+        "[DEFECT] Concept check: REQ-0001 has no test case",
+        "[DEFECT] Concept check: REQ-0002 has no test case",
     ]
     assert not result.passed
 

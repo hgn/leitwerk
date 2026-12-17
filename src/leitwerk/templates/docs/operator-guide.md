@@ -185,12 +185,13 @@ going down and up again costs nothing.
 
 - `concept` to `develop` needs the concept check. The spec-auditor checks each new or changed
   HLR, REQ, ADR and glossary term against the rest of the contract, and the discovery-auditor
-  checks `discovery/` when it changed. The component-test-author writes main-flow tests for each
-  changed REQ and records the test ideas it did not write. A new baseline is frozen when the
+  checks `discovery/` when it changed. The component-test-author derives test cases (Given, when, then)
+  for the main flows of each changed REQ and writes no test code. Leitwerk records the cases per
+  REQ, and the ticket that builds the REQ gets them as input. A new baseline is frozen when the
   contract changed (`--baseline NAME` sets its name, else the number of the last lock name is
-  raised). Contradictions and REQs without any test approach become issues labeled
-  `concept-check`. The pull request is `phase: concept check`. The tests fail until the REQ is
-  built, and CI of that pull request must allow that.
+  raised). Contradictions and REQs without any test case become issues labeled
+  `concept-check`. The pull request is `phase: concept check`. It adds no tests, so its CI stays
+  green.
 - `develop` to `maintain` needs the quality check. It covers every built REQ without a valid
   quality pass and every change merged after a review in `develop` that names no REQ (the
   newest 100 merged pull requests). For each REQ the reviewer reviews at full depth (skill

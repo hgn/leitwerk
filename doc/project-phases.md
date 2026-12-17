@@ -121,12 +121,14 @@ For each new or changed HLR, REQ, ADR and glossary term:
    contradictions, no REQ without an HLR, no HLR without a REQ, no undefined terms. When
    `discovery/` changed, the discovery-auditor checks vision and event model against the
    contract.
-2. **Tests.** The component-test-author writes black-box tests for the main flows of each
-   changed REQ into `tests/component/`. They fail until the REQ is built. Test ideas that are
-   not written yet are recorded per REQ, and the ticket that builds the REQ gets them as input.
+2. **Test cases.** The component-test-author derives concrete test cases for the main flows of
+   each changed REQ, in plain text (Given, when, then). It writes no test code, so the pull
+   request adds nothing under `tests/` and CI stays green. The cases are recorded per REQ in
+   `.leitwerk/phase-checks.yaml`. The ticket that builds the REQ gets them as mandatory input
+   and writes the tests that cover them.
 3. **Freeze.** When the contract changed since the last baseline, the check freezes a new one.
 
-Blocking findings are contradictions and REQs without any test approach. Open `[OPEN]` markers,
+Blocking findings are contradictions and REQs without any test case. Open `[OPEN]` markers,
 open proposals and style notes are listed but do not block.
 
 ### Quality check (into `maintain`)

@@ -143,6 +143,7 @@ def _run_ticket(
     tmp_path: Path,
     implementer_files: list[str],
     labels: tuple[str, ...] = ("type:slice",),
+    prompts: dict[str, str] | None = None,
 ) -> tuple[object, list[str], list[str]]:
     _patch_ticket_github(monkeypatch, tmp_path)
     roles_run: list[str] = []
@@ -164,9 +165,11 @@ def _run_ticket(
     )
 
     def fake_execute(
-        _root: Path, role: str, _prompt: str, **_kw: object
+        _root: Path, role: str, prompt: str, **_kw: object
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         roles_run.append(role)
+        if prompts is not None:
+            prompts[role] = prompt
         if role == "component-test-author":
             return (
                 {"status": "ok", "summary": "tests"},
@@ -195,6 +198,37 @@ def test_ticket_runs_test_author_between_planner_and_implementer(
     assert "[1/4] planner" in res.output  # type: ignore[attr-defined]
     assert "[4/4] reviewer" in res.output  # type: ignore[attr-defined]
     assert "committed" in extra
+
+
+def test_test_author_prompt_carries_the_recorded_test_cases(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    record = demo_project / ".leitwerk/phase-checks.yaml"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(
+        "concept:\n"
+        '  REQ-0001: {hash: 0123456789abcdef, checked: 2026-12-17, cases: ["Given a, when b"]}\n'
+        '  REQ-0002: {hash: 0123456789abcdef, checked: 2026-12-17, cases: ["Given x, when y"]}\n'
+        "quality: {}\nchanges: {}\n",
+        encoding="utf-8",
+    )
+    prompts: dict[str, str] = {}
+    res, _roles, _extra = _run_ticket(
+        monkeypatch, demo_project, tmp_path, ["implementation/a.py"], prompts=prompts
+    )
+    assert res.exit_code == 0, res.output  # type: ignore[attr-defined]
+    prompt = prompts["component-test-author"]
+    assert "mandatory" in prompt
+    assert "- REQ-0001: Given a, when b" in prompt
+    assert "Given x, when y" not in prompt  # REQ-0002 is not a REQ of this ticket
+
+
+def test_test_author_prompt_without_recorded_cases_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    prompts: dict[str, str] = {}
+    _run_ticket(monkeypatch, demo_project, tmp_path, ["implementation/a.py"], prompts=prompts)
+    assert "Recorded test cases" not in prompts["component-test-author"]
 
 
 def test_ticket_without_trigger_keeps_three_steps(

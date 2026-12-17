@@ -9,6 +9,18 @@
     "summary": { "type": "string", "minLength": 5 },
     "req_ids": { "type": "array", "items": { "type": "string" } },
     "changed_files": { "type": "array", "items": { "type": "string" } },
+    "test_cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["req_id", "cases"],
+        "additionalProperties": false,
+        "properties": {
+          "req_id": { "type": "string" },
+          "cases": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
     "test_ideas": {
       "type": "array",
       "items": {

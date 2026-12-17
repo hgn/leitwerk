@@ -4,12 +4,13 @@ The check only looks at what changed since it last passed (`phase-checks.yaml`):
 
 1. the spec-auditor checks the changed elements against the rest of the contract, and the
    discovery-auditor checks `discovery/` when it changed,
-2. the component-test-author writes tests for the main flows of the changed REQs and returns
-   test ideas it did not write,
+2. the component-test-author derives test cases (Given / When / Then, plain text) for the main
+   flows of the changed REQs. It writes no test code: the ticket that builds a REQ gets the
+   cases as input and writes the tests,
 3. a new baseline is frozen when the contract differs from the last lock.
 
-Contradictions and REQs without any test approach block. Everything else is listed. The results
-go into a pull request that carries the record, the new tests and the lock.
+Contradictions and REQs without any test case block. Everything else is listed. The results go
+into a pull request that carries the record and the lock.
 """
 
 from __future__ import annotations
@@ -40,15 +41,15 @@ from leitwerk.discoverygate import discovery_tree
 from leitwerk.gates import run_entry_gate
 from leitwerk.github import format_finding
 from leitwerk.models import BaselineLock, RequirementsFile
-from leitwerk.testfirst import blind_requirement_ids
 
 _TRAILING_NUMBER = re.compile(r"^(.*?)(\d+)([^\d]*)$")
 TITLE_LIMIT = 90
 FLOW_TEXT = (
     "Scope: the main flows of each REQ (acceptance criterion, spec examples and the error paths "
-    "a normal user hits). Write no boundary matrix and no exotic input probes. Tests fail until "
-    "the REQ is built, and that is fine. Tag every test with its exact REQ ID. For each REQ that "
-    "has no written test, return test ideas in `test_ideas`."
+    "a normal user hits). Derive concrete test cases and write NO files and NO test code: the "
+    "ticket that builds the REQ writes the tests. Each case is one plain text line in the form "
+    "'Given <setup>, when <action>, then <expected result>' with exact inputs and values. "
+    "Return them in `test_cases` (`req_id`, `cases`). Every REQ needs at least one case."
 )
 
 
@@ -143,13 +144,13 @@ def _req_block(wt: Path, req_ids: list[str]) -> str:
     )
 
 
-def _ideas(payload: dict[str, Any], wanted: list[str]) -> dict[str, list[str]]:
+def _cases(payload: dict[str, Any], wanted: list[str]) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for item in payload.get("test_ideas", []) or []:
+    for item in payload.get("test_cases", []) or []:
         rid = str(item.get("req_id", ""))
-        ideas = [str(i).strip() for i in item.get("ideas", []) if str(i).strip()]
-        if rid in wanted and ideas:
-            found.setdefault(rid, []).extend(ideas)
+        cases = [str(i).strip() for i in item.get("cases", []) if str(i).strip()]
+        if rid in wanted and cases:
+            found.setdefault(rid, []).extend(cases)
     return found
 
 
@@ -176,8 +177,7 @@ def _pr_body(
     checked: list[str],
     refs: list[str],
     listed: list[str],
-    tests: list[str],
-    ideas: dict[str, list[str]],
+    cases: dict[str, list[str]],
 ) -> str:
     lines = [
         "Concept check record. `.leitwerk/phase-checks.yaml` is written by Leitwerk.",
@@ -188,12 +188,12 @@ def _pr_body(
     ]
     if baseline:
         lines.append(f"Baseline frozen: {baseline}.")
-    if tests:
+    if cases:
+        total = sum(len(found) for found in cases.values())
         lines.append(
-            f"New component tests: {len(tests)} file(s). They fail until the REQ is built."
+            f"Test cases recorded: {total} for {len(cases)} REQ(s). No test code is written: "
+            "the ticket that builds a REQ writes its tests from these cases."
         )
-    if ideas:
-        lines.append(f"Test ideas recorded for {len(ideas)} REQ(s).")
     if listed:
         lines.extend(["", "Non-blocking findings:", *listed])
     return "\n".join(lines)
@@ -204,13 +204,13 @@ def _record(
     hashes: dict[str, str],
     stale: list[str],
     tree: str | None,
-    ideas: dict[str, list[str]],
+    cases: dict[str, list[str]],
 ) -> pc.PhaseChecks:
     day = pc.today()
     concept: dict[str, pc.ConceptEntry] = {}
     for key, digest in hashes.items():
         if key in stale:
-            concept[key] = pc.ConceptEntry(hash=digest, checked=day, ideas=ideas.get(key, []))
+            concept[key] = pc.ConceptEntry(hash=digest, checked=day, cases=cases.get(key, []))
         else:
             concept[key] = checks.concept[key]
     if tree is not None:
@@ -298,35 +298,34 @@ def _run_check(
                 f"- discovery-auditor: {_short(str(f.get('actual', '')))}" for f in _others(audit)
             ]
         reqs = [key for key in stale if key.startswith("REQ-")]
-        ideas: dict[str, list[str]] = {}
+        cases: dict[str, list[str]] = {}
         if reqs:
             prompt = (
-                f"Concept check. Write component tests into tests/component for these REQs.\n"
+                "Concept check. Derive test cases for these REQs. Write no files.\n"
                 f"{_req_block(wt, reqs)}\n\n{FLOW_TEXT}"
             )
             authored = _run(runner, wt, "component-test-author", "write-component-tests", prompt)
-            ideas = _ideas(authored, reqs)
+            cases = _cases(authored, reqs)
+            # The role derives cases only. Whatever it left under tests/ must not reach the PR.
+            git(wt, "checkout", "--", "tests")
+            git(wt, "clean", "-fdq", "--", "tests")
         items: list[tuple[str, str]] = []
         for source, found in blockers:
             items += _finding_items(source, found, "")
-        covered = blind_requirement_ids(wt)
         for rid in reqs:
-            if rid not in covered and rid not in ideas:
+            if rid not in cases:
                 items.append(
                     (
-                        f"[DEFECT] Concept check: {rid} has no test approach",
-                        f"{rid} has no component test and no test idea. A REQ needs at least a "
-                        "test approach before the project phase can move from `concept` to "
-                        "`develop`. Make the criterion testable (a contract change needs an "
-                        "accepted proposal) or describe how to test it.",
+                        f"[DEFECT] Concept check: {rid} has no test case",
+                        f"{rid} has no test case. A REQ needs at least one test case before "
+                        "the project phase can move from `concept` to `develop`. Make the "
+                        "criterion testable (a contract change needs an accepted proposal) or "
+                        "describe how to test it.",
                     )
                 )
         refs = file_issues(root, CONCEPT_LABEL, items)
-        pc.save_phase_checks(wt, _record(checks, hashes, stale, discovery_tree(wt), ideas))
-        tests = sorted(p for p in _new_tests(wt))
-        body = _pr_body(
-            baseline=name, checked=stale, refs=refs, listed=listed, tests=tests, ideas=ideas
-        )
+        pc.save_phase_checks(wt, _record(checks, hashes, stale, discovery_tree(wt), cases))
+        body = _pr_body(baseline=name, checked=stale, refs=refs, listed=listed, cases=cases)
         url = publish(
             root,
             wt,
@@ -352,8 +351,3 @@ def _run_check(
         lines.append(f"Merge PR #{number}, then run `leitwerk phase {target}` again.")
     lines.extend(listed)
     return CheckResult(False, lines, 1)
-
-
-def _new_tests(wt: Path) -> list[str]:
-    out = git(wt, "status", "--porcelain", "--untracked-files=all", "--", "tests/component")
-    return [line[3:] for line in out.stdout.splitlines() if line.strip()]
