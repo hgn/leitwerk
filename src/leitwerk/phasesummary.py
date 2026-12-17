@@ -14,6 +14,7 @@ from leitwerk.conceptcheck import concept_state
 from leitwerk.models import PROJECT_PHASES, ProjectPhase
 from leitwerk.phase import phase_rank
 from leitwerk.qualitycheck import QualityScope
+from leitwerk.qualityrating import rating_split
 
 UNKNOWN_OFFLINE = "unknown (GitHub not reachable)"
 UNKNOWN_FLAG = "unknown (--no-github)"
@@ -54,8 +55,21 @@ def quality_need(root: Path, scope_fn: Callable[[Path], QualityScope], *, github
     if scope.clean:
         return ""
     return (
-        f"quality check open for {len(scope.reqs)} REQs, {len(scope.changes)} changes without REQ"
+        f"quality check open for {len(scope.reqs)} REQs{_rating_text(root, scope)}, "
+        f"{len(scope.changes)} changes without REQ"
     )
+
+
+def _rating_text(root: Path, scope: QualityScope) -> str:
+    """ " (rated: ...)" for the open REQs when any has a rating; empty before the first one."""
+    split = rating_split(pc.load_phase_checks(root), pc.element_hashes(root), scope.reqs)
+    if split["unrated"] == len(scope.reqs):
+        return ""
+    parts = [f"{split[name]} {name}" for name in pc.RATINGS]
+    if split["unrated"]:
+        parts.append(f"{split['unrated']} not rated")
+    heavy = split["gaps"] + split["none"]
+    return f" (rated: {', '.join(parts)}; {heavy} need a full check)"
 
 
 def running_text(root: Path, running_fn: Callable[[Path], list[str]], *, github: bool) -> str:

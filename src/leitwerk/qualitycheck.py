@@ -8,11 +8,14 @@ Scope:
   "phase develop", whose text and closing issue carry no REQ ID, and that an earlier quality
   check did not cover (`changes` in the record).
 
-Per REQ: the reviewer reviews at full depth (skill review-quality), the component-test-author
-adds boundary and error tests, and the `deferred` follow-ups of the REQ must be closed or
-labeled `accepted`. Blocker and major findings become `quality` tickets, minor findings are
-listed. A REQ gets its pass when its review produced no ticket. Progress is saved after every
-run, so an interrupted or paused check keeps what it finished.
+Triage first: the tests of the REQs are rated in batches (skill rate-test-maturity, see
+qualityrating.py). A REQ rated `sufficient` gets its pass at once, its tests are the evidence.
+A REQ rated `gaps` or `none` gets the full check: the reviewer reviews at full depth (skill
+review-quality), the component-test-author adds boundary and error tests (the missing cases of
+the rating are part of the input). In both cases the `deferred` follow-ups of the REQ must be
+closed or labeled `accepted`. Blocker and major findings become `quality` tickets, minor findings
+are listed. A REQ gets its pass when its review produced no ticket. Ratings and passes are saved
+after every run, so an interrupted or paused check keeps what it finished.
 """
 
 from __future__ import annotations
@@ -41,12 +44,13 @@ from leitwerk.checkflow import (
     pr_number,
     publish,
 )
-from leitwerk.config import load_roles_config
+from leitwerk.config import load_budgets_config, load_roles_config
 from leitwerk.debt import collect_shortcuts, format_ledger
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.github import _run_gh, format_finding
 from leitwerk.implementation import run_implementation_checks
-from leitwerk.models import RequirementsFile
+from leitwerk.models import DerivedRequirement, RequirementsFile
+from leitwerk.qualityrating import collect_evidence, rate_batches
 from leitwerk.status import _followup_parent, collect_project_snapshot
 from leitwerk.testfirst import COMPONENT_DIR, REQ_ID_RE, closing_issue
 
@@ -234,9 +238,27 @@ def _tests_for(root: Path, req_id: str) -> list[str]:
     ]
 
 
-def review_prompt(root: Path, req_id: str, titles: dict[str, str], slices: list[str]) -> str:
+def _requirements(root: Path) -> list[DerivedRequirement]:
     data = yaml.safe_load((root / "specs/requirements.yaml").read_text(encoding="utf-8")) or {}
-    req = next(r for r in RequirementsFile.model_validate(data).requirements if r.id == req_id)
+    return RequirementsFile.model_validate(data).requirements
+
+
+def _missing_text(missing: list[str]) -> str:
+    if not missing:
+        return ""
+    return "\nThe test maturity rating found these test cases missing:\n" + "\n".join(
+        f"- {case}" for case in missing
+    )
+
+
+def review_prompt(
+    root: Path,
+    req_id: str,
+    titles: dict[str, str],
+    slices: list[str],
+    missing: list[str] | None = None,
+) -> str:
+    req = next(r for r in _requirements(root) if r.id == req_id)
     tests = _tests_for(root, req_id)
     return (
         f"Quality check of {req_id}: {titles.get(req_id, '')}\n"
@@ -247,6 +269,7 @@ def review_prompt(root: Path, req_id: str, titles: dict[str, str], slices: list[
         f"review the code and the tests of {req_id} only. Check boundary cases, safety for any "
         "input, interface stability and every shortcut marker that touches it. "
         "Report every finding with file, line and the REQ ID."
+        f"{_missing_text(missing or [])}"
     )
 
 
@@ -285,6 +308,39 @@ def _say(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+@dataclass
+class Plan:
+    """What is left to do for the REQs of the scope, by the ratings known so far."""
+
+    unrated: list[str] = field(default_factory=list)  # to be rated
+    instant: list[str] = field(default_factory=list)  # rated sufficient: pass without a review
+    review: list[str] = field(default_factory=list)  # full check (gaps, none, or unrated)
+
+
+def make_plan(
+    checks: pc.PhaseChecks,
+    hashes: dict[str, str],
+    scope: QualityScope,
+    blocked: dict[str, list[str]],
+    open_quality: dict[str, list[str]],
+) -> Plan:
+    """Triage state. A REQ with an open `quality` ticket is not rated, one that waits for a
+    `deferred` issue is rated (so a later `accepted` label passes it without a new run) but
+    neither gets a pass or a review now."""
+    plan = Plan()
+    for rid in scope.reqs:
+        rating = pc.valid_rating(checks, hashes, rid)
+        if rid not in open_quality and rating is None:
+            plan.unrated.append(rid)
+        if rid in blocked:
+            continue
+        if rating is not None and rating.rating == "sufficient":
+            plan.instant.append(rid)
+        else:
+            plan.review.append(rid)
+    return plan
+
+
 def ensure_quality_check(
     root: Path,
     *,
@@ -316,8 +372,10 @@ def ensure_quality_check(
         for rid in scope.reqs
         if rid in open_quality or rid in deferred
     }
-    reviewable = [rid for rid in scope.reqs if rid not in blocked]
-    if not reviewable and not scope.changes:
+    plan = make_plan(
+        pc.load_phase_checks(root), pc.element_hashes(root), scope, blocked, open_quality
+    )
+    if not (plan.unrated or plan.instant or plan.review or scope.changes):
         lines = [f"Quality check: {len(scope.reqs)} REQ(s) wait for open items."]
         lines += [f"  {rid}: {', '.join(refs)}" for rid, refs in sorted(blocked.items())]
         lines.append(
@@ -325,18 +383,34 @@ def ensure_quality_check(
             f"`accepted`), then run `leitwerk phase {target}` again."
         )
         return CheckResult(False, lines, 1)
-    return _run_check(root, scope, reviewable, blocked, target, runner, say)
+    return _run_check(root, scope, blocked, open_quality, deferred, target, runner, say)
+
+
+@dataclass
+class Outcome:
+    """What one run did, for the pull request and the summary lines."""
+
+    by_rating: list[str] = field(default_factory=list)
+    passed: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    listed: list[str] = field(default_factory=list)
+    items: list[tuple[str, str]] = field(default_factory=list)
+    rated: int = 0
+    stop: str = ""
 
 
 def _run_check(
     root: Path,
     scope: QualityScope,
-    reviewable: list[str],
     blocked: dict[str, list[str]],
+    open_quality: dict[str, list[str]],
+    deferred: dict[str, list[str]],
     target: str,
     runner: RoleRunner,
     say: Callable[[str], None],
 ) -> CheckResult:
+    out = Outcome()
+    pause: CheckPauseError | None = None
     with check_worktree(root, "quality") as (wt, branch):
         if pc.element_hashes(wt) != pc.element_hashes(root):
             raise CheckError(
@@ -349,60 +423,18 @@ def _run_check(
             raise CheckError(
                 f"roles.toml has no {', '.join(missing)} role. Run `leitwerk upgrade`."
             )
-        titles = _titles(wt)
-        evidence = "\n".join(["Host evidence:", *host_evidence(wt)])
         checks = pc.load_phase_checks(wt)
         hashes = pc.element_hashes(wt)
-        passed: list[str] = []
-        failed: list[str] = []
-        listed: list[str] = []
-        items: list[tuple[str, str]] = []
-        stop = ""
-        pause: CheckPauseError | None = None
         try:
-            for index, rid in enumerate(reviewable, 1):
-                say(f"[{index}/{len(reviewable)}] {rid}: quality review")
-                prompt = review_prompt(wt, rid, titles, scope.tickets.get(rid, []))
-                review = runner(wt, "reviewer", "review-quality", f"{prompt}\n\n{evidence}")
-                if review.get("status") == "halt":
-                    raise CheckError(f"the reviewer halted on {rid}: {review.get('summary', '')}")
-                hard, minor = _split(review)
-                say(f"[{index}/{len(reviewable)}] {rid}: boundary and error tests")
-                tests = runner(
-                    wt,
-                    "component-test-author",
-                    "write-component-tests",
-                    f"Quality check. Add component tests for {rid}: {titles.get(rid, '')}\n"
-                    f"{BOUNDARY_TEXT}",
-                )
-                if tests.get("status") == "halt":
-                    raise CheckError(f"the test author halted on {rid}: {tests.get('summary', '')}")
-                items += _tickets(hard, rid, rid)
-                listed += [f"- {rid}: {_short(str(f.get('actual', '')))}" for f in minor]
-                (failed if hard else passed).append(rid)
-            if scope.changes:
-                say(f"{len(scope.changes)} change(s) without REQ: quality review")
-                review = runner(
-                    wt,
-                    "reviewer",
-                    "review-quality",
-                    f"{_changes_prompt(scope.changes)}\n\n{evidence}",
-                )
-                if review.get("status") == "halt":
-                    raise CheckError(f"the reviewer halted: {review.get('summary', '')}")
-                hard, minor = _split(review)
-                items += _tickets(hard, "(change without REQ)")
-                listed += [f"- change: {_short(str(f.get('actual', '')))}" for f in minor]
-                for change in scope.changes:
-                    checks.changes[f"PR-{change.number}"] = pc.ChangeEntry(checked=pc.today())
-        except CheckPauseError as exc:
-            pause, stop = exc, str(exc)
+            pause = _triage_and_review(
+                wt, scope, blocked, open_quality, deferred, checks, hashes, out, runner, say
+            )
         except CheckError as exc:
-            if not (passed or failed):
+            if not (out.rated or out.passed or out.failed or out.by_rating):
                 raise
-            stop = str(exc)
-        refs = file_issues(root, QUALITY_LABEL, items)
-        for rid in passed:
+            out.stop = str(exc)
+        refs = file_issues(root, QUALITY_LABEL, out.items)
+        for rid in out.passed:
             pc.grant_pass(checks, hashes, rid)
         pc.save_phase_checks(wt, checks)
         url = ""
@@ -413,46 +445,158 @@ def _run_check(
                 branch,
                 subject="phase: quality check",
                 commit_body="Record of the quality check, written by `leitwerk phase`.",
-                pr_body=_pr_body(passed, failed, blocked, refs, listed, scope, stop),
+                pr_body=_pr_body(out, blocked, refs, scope),
             )
     where = f"record in PR #{pr_number(url)}" if url else "nothing to record"
+    passed = len(out.passed) + len(out.by_rating)
     lines = [
-        f"Quality check: {len(passed)} REQ(s) passed, {len(failed)} with findings, "
-        f"{len(blocked)} waiting for open items; {where}."
+        f"Quality check: {passed} REQ(s) passed, "
+        f"{len(out.failed)} with findings, {len(blocked)} waiting for open items; {where}."
     ]
+    if out.rated or out.by_rating:
+        lines.append(
+            f"Test rating: {out.rated} REQ(s) rated, {len(out.by_rating)} passed by rating "
+            "(no full code review, their tests are the evidence)."
+        )
     if refs:
         lines.append(f"Fix tickets: {', '.join(refs)} (label `{QUALITY_LABEL}`).")
     lines.extend(f"  {rid}: {', '.join(r)}" for rid, r in sorted(blocked.items()))
-    lines.extend(listed)
-    if stop:
-        lines.append(f"The check stopped early: {stop}")
+    lines.extend(out.listed)
+    if out.stop:
+        lines.append(f"The check stopped early: {out.stop}")
     merge = f", merge PR #{pr_number(url)}" if url else ""
     lines.append(f"Fix the findings{merge}, then run `leitwerk phase {target}` again.")
     return CheckResult(False, lines, pause.code if pause else 1)
 
 
+def _rated(checks: pc.PhaseChecks, hashes: dict[str, str], req_ids: list[str]) -> int:
+    return sum(1 for rid in req_ids if pc.valid_rating(checks, hashes, rid) is not None)
+
+
+def _triage_and_review(
+    wt: Path,
+    scope: QualityScope,
+    blocked: dict[str, list[str]],
+    open_quality: dict[str, list[str]],
+    deferred: dict[str, list[str]],
+    checks: pc.PhaseChecks,
+    hashes: dict[str, str],
+    out: Outcome,
+    runner: RoleRunner,
+    say: Callable[[str], None],
+) -> CheckPauseError | None:
+    """Rate, grant the rating passes, run the full checks. Returns the pause that stopped it."""
+    plan = make_plan(checks, hashes, scope, blocked, open_quality)
+    reqs = {req.id: req for req in _requirements(wt)}
+    pause: CheckPauseError | None = None
+    stopped = False
+    if plan.unrated:
+        evidence = collect_evidence(wt, plan.unrated, deferred)
+        try:
+            rate_batches(
+                wt,
+                [reqs[rid] for rid in plan.unrated],
+                evidence,
+                checks,
+                hashes,
+                size=load_budgets_config(wt).phase.quality_batch_size,
+                runner=runner,
+                say=say,
+            )
+        except CheckError as exc:  # finished batches are already in `checks`
+            if not isinstance(exc, CheckPauseError) and not _rated(checks, hashes, plan.unrated):
+                raise
+            pause = exc if isinstance(exc, CheckPauseError) else None
+            out.stop = str(exc)
+            stopped = True
+        out.rated = _rated(checks, hashes, plan.unrated)
+        plan = make_plan(checks, hashes, scope, blocked, open_quality)
+    for rid in plan.instant:
+        rating = pc.valid_rating(checks, hashes, rid)
+        reason = rating.reason if rating else ""
+        pc.grant_pass(checks, hashes, rid, via="rating", reason=reason)
+        out.by_rating.append(rid)
+    if not stopped:
+        try:
+            _full_checks(wt, scope, plan.review, checks, hashes, out, runner, say)
+        except CheckPauseError as exc:
+            pause, out.stop = exc, str(exc)
+    return pause
+
+
+def _full_checks(
+    wt: Path,
+    scope: QualityScope,
+    review: list[str],
+    checks: pc.PhaseChecks,
+    hashes: dict[str, str],
+    out: Outcome,
+    runner: RoleRunner,
+    say: Callable[[str], None],
+) -> None:
+    titles = _titles(wt)
+    evidence = "\n".join(["Host evidence:", *host_evidence(wt)])
+    for index, rid in enumerate(review, 1):
+        rating = pc.valid_rating(checks, hashes, rid)
+        cases = rating.missing if rating else []
+        say(f"[{index}/{len(review)}] {rid}: quality review")
+        prompt = review_prompt(wt, rid, titles, scope.tickets.get(rid, []), cases)
+        result = runner(wt, "reviewer", "review-quality", f"{prompt}\n\n{evidence}")
+        if result.get("status") == "halt":
+            raise CheckError(f"the reviewer halted on {rid}: {result.get('summary', '')}")
+        hard, minor = _split(result)
+        say(f"[{index}/{len(review)}] {rid}: boundary and error tests")
+        tests = runner(
+            wt,
+            "component-test-author",
+            "write-component-tests",
+            f"Quality check. Add component tests for {rid}: {titles.get(rid, '')}\n"
+            f"{BOUNDARY_TEXT}{_missing_text(cases)}",
+        )
+        if tests.get("status") == "halt":
+            raise CheckError(f"the test author halted on {rid}: {tests.get('summary', '')}")
+        out.items += _tickets(hard, rid, rid)
+        out.listed += [f"- {rid}: {_short(str(f.get('actual', '')))}" for f in minor]
+        (out.failed if hard else out.passed).append(rid)
+    if scope.changes:
+        say(f"{len(scope.changes)} change(s) without REQ: quality review")
+        result = runner(
+            wt,
+            "reviewer",
+            "review-quality",
+            f"{_changes_prompt(scope.changes)}\n\n{evidence}",
+        )
+        if result.get("status") == "halt":
+            raise CheckError(f"the reviewer halted: {result.get('summary', '')}")
+        hard, minor = _split(result)
+        out.items += _tickets(hard, "(change without REQ)")
+        out.listed += [f"- change: {_short(str(f.get('actual', '')))}" for f in minor]
+        for change in scope.changes:
+            checks.changes[f"PR-{change.number}"] = pc.ChangeEntry(checked=pc.today())
+
+
 def _pr_body(
-    passed: list[str],
-    failed: list[str],
+    out: Outcome,
     blocked: dict[str, list[str]],
     refs: list[str],
-    listed: list[str],
     scope: QualityScope,
-    stop: str,
 ) -> str:
     changes = ", ".join("#" + c.number for c in scope.changes) or "none"
     lines = [
         "Quality check record. `.leitwerk/phase-checks.yaml` is written by Leitwerk.",
         "",
-        f"Quality pass for {len(passed)} REQ(s): {', '.join(passed) or 'none'}.",
-        f"REQs with findings: {', '.join(failed) or 'none'}.",
+        f"Tests rated in this run: {out.rated} REQ(s). A REQ rated `sufficient` has its tests as "
+        "evidence and got no full code review.",
+        f"Quality pass by test rating: {', '.join(out.by_rating) or 'none'}.",
+        f"Quality pass by full review: {', '.join(out.passed) or 'none'}.",
+        f"REQs with findings: {', '.join(out.failed) or 'none'}.",
         f"REQs that wait for open `quality` tickets or `deferred` issues: "
         f"{', '.join(sorted(blocked)) or 'none'}.",
         f"Changes without REQ covered: {changes}.",
         f"Fix tickets: {', '.join(refs) or 'none'}.",
     ]
-    if listed:
-        lines.extend(["", "Minor findings (not blocking):", *listed])
-    if stop:
-        lines.extend(["", f"The check stopped early: {stop}"])
+    if out.listed:
+        lines.extend(["", "Minor findings (not blocking):", *out.listed])
+    if out.stop:
+        lines.extend(["", f"The check stopped early: {out.stop}"])
     return "\n".join(lines)

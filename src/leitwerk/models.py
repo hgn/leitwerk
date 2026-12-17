@@ -243,6 +243,8 @@ class PhaseConfig(StrictModel):
         validation_alias=AliasChoices("develop_review_rounds", "pilot_review_rounds"),
     )
     maintain_review_rounds: int = Field(default=4, ge=1, le=10)
+    # REQs that one agent run rates for test maturity in the quality check.
+    quality_batch_size: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="before")
     @classmethod

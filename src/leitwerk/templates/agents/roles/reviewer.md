@@ -5,7 +5,7 @@ mount_ro: [specs, implementation, tests/component, tests/scenarios]
 mount_rw: []
 hidden: [holdout]
 network: unrestricted
-skills: [review-pr, review-quality, token-efficiency]
+skills: [review-pr, review-quality, rate-test-maturity, token-efficiency]
 ---
 
 # Role: PR Reviewer (Second Model)

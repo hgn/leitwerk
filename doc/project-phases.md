@@ -111,7 +111,9 @@ the model of an HLR, REQ or glossary term as sorted compact JSON, or over the no
 an ADR file (LF line ends, no trailing space, no blank lines at the ends). Glossary terms are
 keyed `TERM:<term>`. The pseudo element `DISCOVERY` holds the git tree hash of `discovery/`. A
 third section `changes` (`PR-<number>: {checked: date}`) records the merged changes without REQ
-that a quality check has covered.
+that a quality check has covered. A fourth section `ratings` (0.27.0) holds per REQ the hash, the
+test maturity rating, its reason, the missing test cases and the evidence counts. A pass given by
+a rating carries `via: rating` and the reason in `quality`.
 
 ### Concept check (into `develop`)
 
@@ -134,13 +136,48 @@ open proposals and style notes are listed but do not block.
 ### Quality check (into `maintain`)
 
 The check looks at every built REQ without a quality pass, and at every change merged in
-`develop` that names no REQ. For each REQ:
+`develop` that names no REQ. A project that comes from a long pilot can have well over a
+hundred built REQs without a pass. A full review plus a test author run for each of them would
+take hundreds of agent runs, so the check triages first:
+
+1. **Evidence, no agent.** Per REQ Leitwerk searches for the exact REQ ID as plain text in
+   `tests/component`, `tests/scenarios`, the files under `implementation/` and, when the branch
+   `holdout/main` exists in the checkout, the holdout manifest. It counts the tests that name
+   the REQ, the open `deferred` issues of its slices and the `shortcut:` markers. A marker
+   carries no REQ ID, so it counts for each REQ that its file names. The check is language
+   neutral: it reads text and knows no test framework.
+2. **Test maturity rating, in batches.** One reviewer run (skill `rate-test-maturity`) rates up
+   to 20 REQs at once (`quality_batch_size` in the `[phase]` table of `budgets.toml`, default
+   20). It gets the REQ text and criterion, the evidence, the test cases of the concept check
+   and excerpts of the tests (cut at a fixed size per REQ and file, so the prompt is stable).
+   The rating per REQ is `sufficient`, `gaps` or `none`, with a one sentence reason and the
+   missing test cases as Given, when, then.
+3. **Decision.** A REQ rated `sufficient` gets its pass at once (`via: rating` in the record).
+   A REQ rated `gaps` or `none` gets the full check below, and the missing cases of the rating
+   are part of the input of the reviewer and the component-test-author.
+
+The trade-off is deliberate. A REQ rated `sufficient` gets no full code review: its tests are
+the evidence, and a later change to it voids the pass like any other. The rating costs one run
+per 20 REQs, so for 156 REQs it is 8 runs and the full check runs only for the REQs with weak
+tests. The rating is a judgment of the tests, not a proof, which is why the rule is "lower
+rating when unsure" and why the reason is kept in the record. Raise the bar by lowering the
+batch size or by running a full review on a REQ whose pass looks too cheap (change its text, or
+open a `quality` ticket for it).
+
+The full check, per REQ rated `gaps` or `none`:
 
 1. A full-depth review of its code and tests: boundary cases, safety, interface stability and
    `shortcut:` markers.
 2. The component-test-author adds boundary and error cases.
-3. The `deferred` follow-ups of this REQ are closed or labeled `accepted` by a human. Other
-   `deferred` issues do not block.
+
+For every REQ, rated or not, the `deferred` follow-ups of this REQ must be closed or labeled
+`accepted` by a human, so a `sufficient` REQ with an open `deferred` issue waits. Its rating is
+kept, and the pass follows without a new agent run once the issue is closed or accepted. Other
+`deferred` issues do not block.
+
+Ratings are stored per REQ with the content hash, so a re-run rates only what is open. Finished
+batches survive a quota pause. A ticket reviewed in `develop` that names the REQ removes its
+rating together with its pass.
 
 Each finding becomes a fix ticket labeled `quality`. A `quality` ticket is reviewed at full
 depth even in `develop`, and it keeps the quality pass of its REQs. A REQ gets its pass as soon
@@ -172,7 +209,8 @@ different phases, and no merge changes anyone's phase.
 - CI does not need the phase.
 
 The review round limits stay in `.leitwerk/config/budgets.toml` as shared project settings:
-`develop_review_rounds` (default 2) and `maintain_review_rounds` (default 4).
+`develop_review_rounds` (default 2) and `maintain_review_rounds` (default 4). The quality check
+reads `quality_batch_size` (default 20) from the same table; an older file without the key works.
 
 ## Seeing the phase
 
@@ -184,6 +222,9 @@ The review round limits stay in `.leitwerk/config/budgets.toml` as shared projec
   To maintain: quality check open for 156 REQs, 3 changes without REQ
   Running:     none
   ```
+
+  Once REQs are rated, the line shows the split, for example `quality check open for 156 REQs
+  (rated: 120 sufficient, 30 gaps, 6 none; 36 need a full check), 3 changes without REQ`.
 
 - `leitwerk status` names the phase of the checkout and marks each built REQ with its quality
   pass: `[done ✓]` or `[done ○]`. The progress bar that was called "Phase 5/5" is now called

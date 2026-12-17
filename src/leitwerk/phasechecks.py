@@ -3,8 +3,11 @@
 Leitwerk writes the file and a pull request carries each change. Nobody edits it by hand.
 
     concept:   per HLR, REQ, ADR and glossary term: content hash, check date, test cases (REQ)
-    quality:   per REQ: content hash and the date of its quality pass
+    quality:   per REQ: content hash and the date of its quality pass (`via: rating` when the
+               test maturity rating gave it, else a full review)
     changes:   per merged pull request without a REQ that a quality check has covered
+    ratings:   per REQ: content hash, test maturity rating, reason, missing test cases and the
+               evidence counts it was based on
 
 Content hash of an element (one canonical definition, used everywhere):
 
@@ -63,9 +66,35 @@ class ConceptEntry(StrictModel):
     ideas: list[str] = Field(default_factory=list)
 
 
+RATINGS = ("sufficient", "gaps", "none")
+
+
 class QualityEntry(StrictModel):
     hash: str = Field(min_length=1)
     passed: dt.date
+    via: str = ""  # "rating" when the test maturity rating gave the pass, empty for a review
+    reason: str = ""
+
+
+class RatingEntry(StrictModel):
+    """Test maturity of one REQ at one content hash (the quality check triage)."""
+
+    hash: str = Field(min_length=1)
+    rating: str
+    reason: str = ""
+    missing: list[str] = Field(default_factory=list)  # test cases, "Given ..., when ..., then ..."
+    # Evidence counts the rating was based on.
+    tests: int = 0
+    holdout: int = 0
+    deferred: int = 0
+    shortcuts: int = 0
+
+    @field_validator("rating")
+    @classmethod
+    def _known_rating(cls, value: str) -> str:
+        if value not in RATINGS:
+            raise ValueError(f"rating must be one of {', '.join(RATINGS)}")
+        return value
 
 
 class ChangeEntry(StrictModel):
@@ -76,8 +105,9 @@ class PhaseChecks(StrictModel):
     concept: dict[str, ConceptEntry] = Field(default_factory=dict)
     quality: dict[str, QualityEntry] = Field(default_factory=dict)
     changes: dict[str, ChangeEntry] = Field(default_factory=dict)
+    ratings: dict[str, RatingEntry] = Field(default_factory=dict)
 
-    @field_validator("concept", "quality", "changes", mode="before")
+    @field_validator("concept", "quality", "changes", "ratings", mode="before")
     @classmethod
     def _empty_section(cls, value: object) -> object:
         return {} if value is None else value
@@ -119,6 +149,16 @@ def _section(name: str, rows: list[tuple[str, str]]) -> list[str]:
     return [f"{name}:", *(f"  {_key(key)}: {{{flow}}}" for key, flow in sorted(rows))]
 
 
+def _rating_flow(entry: RatingEntry) -> str:
+    missing = ", ".join(json.dumps(text, ensure_ascii=False) for text in entry.missing)
+    return (
+        f"hash: {entry.hash}, rating: {entry.rating}, "
+        f"reason: {json.dumps(entry.reason, ensure_ascii=False)}, missing: [{missing}], "
+        f"tests: {entry.tests}, holdout: {entry.holdout}, deferred: {entry.deferred}, "
+        f"shortcuts: {entry.shortcuts}"
+    )
+
+
 def render_phase_checks(checks: PhaseChecks) -> str:
     """Deterministic text: sorted keys, one flow mapping per element, JSON strings for cases."""
     concept = []
@@ -129,15 +169,20 @@ def render_phase_checks(checks: PhaseChecks) -> str:
                 joined = ", ".join(json.dumps(text, ensure_ascii=False) for text in texts)
                 flow += f", {name}: [{joined}]"
         concept.append((key, flow))
-    quality = [
-        (key, f"hash: {entry.hash}, passed: {entry.passed.isoformat()}")
-        for key, entry in checks.quality.items()
-    ]
+    quality = []
+    for key, passed in checks.quality.items():
+        flow = f"hash: {passed.hash}, passed: {passed.passed.isoformat()}"
+        if passed.via:
+            flow += f", via: {passed.via}, reason: {json.dumps(passed.reason, ensure_ascii=False)}"
+        quality.append((key, flow))
+    ratings = [(key, _rating_flow(entry)) for key, entry in checks.ratings.items()]
     changes = [
         (key, f"checked: {entry.checked.isoformat()}") for key, entry in checks.changes.items()
     ]
     lines = [*_section("concept", concept), *_section("quality", quality)]
     lines.extend(_section("changes", changes))
+    if ratings:  # absent while empty, so a record without ratings keeps its old text
+        lines.extend(_section("ratings", ratings))
     return "\n".join(lines) + "\n"
 
 
@@ -239,9 +284,19 @@ def quality_valid(checks: PhaseChecks, hashes: dict[str, str], req_id: str) -> b
     return entry is not None and req_id in hashes and entry.hash == hashes[req_id]
 
 
-def grant_pass(checks: PhaseChecks, hashes: dict[str, str], req_id: str) -> None:
+def grant_pass(
+    checks: PhaseChecks, hashes: dict[str, str], req_id: str, *, via: str = "", reason: str = ""
+) -> None:
     if req_id in hashes:
-        checks.quality[req_id] = QualityEntry(hash=hashes[req_id], passed=today())
+        checks.quality[req_id] = QualityEntry(
+            hash=hashes[req_id], passed=today(), via=via, reason=reason
+        )
+
+
+def valid_rating(checks: PhaseChecks, hashes: dict[str, str], req_id: str) -> RatingEntry | None:
+    """The recorded rating of a REQ when it was made for the current text of the REQ."""
+    entry = checks.ratings.get(req_id)
+    return entry if entry is not None and hashes.get(req_id) == entry.hash else None
 
 
 def seed_record(root: Path, *, quality_for: list[str] | None = None) -> PhaseChecks:
@@ -300,6 +355,7 @@ def record_ticket_phase(
     elif phase == "develop" and not quality_ticket:
         for req_id in req_ids:
             checks.quality.pop(req_id, None)
+            checks.ratings.pop(req_id, None)  # the code changed: the tests are rated again
     else:
         return False
     return save_phase_checks(root, checks)
