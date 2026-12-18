@@ -168,6 +168,7 @@ Fast-track is **never** an unguarded backdoor:
 - `specs/` and `specs/adr/` remain strictly read-only. If a task requires changing requirements or architecture, the agent or reviewer halts and points you to the full spec workflow.
 - Hard deterministic limits in `.leitwerk/config/budgets.toml` (`[fast_track]`: `max_changed_files = 8`, `max_diff_lines = 300`, `max_iterations = 2`) halt oversized changes **before** spending review tokens.
 - **Independent bugfix regression probe (`--bugfix` / `type:defect`):** For bugfixes (not pure refactorings), Leitwerk runs the new regression test twice: once against the unfixed base commit in a temporary worktree and once against the fix. Both outputs go to the second-model reviewer; a build or setup error does not count as reproduction, and a test that passes on both versions triggers a revision request.
+- A task runs in its own worktree `leitwerk-task-<id>-*` (next to the ticket worktrees, started from `origin/main`), so the checkout you start it in is never edited, whatever branch it has. The change is committed and the PR opened before the review, so `leitwerk/review` is set on the reviewed commit.
 - Deterministic fitness checks and secret scanning run before any push or review, and a different AI model explicitly reports `Spec/ADR impact` in the review summary. Every `[FAST-TRACK]` PR includes a human merge checklist to catch subtle spec or ADR follow-ups before merging.
 
 ### Which Path Should I Use? (Typical Everyday Patterns)
@@ -389,7 +390,10 @@ owns both files).
 the roles it previously inherited, including the effort for each role. Remove `inherits`
 and `fallback`. Rename `balanced` to `balanced-claude-openai` in the file and in any
 local or environment selection. The project owns this file, so an upgrade preserves it.
-On quota exhaustion the operator decides when to resume or switch profiles.
+On quota exhaustion the operator decides when to resume or switch profiles. After a pause
+during the review, `leitwerk ticket --issue N` finds the open PR of the issue (branch `ticket/gh-N`
+or a `Closes #N` line) and runs only the reviewer on its head commit, when no other check fails.
+Reviewers get the host-side results of the fitness gate and the project checks in the prompt.
 
 ### Ticket loop and review gate
 

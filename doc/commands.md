@@ -101,9 +101,9 @@ Run slices and check the result.
 
 | Command | What it is for | Subcommands and options | Who | Phases |
 | --- | --- | --- | --- | --- |
-| `leitwerk ticket` | Run one slice: planner, implementer, PR, reviewer, with a 3-strikes HALT. | `--issue N` (required), `--no-auto-merge`, `--no-github`, `--dry-run`, `-q` | Operator | develop, maintain |
+| `leitwerk ticket` | Run one slice: planner, implementer, PR, reviewer, with a 3-strikes HALT. When the issue already has an open PR that only lacks a finished agent review (for example after a quota pause), only the review runs again. | `--issue N` (required), `--no-auto-merge`, `--no-github`, `--dry-run`, `-q` | Operator | develop, maintain |
 | `leitwerk fly` | Run the ready slices of the DAG in `queue` (one by one) or `fleet` (in parallel) mode. | `--milestone`, `--once`, `--stop-on-halt`, `--max-parallel`, `--dry-run` | Operator | develop, maintain |
-| `leitwerk task` | Fast-track one-shot fix: implement, fitness, review. | `PROMPT`, `--issue N`, `--bugfix`, `--local`, `--dry-run`, `--max-files`, `--max-lines` | Operator | develop, maintain |
+| `leitwerk task` | Fast-track one-shot fix: implement, fitness, review. Runs in its own worktree on origin/main and commits before the review. | `PROMPT`, `--issue N`, `--bugfix`, `--local`, `--dry-run`, `--max-files`, `--max-lines` | Operator | develop, maintain |
 | `leitwerk decide` | Resolve a ticket that stopped with `gate:decision`. | `defer` or `fix`, `--issue N` (required), `--no-auto-merge` | Human decides, operator runs | develop, maintain |
 | `leitwerk fitness` | Run the architectural fitness functions and secret scans. | `--json`, `--no-commands` | Operator, CI | All |
 | `leitwerk implementation-check` | Run the commands of `.leitwerk/config/implementation.toml`. | `--stage` (repeat: setup, lint, build, unit_test, component_test), `--in-container`, `--build` | Operator, CI | develop, maintain |

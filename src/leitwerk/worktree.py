@@ -92,6 +92,35 @@ def ticket_worktree(repo_root: Path, issue: str, *, require_branch: bool = False
 
 
 @contextmanager
+def task_worktree(repo_root: Path, task_id: str) -> Iterator[Path]:
+    """Yield a fresh worktree `leitwerk-task-<id>-*` on origin/main for one fast-track task.
+
+    The main checkout is never touched, whatever branch it has. The task commits its branch in
+    the worktree. A finished run removes the worktree, a stopped one keeps it. Unborn
+    repositories run in place.
+    """
+    if _git(repo_root, "rev-parse", "--verify", "-q", "HEAD").returncode:
+        yield repo_root
+        return
+    with ticket_checkout_lock(repo_root, task_id):
+        base_ref = _refresh_base_ref(repo_root)
+        wt_dir = Path(
+            tempfile.mkdtemp(prefix=f"leitwerk-task-{task_id}-", dir=worktree_base_dir(repo_root))
+        )
+        added = _git(repo_root, "worktree", "add", "--detach", str(wt_dir), base_ref)
+        if added.returncode:
+            shutil.rmtree(wt_dir, ignore_errors=True)
+            raise WorktreeError(f"Cannot create the task worktree: {added.stderr.strip()}")
+        succeeded = False
+        try:
+            with _worktree_profile(repo_root, wt_dir):
+                yield wt_dir
+            succeeded = True
+        finally:
+            finish_ticket_worktree(repo_root, wt_dir, succeeded=succeeded)
+
+
+@contextmanager
 def committed_worktree(repo_root: Path, sha: str, *, prefix: str) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix=prefix, dir=worktree_base_dir(repo_root)) as temp_dir:
         wt_dir = Path(temp_dir) / "worktree"
