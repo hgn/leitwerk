@@ -54,7 +54,7 @@ from leitwerk.fasttrack import (
     run_fast_track_task,
     slugify_task,
 )
-from leitwerk.fitness import run_fitness_checks
+from leitwerk.fitness import FitnessReport, run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
 from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
@@ -256,6 +256,11 @@ app.add_typer(proposal_app, name="proposal")
 app.command("discover")(discover)
 app.command("shape")(shape)
 app.command("research")(research)
+
+
+def _static_fitness(root: Path) -> FitnessReport:
+    """The fitness scan for reviewer evidence: no project commands, those run in the container."""
+    return run_fitness_checks(root, run_commands=False)
 
 
 def _root(repo_root: Path | None) -> Path:
@@ -1880,7 +1885,7 @@ def run(
                     _run_in(
                         work_root,
                         role,
-                        f"{prompt}\n\n{format_check_evidence(run_fitness_checks(work_root), None)}",
+                        f"{prompt}\n\n{format_check_evidence(_static_fitness(work_root), None)}",
                         skill,
                         issue,
                         holdout_root,
@@ -2084,7 +2089,7 @@ def _resume_review(issue: str, *, no_auto_merge: bool, quiet: bool, repo_root: P
                 f"Review the changes of PR #{pr.number} for:\n\n"
                 f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}\n\n"
                 "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and "
-                f"DoD.\n\n{format_check_evidence(run_fitness_checks(work_root), verify)}"
+                f"DoD.\n\n{format_check_evidence(_static_fitness(work_root), verify)}"
             )
             payload = _run_in(
                 work_root,
