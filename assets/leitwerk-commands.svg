@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 610" width="1240" height="610" role="img" aria-label="Leitwerk command map: commands grouped by what you do, from looking at the project over shaping ideas, fixing the contract and building to release, with settings of the checkout, one-time setup and CI-only commands below. Filled pills are used daily, light pills now and then, outlined pills rarely, dashed pills run in CI." font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif">
+<defs><marker id="h0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7d8ea6"/></marker></defs>
+<rect width="1240" height="610" fill="#f4f6fa"/>
+<rect x="40.0" y="30.0" width="222.0" height="340.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="40.0" y="30.0" width="222.0" height="6.0" rx="3" fill="#4b5c73"/>
+<text x="56.0" y="64.0" font-size="15" font-weight="700" fill="#4b5c73" text-anchor="start" xml:space="preserve">Look</text>
+<rect x="56.0" y="82.0" width="64.0" height="24.0" rx="12" fill="#4b5c73" stroke="#4b5c73" stroke-width="1"/>
+<text x="88.0" y="98.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">status</text>
+<rect x="56.0" y="116.0" width="85.0" height="24.0" rx="12" fill="#4b5c73" stroke="#4b5c73" stroke-width="1"/>
+<text x="98.5" y="132.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">dashboard</text>
+<rect x="56.0" y="150.0" width="71.0" height="24.0" rx="12" fill="#4b5c73" stroke="#4b5c73" stroke-width="1"/>
+<text x="91.5" y="166.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">journal</text>
+<rect x="56.0" y="184.0" width="57.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="84.5" y="200.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">guide</text>
+<rect x="56.0" y="218.0" width="50.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="81.0" y="234.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">debt</text>
+<rect x="272.0" y="30.0" width="222.0" height="340.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="272.0" y="30.0" width="222.0" height="6.0" rx="3" fill="#5e45c4"/>
+<text x="288.0" y="64.0" font-size="15" font-weight="700" fill="#5e45c4" text-anchor="start" xml:space="preserve">Shape the idea</text>
+<rect x="288.0" y="82.0" width="106.0" height="24.0" rx="12" fill="#5e45c4" stroke="#5e45c4" stroke-width="1"/>
+<text x="341.0" y="98.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">proposal new</text>
+<rect x="288.0" y="116.0" width="127.0" height="24.0" rx="12" fill="#5e45c4" stroke="#5e45c4" stroke-width="1"/>
+<text x="351.5" y="132.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">proposal accept</text>
+<rect x="288.0" y="150.0" width="113.0" height="24.0" rx="12" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="344.5" y="166.0" font-size="11.5" font-weight="700" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">proposal list</text>
+<rect x="288.0" y="184.0" width="78.0" height="24.0" rx="12" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="327.0" y="200.0" font-size="11.5" font-weight="700" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">discover</text>
+<rect x="288.0" y="218.0" width="57.0" height="24.0" rx="12" fill="#ece6fd" stroke="#5e45c4" stroke-width="1"/>
+<text x="316.5" y="234.0" font-size="11.5" font-weight="700" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">shape</text>
+<rect x="288.0" y="252.0" width="78.0" height="24.0" rx="12" fill="#ffffff" stroke="#5e45c4" stroke-width="1"/>
+<text x="327.0" y="268.0" font-size="11.5" font-weight="500" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">research</text>
+<rect x="288.0" y="286.0" width="57.0" height="24.0" rx="12" fill="#ffffff" stroke="#5e45c4" stroke-width="1"/>
+<text x="316.5" y="302.0" font-size="11.5" font-weight="500" fill="#5e45c4" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">grill</text>
+<line x1="263.0" y1="200.0" x2="270.0" y2="200.0" stroke="#7d8ea6" stroke-width="1.4" marker-end="url(#h0)"/>
+<rect x="504.0" y="30.0" width="222.0" height="340.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="504.0" y="30.0" width="222.0" height="6.0" rx="3" fill="#8f5a00"/>
+<text x="520.0" y="64.0" font-size="15" font-weight="700" fill="#8f5a00" text-anchor="start" xml:space="preserve">Fix the contract</text>
+<rect x="520.0" y="82.0" width="78.0" height="24.0" rx="12" fill="#8f5a00" stroke="#8f5a00" stroke-width="1"/>
+<text x="559.0" y="98.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">validate</text>
+<rect x="520.0" y="116.0" width="127.0" height="24.0" rx="12" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="583.5" y="132.0" font-size="11.5" font-weight="700" fill="#8f5a00" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">baseline freeze</text>
+<rect x="520.0" y="150.0" width="120.0" height="24.0" rx="12" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="580.0" y="166.0" font-size="11.5" font-weight="700" fill="#8f5a00" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">baseline check</text>
+<rect x="520.0" y="184.0" width="113.0" height="24.0" rx="12" fill="#fbefd6" stroke="#8f5a00" stroke-width="1"/>
+<text x="576.5" y="200.0" font-size="11.5" font-weight="700" fill="#8f5a00" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">create-issues</text>
+<line x1="495.0" y1="200.0" x2="502.0" y2="200.0" stroke="#7d8ea6" stroke-width="1.4" marker-end="url(#h0)"/>
+<rect x="736.0" y="30.0" width="222.0" height="340.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="736.0" y="30.0" width="222.0" height="6.0" rx="3" fill="#0067b5"/>
+<text x="752.0" y="64.0" font-size="15" font-weight="700" fill="#0067b5" text-anchor="start" xml:space="preserve">Build</text>
+<rect x="752.0" y="82.0" width="64.0" height="24.0" rx="12" fill="#0067b5" stroke="#0067b5" stroke-width="1"/>
+<text x="784.0" y="98.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">ticket</text>
+<rect x="752.0" y="116.0" width="43.0" height="24.0" rx="12" fill="#0067b5" stroke="#0067b5" stroke-width="1"/>
+<text x="773.5" y="132.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">fly</text>
+<rect x="752.0" y="150.0" width="50.0" height="24.0" rx="12" fill="#0067b5" stroke="#0067b5" stroke-width="1"/>
+<text x="777.0" y="166.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">task</text>
+<rect x="752.0" y="184.0" width="64.0" height="24.0" rx="12" fill="#0067b5" stroke="#0067b5" stroke-width="1"/>
+<text x="784.0" y="200.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">decide</text>
+<rect x="752.0" y="218.0" width="71.0" height="24.0" rx="12" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="787.5" y="234.0" font-size="11.5" font-weight="700" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">fitness</text>
+<rect x="752.0" y="252.0" width="162.0" height="24.0" rx="12" fill="#dbecfa" stroke="#0067b5" stroke-width="1"/>
+<text x="833.0" y="268.0" font-size="11.5" font-weight="700" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">implementation-check</text>
+<rect x="752.0" y="286.0" width="113.0" height="24.0" rx="12" fill="#ffffff" stroke="#0067b5" stroke-width="1"/>
+<text x="808.5" y="302.0" font-size="11.5" font-weight="500" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">review-status</text>
+<rect x="752.0" y="320.0" width="43.0" height="24.0" rx="12" fill="#ffffff" stroke="#0067b5" stroke-width="1"/>
+<text x="773.5" y="336.0" font-size="11.5" font-weight="500" fill="#0067b5" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">run</text>
+<line x1="727.0" y1="200.0" x2="734.0" y2="200.0" stroke="#7d8ea6" stroke-width="1.4" marker-end="url(#h0)"/>
+<rect x="968.0" y="30.0" width="222.0" height="340.0" rx="12" fill="#ffffff" stroke="#dbe2eb" stroke-width="1.2"/>
+<rect x="968.0" y="30.0" width="222.0" height="6.0" rx="3" fill="#0a7a55"/>
+<text x="984.0" y="64.0" font-size="15" font-weight="700" fill="#0a7a55" text-anchor="start" xml:space="preserve">Release</text>
+<rect x="984.0" y="82.0" width="113.0" height="24.0" rx="12" fill="#dcf3e9" stroke="#0a7a55" stroke-width="1"/>
+<text x="1040.5" y="98.0" font-size="11.5" font-weight="700" fill="#0a7a55" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">release check</text>
+<rect x="984.0" y="116.0" width="78.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="1023.0" y="132.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">security</text>
+<rect x="984.0" y="150.0" width="71.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="1019.5" y="166.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">ratchet</text>
+<line x1="959.0" y1="200.0" x2="966.0" y2="200.0" stroke="#7d8ea6" stroke-width="1.4" marker-end="url(#h0)"/>
+<text x="40.0" y="395.0" font-size="11" font-weight="700" fill="#6e7e93" text-anchor="start" letter-spacing="1" xml:space="preserve">SETTINGS OF THIS CHECKOUT: LEITWERK &lt;NAME&gt; [VALUE]</text>
+<rect x="40.0" y="405.0" width="57.0" height="24.0" rx="12" fill="#4b5c73" stroke="#4b5c73" stroke-width="1"/>
+<text x="68.5" y="421.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">phase</text>
+<text x="105.0" y="421.0" font-size="11.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">concept, develop, maintain</text>
+<rect x="282.2" y="405.0" width="106.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="335.2" y="421.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">flight-level</text>
+<text x="396.2" y="421.0" font-size="11.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">manual, queue, fleet</text>
+<rect x="536.2" y="405.0" width="85.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="578.7" y="421.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">work-mode</text>
+<text x="629.2" y="421.0" font-size="11.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">individual, all</text>
+<rect x="738.2" y="405.0" width="113.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="794.7" y="421.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">model-profile</text>
+<text x="859.2" y="421.0" font-size="11.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">named profile</text>
+<rect x="955.8" y="405.0" width="71.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="991.3" y="421.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">runtime</text>
+<text x="1034.8" y="421.0" font-size="11.5" font-weight="400" fill="#4b5c73" text-anchor="start" xml:space="preserve">podman, bwrap, unboxed</text>
+<text x="40.0" y="455.0" font-size="11" font-weight="700" fill="#6e7e93" text-anchor="start" letter-spacing="1" xml:space="preserve">ONCE PER PROJECT OR MACHINE</text>
+<rect x="40.0" y="465.0" width="50.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="65.0" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">init</text>
+<rect x="98.0" y="465.0" width="99.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="147.5" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">init-github</text>
+<rect x="205.0" y="465.0" width="71.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="240.5" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">protect</text>
+<rect x="284.0" y="465.0" width="71.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="319.5" y="481.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">upgrade</text>
+<rect x="363.0" y="465.0" width="64.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="395.0" y="481.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">doctor</text>
+<rect x="435.0" y="465.0" width="99.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="484.5" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">auth-claude</text>
+<rect x="542.0" y="465.0" width="78.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="581.0" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">auth-agy</text>
+<rect x="628.0" y="465.0" width="134.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="695.0" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">build-containers</text>
+<rect x="770.0" y="465.0" width="134.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="837.0" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">bootstrap-skills</text>
+<rect x="912.0" y="465.0" width="78.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="951.0" y="481.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">selftest</text>
+<text x="40.0" y="515.0" font-size="11" font-weight="700" fill="#6e7e93" text-anchor="start" letter-spacing="1" xml:space="preserve">RUN BY CI, RARELY BY HAND</text>
+<rect x="40.0" y="525.0" width="92.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="86.0" y="541.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">path-guard</text>
+<rect x="140.0" y="525.0" width="120.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="200.0" y="541.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">proposal-guard</text>
+<rect x="268.0" y="525.0" width="113.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="324.5" y="541.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">validate-diff</text>
+<rect x="389.0" y="525.0" width="113.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="445.5" y="541.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">sync-snapshot</text>
+<rect x="510.0" y="525.0" width="64.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="542.0" y="541.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">report</text>
+<text x="40.0" y="582.0" font-size="11" font-weight="700" fill="#6e7e93" text-anchor="start" letter-spacing="1" xml:space="preserve">HOW OFTEN</text>
+<rect x="130.0" y="565.0" width="57.0" height="24.0" rx="12" fill="#4b5c73" stroke="#4b5c73" stroke-width="1"/>
+<text x="158.5" y="581.0" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">daily</text>
+<rect x="199.0" y="565.0" width="106.0" height="24.0" rx="12" fill="#e9edf3" stroke="#4b5c73" stroke-width="1"/>
+<text x="252.0" y="581.0" font-size="11.5" font-weight="700" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">now and then</text>
+<rect x="317.0" y="565.0" width="50.0" height="24.0" rx="12" fill="#ffffff" stroke="#4b5c73" stroke-width="1"/>
+<text x="342.0" y="581.0" font-size="11.5" font-weight="500" fill="#4b5c73" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">rare</text>
+<rect x="379.0" y="565.0" width="71.0" height="24.0" rx="12" fill="#ffffff" stroke="#7d8ea6" stroke-width="1" stroke-dasharray="6 4"/>
+<text x="414.5" y="581.0" font-size="11.5" font-weight="600" fill="#6e7e93" text-anchor="middle" font-family="JetBrains Mono,Menlo,Consolas,monospace" xml:space="preserve">CI only</text>
+</svg>

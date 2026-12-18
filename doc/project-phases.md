@@ -54,6 +54,8 @@ leitwerk phase                 # show the phase and what a switch would need
 leitwerk phase develop         # switch to develop
 ```
 
+The other commands and their exit codes are in the [command reference](commands.md).
+
 The phases are ordered: `concept`, `develop`, `maintain`. The rule is:
 
 > **Moving down is always free. Moving up needs every phase check on the way.**
@@ -235,6 +237,8 @@ reads `quality_batch_size` (default 20) from the same table; an older file witho
 ## What changes for you
 
 ### Commands
+
+All commands of Leitwerk are in the [command reference](commands.md). The commands that changed:
 
 | Before | Now |
 | --- | --- |
