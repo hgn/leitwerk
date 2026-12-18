@@ -9,7 +9,8 @@ description: >-
 
 ## Procedure
 1. If `implementation/` already contains code, run `research-codebase` first to compact facts and touch points.
-2. Read the ticket issue, linked `REQ-*`, `specs/glossary.yaml`, and relevant `specs/adr/*.md`.
+2. Read the ticket text in the prompt (the complete issue; there is no other copy and no GitHub access), linked `REQ-*`, `specs/glossary.yaml`, and relevant `specs/adr/*.md`.
+   If the ticket names no `allowed_paths` or `test_seam` (defects and follow-up issues have none), derive them from the code and tests you can read and plan from there. Missing slice fields never justify `halt`.
 3. Check conflict precedence (`hlr` > `requirements` > `adr` > `spec` > `issue`). On any conflict, emit `status: "halt"` with `kind: "clarification"`.
 4. Produce the minimal file-exact plan:
    - **Ticket tests first (`red`):** exact test files and test cases tagged with `REQ-*` that must fail before production code.
@@ -19,6 +20,7 @@ description: >-
 
 ## Guardrails
 - Edit zero files in `implementation/`. Never speculate about locked holdout tests.
+- Do not run `leitwerk`, `git` or `gh`: the sandbox has none of them. Everything you need is in the prompt and the mounted files.
 
 ## Red Flags
 - Planning speculative abstractions or features not required by this ticket's `req_ids`.

@@ -7,9 +7,11 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from leitwerk.adapters import AuthExpiredError, QuotaExceededError, UsageMetrics
+from leitwerk.checkevidence import format_check_evidence
 from leitwerk.config import factory_state_dir, load_budgets_config, load_roles_config
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gitcommit import git_commit, off_hours_enabled
@@ -20,16 +22,18 @@ from leitwerk.github import (
     format_execution_journal,
     update_pr_body,
 )
+from leitwerk.localverify import run_local_verify
 from leitwerk.metrics import StepMetric, build_ticket_metric, record_ticket_metric
 from leitwerk.modelprofile import active_profile_name
 from leitwerk.models import RoleModelConfig
 from leitwerk.phase import phase_label
 from leitwerk.regression import run_fail_to_pass_probe
+from leitwerk.review import review_base
+from leitwerk.worktree import committed_worktree
 
-RoleExecutorFn = Callable[
-    [Path, str, str, str | None],
-    tuple[dict[str, object], list[str], UsageMetrics],
-]
+# (root, role, prompt, issue); the reviewer also gets `review_pr=<url>` once the PR exists, so
+# the executor can publish the leitwerk/review status on it.
+RoleExecutorFn = Callable[..., tuple[dict[str, object], list[str], UsageMetrics]]
 
 
 class AgentStoppedError(RuntimeError):
@@ -112,13 +116,25 @@ def slugify_task(text: str) -> str:
 
 
 def measure_changed_diff_lines(repo_root: Path, changed_files: list[str]) -> int:
-    """Count total added and deleted lines across tracked and untracked changed files."""
+    """Count total added and deleted lines across tracked and untracked changed files.
+
+    Counted against the merge base with origin/main, because earlier attempts are committed.
+    """
     if not changed_files:
         return 0
     total = 0
     tracked_seen: set[str] = set()
     proc = subprocess.run(
-        ["git", "-C", str(repo_root), "diff", "--numstat", "HEAD", "--", *changed_files],
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "diff",
+            "--numstat",
+            review_base(repo_root) or "HEAD",
+            "--",
+            *changed_files,
+        ],
         capture_output=True,
         text=True,
         check=False,
@@ -167,16 +183,19 @@ def check_fast_track_scope(
     return violations
 
 
-def commit_fast_track_pr(
+def commit_fast_track_branch(
     repo_root: Path,
     *,
     branch: str,
     title: str,
     changed_files: list[str],
-    journal_md: str,
     issue_number: str | None = None,
-    push_and_pr: bool = True,
 ) -> str:
+    """Commit the changed files on `branch` (created from the current HEAD); return the new HEAD.
+
+    The commit comes before the review so the tree is clean and `leitwerk/review` can be set
+    on exactly the reviewed commit.
+    """
     subprocess.run(
         ["git", "-C", str(repo_root), "checkout", "-B", branch],
         check=True,
@@ -185,7 +204,7 @@ def commit_fast_track_pr(
     )
     for rel in changed_files:
         subprocess.run(
-            ["git", "-C", str(repo_root), "add", "--", rel],
+            ["git", "-C", str(repo_root), "add", "-A", "--", rel],
             check=True,
             capture_output=True,
             text=True,
@@ -202,10 +221,23 @@ def commit_fast_track_pr(
         if issue_number:
             commit_args.extend(["-m", f"Closes #{issue_number}"])
         git_commit(repo_root, commit_args, off_hours=off_hours_enabled(repo_root))
+    return subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
 
-    if not push_and_pr:
-        return ""
 
+def push_fast_track_pr(
+    repo_root: Path,
+    *,
+    branch: str,
+    title: str,
+    journal_md: str,
+    issue_number: str | None = None,
+) -> str:
+    """Push the branch and open the pull request, or update the open one; return its URL."""
     subprocess.run(
         ["git", "-C", str(repo_root), "push", "-u", "origin", branch],
         check=True,
@@ -361,9 +393,10 @@ def run_fast_track_task(
         cfg: RoleModelConfig,
         role_prompt: str,
         started: float,
+        **role_kwargs: str,
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         try:
-            return execute_role_fn(repo_root, role, role_prompt, issue_number)
+            return execute_role_fn(repo_root, role, role_prompt, issue_number, **role_kwargs)
         except Exception as exc:
             step = role_error_step(role, cfg, started, exc)
             if step is not None:
@@ -485,6 +518,8 @@ def run_fast_track_task(
                     repo_root,
                     changed_files=tracked,
                     test_command=test_command_override,
+                    # Earlier attempts are committed, so HEAD is no longer the unfixed base.
+                    base_ref=review_base(repo_root) or "HEAD",
                 )
                 repro_block = (
                     "\n\n"
@@ -495,6 +530,69 @@ def run_fast_track_task(
                     "status='changes_requested'."
                 )
 
+            # Commit before the review: the tree is clean, so leitwerk/review can be set on it.
+            pr_url = ""
+            verify_result = None
+            if tracked:
+                head = commit_fast_track_branch(
+                    repo_root,
+                    branch=branch,
+                    title=task_title,
+                    changed_files=tracked,
+                    issue_number=issue_number,
+                )
+                if load_budgets_config(repo_root).local_verify.enabled:
+                    verify_result = run_local_verify(
+                        repo_root,
+                        max_fix_rounds=0,
+                        timeout_minutes=load_budgets_config(repo_root).local_verify.timeout_minutes,
+                        request_fix=lambda *_args: None,
+                        checkout=partial(
+                            committed_worktree, repo_root, head, prefix="leitwerk-verify-"
+                        ),
+                    )
+                    if verify_result.status == "error":
+                        return _finish(
+                            FastTrackResult(
+                                2, branch, attempt, tracked, summary=verify_result.detail
+                            ),
+                            "error",
+                        )
+                    if verify_result.status == "failed":
+                        feedback = (
+                            f"Project checks failed at stage '{verify_result.stage}':\n"
+                            f"{verify_result.excerpt}"
+                        )
+                        if attempt >= budgets.max_iterations:
+                            return _finish(
+                                FastTrackResult(
+                                    2,
+                                    branch,
+                                    attempt,
+                                    tracked,
+                                    summary=f"Project checks failed after {attempt} attempts:\n"
+                                    f"{feedback}",
+                                ),
+                                "halt",
+                            )
+                        continue
+                if not local_only:
+                    pr_url = push_fast_track_pr(
+                        repo_root,
+                        branch=branch,
+                        title=task_title,
+                        journal_md=format_execution_journal(
+                            label_id,
+                            branch,
+                            attempt,
+                            tracked,
+                            journal_steps,
+                            reviewer_verdict="pending",
+                            auto_merge_status="human-merge-required (fast-track)",
+                        ),
+                        issue_number=issue_number,
+                    )
+
             # Independent cross-vendor second-model review
             t_rev = time.monotonic()
             rev_prompt = (
@@ -504,10 +602,16 @@ def run_fast_track_task(
                 "small maintenance/bugfix scope. Explicitly state in your summary whether any "
                 "Spec/ADR follow-up is needed ('Spec/ADR impact: none' or concrete follow-up).\n"
                 "Stage 2: Verify code quality, regression test coverage, and zero regressions."
-                + repro_block
+                f"\n\n{format_check_evidence(fit_report, verify_result)}" + repro_block
             )
             try:
-                rev_payload, _, rev_usage = _execute("reviewer", rev_cfg, rev_prompt, t_rev)
+                rev_payload, _, rev_usage = _execute(
+                    "reviewer",
+                    rev_cfg,
+                    rev_prompt,
+                    t_rev,
+                    **({"review_pr": pr_url} if pr_url else {}),
+                )
             except AuthExpiredError as exc:
                 return _finish(
                     FastTrackResult(4, branch, attempt, tracked, summary=str(exc)), "paused"
@@ -551,16 +655,13 @@ def run_fast_track_task(
                     reviewer_verdict="approved",
                     auto_merge_status="human-merge-required (fast-track)",
                 )
-                pr_url = ""
-                if tracked:
-                    pr_url = commit_fast_track_pr(
+                if pr_url:
+                    pr_url = push_fast_track_pr(
                         repo_root,
                         branch=branch,
                         title=task_title,
-                        changed_files=tracked,
                         journal_md=journal_md,
                         issue_number=issue_number,
-                        push_and_pr=not local_only,
                     )
                 return _finish(
                     FastTrackResult(

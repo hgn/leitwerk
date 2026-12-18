@@ -1952,7 +1952,14 @@ def test_exit_gate_executes_holdouts_blocks_empty_skipped_defective_and_passes_f
     assert ev["holdout_feedback"][0]["status"] == "passed"
 
 
-def test_bugfix_fail_to_pass_regression_probe_acceptance(demo_project: Path) -> None:
+def test_bugfix_fail_to_pass_regression_probe_acceptance(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path
+) -> None:
+    # The container checks need a real image; the probe is what this test is about.
+    monkeypatch.setattr(
+        "leitwerk.fasttrack.run_local_verify",
+        lambda *_a, **_k: LocalVerifyResult("passed", "stub"),
+    )
     (demo_project / "implementation/calc.py").write_text(
         "def add(a: int, b: int) -> int:\n    return a + b + 1  # bug\n",
         encoding="utf-8",
@@ -2862,7 +2869,12 @@ class FakeGh:
 @pytest.fixture(autouse=True)
 def no_real_gh(monkeypatch: pytest.MonkeyPatch) -> None:
     """Merge gate code must never reach the real GitHub API from the test suite."""
-    for target in ("leitwerk.mergegate._run_gh", "leitwerk.github._run_gh"):
+    for target in (
+        "leitwerk.mergegate._run_gh",
+        "leitwerk.github._run_gh",
+        "leitwerk.reviewresume._run_gh",
+        "leitwerk.cli._run_gh",
+    ):
         monkeypatch.setattr(
             target,
             lambda args, cwd, input_text=None: GhResult(
@@ -7645,6 +7657,8 @@ def test_fast_track_task_keeps_steps_on_early_stop(
 
     class Fitness:
         ok = failure != "fitness"
+        checked_files = 0
+        command_results = ()
 
         def format_feedback(self) -> str:
             return "failed"

@@ -10,7 +10,7 @@ description: >-
 Run Stage 1 and Stage 2 strictly in order. Never skip Stage 1 for clean-looking code.
 
 ## Start Here
-The host prepares a read-only review context. This sandbox has no git and no GitHub access.
+The host prepares a read-only review context. This sandbox has no git, no GitHub access and no `leitwerk` command; never run them and never halt because they are missing.
 1. Read `.review/ticket.md` (issue text) and `.review/changed-files.txt`.
 2. Read `.review/diff.patch`. Review the changed lines and their direct context.
 3. Open other files only when needed to judge a change (a called function, a spec section, a test).
@@ -30,7 +30,7 @@ Do not read the whole tree. Do not review code outside the change.
 ## Stage 2: Code and Test Quality
 1. Verify tests cover normal paths, error paths, and boundaries, carry explicit `REQ-*` tags, and are not tautologies.
 2. Verify code follows `.agents/rules/03-style-and-conventions.md` (target-language naming inside `implementation/`, minimal comments explaining why only, stdlib first, deterministic CLI output).
-3. Verify fresh test, component-test, and lint evidence exists in the PR.
+3. Verify fresh test, component-test, and lint evidence. The block `Deterministic checks Leitwerk ran` in the review prompt is that evidence: Leitwerk ran the checks on this commit outside your sandbox. A failed check is a `blocker`. A check marked skipped or not run has no result and is no finding by itself. Do not ask for more evidence and do not try to run tests yourself.
    *Done when:* all 7 DoD criteria are checked with exact file and line citations for every finding.
 
 ## Guardrails

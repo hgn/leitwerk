@@ -10,6 +10,7 @@ import webbrowser
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Annotated, TypedDict, Unpack
 
@@ -28,6 +29,7 @@ from leitwerk.adapters import (
 )
 from leitwerk.autopilot import check_issue_work_mode, run_autopilot, update_flight_config
 from leitwerk.cache import main_checkout
+from leitwerk.checkevidence import format_check_evidence
 from leitwerk.checkflow import QUALITY_LABEL, CheckError, CheckPauseError, CheckResult, RoleRunner
 from leitwerk.cleanup import remove_finished_worktrees
 from leitwerk.conceptcheck import ensure_concept_check
@@ -46,9 +48,11 @@ from leitwerk.decide import as_findings, load_decision, release
 from leitwerk.decisions import decisions_block, record_decisions
 from leitwerk.fasttrack import (
     AgentStoppedError,
+    FastTrackResult,
     role_error_status,
     role_error_step,
     run_fast_track_task,
+    slugify_task,
 )
 from leitwerk.fitness import run_fitness_checks
 from leitwerk.gates import run_entry_gate, run_exit_gate, run_ticket_gate
@@ -56,6 +60,7 @@ from leitwerk.gitcommit import unsaved_work
 from leitwerk.github import (
     DataError,
     JournalStep,
+    _run_gh,
     commit_and_open_ticket_pr,
     commit_ticket_branch,
     create_slice_issues,
@@ -83,7 +88,7 @@ from leitwerk.implementation import (
 )
 from leitwerk.inlinereview import approve_without_blockers, publish_review
 from leitwerk.journal import append_entry, read_entries
-from leitwerk.localverify import run_local_verify
+from leitwerk.localverify import LocalVerifyResult, run_local_verify
 from leitwerk.loop import StrikeTracker
 from leitwerk.mergegate import (
     ReviewGate,
@@ -174,6 +179,7 @@ from leitwerk.qualitycheck import ensure_quality_check, quality_scope
 from leitwerk.ratchet import evaluate_ratchet, update_ratchet
 from leitwerk.reportcli import report_app, security_app
 from leitwerk.review import review_base, stage_review_context
+from leitwerk.reviewresume import find_review_only_pr
 from leitwerk.running import running_work
 from leitwerk.runtime import (
     build_runtime_plan,
@@ -183,6 +189,7 @@ from leitwerk.runtime import (
     runtime_available,
     update_runtime_config,
 )
+from leitwerk.sandboxnote import sandbox_note
 from leitwerk.scaffold import (
     DEFAULT_LEITWERK_REF,
     DEFAULT_LEITWERK_REPO,
@@ -208,8 +215,20 @@ from leitwerk.testfirst import (
 )
 from leitwerk.validate import validate_git_diff, validate_repo
 from leitwerk.workmode import get_work_mode, set_work_mode
-from leitwerk.worktree import WorktreeError, committed_worktree, review_worktree, ticket_worktree
+from leitwerk.worktree import (
+    WorktreeError,
+    committed_worktree,
+    review_worktree,
+    task_worktree,
+    ticket_worktree,
+)
 
+PLANNER_INPUT_NOTE = (
+    "The text above is the complete ticket: it is the only ticket input and no other copy "
+    "exists in your workspace. When it names no `allowed_paths` or `test_seam` (a defect or "
+    "follow-up issue has none), derive them from the code and tests you can read, and plan "
+    "from there. Missing slice fields are no reason to halt."
+)
 PHASE_AWARE_ROLES = ("reviewer", "implementer", "component-test-author", "holdout-test-author")
 GATE_DECISION_EXIT_CODE = 5
 GATE_DECISION_NEXT_STEP = (
@@ -1588,7 +1607,12 @@ def _run_role_once(
     adapter = get_adapter(model_cfg.adapter)
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
-    full_prompt = f"{skill_hint}{issue_hint}\n\n{prompt}"
+    note = sandbox_note(root, card)
+    full_prompt = (
+        f"{skill_hint}{issue_hint}\n\n{note}\n\n{prompt}"
+        if note
+        else (f"{skill_hint}{issue_hint}\n\n{prompt}")
+    )
     effective_schema = host_schema_path if backend == "unboxed" else container_schema_path
     needs_holdout = any(
         p == "holdout" or p.startswith("holdout/") for p in (*card.mount_ro, *card.mount_rw)
@@ -1856,7 +1880,7 @@ def run(
                     _run_in(
                         work_root,
                         role,
-                        prompt,
+                        f"{prompt}\n\n{format_check_evidence(run_fitness_checks(work_root), None)}",
                         skill,
                         issue,
                         holdout_root,
@@ -1904,7 +1928,8 @@ def _run_in(
     review_branch: str | None = None,
     publish_status: bool = True,
     metrics_root: Path | None = None,
-) -> None:
+) -> dict[str, object] | None:
+    """Run one role in `root`; the payload, or None for a dry run."""
     roles_cfg = load_roles_config(root)
     role_cfg = roles_cfg.roles.get(role)
     budgets = load_budgets_config(root)
@@ -1985,7 +2010,7 @@ def _run_in(
             raise typer.Exit(code=1) from None
         if dry_run:
             typer.echo(f"DRY-RUN: {payload['dry_run_command']}")
-            return
+            return None
         run_status = str(payload.get("status", "ok"))
         summary_short = str(payload.get("summary", ""))[:140]
         changed_note = f"{len(changed)} file(s) updated" if changed else "read-only (0 files)"
@@ -2007,6 +2032,100 @@ def _run_in(
     if role == "reviewer" and issue and run_status == "ok" and not no_github:
         _file_followups(root, issue, payload, review_pr or "")
     typer.echo(json.dumps({"result": payload, "applied_files": changed}, indent=2))
+    return payload
+
+
+def _resume_review(issue: str, *, no_auto_merge: bool, quiet: bool, repo_root: Path | None) -> bool:
+    """Review the open PR of the issue again when only its agent review is missing or failed.
+
+    True when the PR was handled here (the command ends), False when the normal ticket run is
+    needed. No planner, no implementer: the code is done, a quota or auth pause cost only the
+    review.
+    """
+    root = _root(repo_root)
+    try:
+        pr = find_review_only_pr(root, issue)
+    except (RuntimeError, ValueError, OSError) as exc:
+        typer.echo(f"WARNING: could not look for an open pull request of #{issue}: {exc}", err=True)
+        return False
+    if pr is None:
+        return False
+    try:
+        gh_issue = fetch_issue(root, issue)
+    except (RuntimeError, ValueError, OSError) as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    phase = _implementation_phase(root)
+    ProgressReporter(enabled=not quiet).banner(
+        f"Issue #{issue}: {gh_issue.title}",
+        goal=f"PR #{pr.number} is complete and only its agent review is missing: review "
+        f"{pr.head_sha[:12]} again. No planner and no implementer run.",
+        runtime=load_budgets_config(root).container.runtime,
+        phase=phase,
+        model_profile=active_profile_name(factory_state_dir(root)),
+    )
+    verify_cfg = load_budgets_config(root).local_verify
+    try:
+        with review_worktree(root, pr.branch, pr.head_sha) as work_root:
+            verify = (
+                run_local_verify(
+                    work_root,
+                    max_fix_rounds=0,
+                    timeout_minutes=verify_cfg.timeout_minutes,
+                    request_fix=lambda *_args: None,
+                    checkout=partial(
+                        committed_worktree, root, pr.head_sha, prefix="leitwerk-verify-"
+                    ),
+                )
+                if verify_cfg.enabled
+                else None
+            )
+            prompt = (
+                f"Review the changes of PR #{pr.number} for:\n\n"
+                f"GitHub issue #{gh_issue.number}: {gh_issue.title}\n\n{gh_issue.body}\n\n"
+                "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and "
+                f"DoD.\n\n{format_check_evidence(run_fitness_checks(work_root), verify)}"
+            )
+            payload = _run_in(
+                work_root,
+                "reviewer",
+                prompt,
+                "review-pr",
+                issue,
+                None,
+                False,
+                False,
+                quiet,
+                review_pr=pr.url,
+                review_branch=pr.branch,
+                metrics_root=root,
+            )
+    except WorktreeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if payload is None or payload.get("status") != "ok":
+        typer.echo(
+            f"STOPPED: the review of PR #{pr.number} did not approve. Its findings are on the PR.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    set_issue_status(root, issue, "status:in-review")
+    if "gate:halt" in gh_issue.labels:
+        _run_gh(["issue", "edit", issue, "--remove-label", "gate:halt"], cwd=root)
+    if no_auto_merge:
+        typer.echo(
+            f"OK: issue #{issue} approved on review only (awaiting human merge of {pr.url})."
+        )
+        return True
+    auto_ok, auto_detail = enable_pr_auto_merge(root, pr.url)
+    if not auto_ok:
+        typer.echo(
+            f"ERROR: issue #{issue} approved, but GitHub auto-merge failed: {auto_detail}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    typer.echo(f"OK: issue #{issue} approved on review only (auto-merge enabled).")
+    return True
 
 
 @app.command()
@@ -2033,6 +2152,8 @@ def ticket(
     if not dry_run and not no_github:
         _check_owner(_root(repo_root), issue)
         _tidy_worktrees(_root(repo_root))
+        if _resume_review(issue, no_auto_merge=no_auto_merge, quiet=quiet, repo_root=repo_root):
+            return
     _run_ticket(
         issue,
         dry_run=dry_run,
@@ -2378,7 +2499,7 @@ def _ticket_steps(
                     root,
                     "planner",
                     "Research codebase and produce a minimal test-first plan for:\n\n"
-                    f"{issue_context}",
+                    f"{issue_context}\n\n{PLANNER_INPUT_NOTE}",
                     skill="plan-ticket",
                     issue=issue,
                     dry_run=dry_run,
@@ -2741,6 +2862,7 @@ def _ticket_steps(
             raise typer.Exit(code=2)
 
         verify_cfg = budgets_cfg.local_verify
+        verify_result: LocalVerifyResult | None = None
         if verify_cfg.enabled or not no_github:
             prog.step = "commit"
             # The pass bookkeeping merges with the code: the phase cannot change while a ticket
@@ -2840,6 +2962,7 @@ def _ticket_steps(
                 ),
             )
             verify_note = verify.detail
+            verify_result = verify
             tracked_files = sorted(all_changed)
             if verify.status in {"failed", "error"}:
                 prog.verify_infrastructure_error = verify.status == "error"
@@ -2934,7 +3057,7 @@ def _ticket_steps(
         rev_prompt = (
             f"Review changes ({files_hint}) for:\n\n{issue_context}\n\n"
             "Verify strictly against this ticket's REQ-IDs, acceptance criteria, specs, and DoD."
-            f"\n\n{phase_prompt}"
+            f"\n\n{format_check_evidence(fit_report, verify_result)}\n\n{phase_prompt}"
         )
         if not no_github:
             rev_prompt = _with_decisions(root, issue, rev_prompt)
@@ -3444,6 +3567,14 @@ def fitness(
         raise typer.Exit(code=1)
 
 
+class TaskStoppedError(Exception):
+    """A fast-track task ended without approval; carries its result out of the worktree."""
+
+    def __init__(self, result: FastTrackResult) -> None:
+        super().__init__(result.summary)
+        self.result = result
+
+
 @app.command()
 def task(
     prompt: Annotated[
@@ -3502,7 +3633,11 @@ def task(
         )
 
     def _exec(
-        r: Path, role: str, role_prompt: str, issue_nr: str | None
+        r: Path,
+        role: str,
+        role_prompt: str,
+        issue_nr: str | None,
+        review_pr: str | None = None,
     ) -> tuple[dict[str, object], list[str], UsageMetrics]:
         cfg = roles_cfg.roles.get(role)
         tag = str(cfg.spec) if cfg else "unknown"
@@ -3514,7 +3649,15 @@ def task(
         if role in PHASE_AWARE_ROLES:
             role_prompt = f"{role_prompt}\n\n{reviewer_phase_prompt(phase)}"
         with progress.step(f"{role} [{tag}]", goal=goal) as step_ui:
-            payload, changed_files, usage = _execute_role(r, role, role_prompt, issue=issue_nr)
+            payload, changed_files, usage = _execute_role(
+                r,
+                role,
+                role_prompt,
+                issue=issue_nr,
+                review_pr=review_pr,
+                # Without a pull request there is no status to set.
+                no_github=review_pr is None,
+            )
             st = str(payload.get("status", "ok"))
             summary_line = str(payload.get("summary", ""))[:140]
             if st in {"ok", "approved"}:
@@ -3523,18 +3666,33 @@ def task(
                 step_ui.warn(f"{st}: {summary_line}", usage=usage.format_compact())
             return payload, changed_files, usage
 
+    task_id = issue or slugify_task(prompt or "")
     try:
-        res = run_fast_track_task(
-            root,
-            prompt=prompt,
-            issue_number=issue,
-            execute_role_fn=_exec,
-            bugfix=bugfix,
-            local_only=local_only,
-            dry_run=dry_run,
-            max_files_override=max_files,
-            max_lines_override=max_lines,
-        )
+        # A task never edits the checkout it was started in: it gets its own worktree on
+        # origin/main, like a ticket. Dry runs and missing input need none.
+        with (
+            nullcontext(root)
+            if dry_run or not (issue or prompt)
+            else task_worktree(root, task_id) as work_root
+        ):
+            res = run_fast_track_task(
+                work_root,
+                prompt=prompt,
+                issue_number=issue,
+                execute_role_fn=_exec,
+                bugfix=bugfix,
+                local_only=local_only,
+                dry_run=dry_run,
+                max_files_override=max_files,
+                max_lines_override=max_lines,
+            )
+            if res.exit_code != 0:
+                raise TaskStoppedError(res)  # keeps the worktree and the work in it
+    except TaskStoppedError as stopped:
+        res = stopped.result
+    except WorktreeError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=2) from None
     except (ValueError, RuntimeError) as exc:
         typer.echo(f"ERROR: {exc}", err=True)
         raise typer.Exit(code=2) from None
