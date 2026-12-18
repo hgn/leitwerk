@@ -121,6 +121,33 @@ def test_check_evidence_states_each_outcome() -> None:
     assert "skipped, no commands. No result exists" in skipped
 
 
+def test_check_evidence_leaves_out_host_command_checks() -> None:
+    report = FitnessReport(checked_files=2, command_results=[("hostcmd", 1)])
+    text = format_check_evidence(report, None)
+    assert "hostcmd" not in text
+    assert "Project checks (setup, lint, build, unit and component tests): not run." in text
+
+
+def test_review_evidence_scan_never_runs_project_commands(
+    monkeypatch: pytest.MonkeyPatch, demo_project: Path, tmp_path: Path
+) -> None:
+    calls: list[bool] = []
+
+    def fake_fitness(_root: Path, *, run_commands: bool = True) -> FitnessReport:
+        calls.append(run_commands)
+        return FitnessReport(checked_files=1, command_results=[("hostcmd", 1)])
+
+    monkeypatch.setattr("leitwerk.cli.run_fitness_checks", fake_fitness)
+    seen = _resume_setup(monkeypatch, tmp_path, "ok")
+    res = CliRunner().invoke(
+        cli_app, ["ticket", "--issue", "235", "--repo-root", str(demo_project)]
+    )
+    assert res.exit_code == 0, res.output
+    assert calls == [False]
+    assert "hostcmd" not in seen["prompts"][0]
+    assert "passed, stub" in seen["prompts"][0]
+
+
 # Review-only resume
 
 
