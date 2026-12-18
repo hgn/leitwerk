@@ -364,6 +364,8 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
     assert "| \u2705 | **Deterministic architectural fitness functions** |" in readme
     assert "Flight Levels and Autopilot" in readme
     assert "Containerfile.toolchain" in readme
+    assert "doc/commands.md" in readme
+    assert (LEITWERK_ROOT / "doc/commands.md").is_file()
     for img in (
         "assets/repo-and-isolation.png",
         "assets/roles-and-loops.png",
@@ -372,6 +374,7 @@ def test_leitwerk_readme_and_assets_integrity() -> None:
         "assets/pr-run-summary.png",
         "assets/leitwerk-phases.svg",
         "assets/leitwerk-project-phases.svg",
+        "assets/leitwerk-commands.svg",
     ):
         assert (LEITWERK_ROOT / img).is_file(), f"Missing image {img}"
         assert img in readme

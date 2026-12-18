@@ -31,6 +31,14 @@ The project phases `concept`, `develop` and `maintain` replace `pilot` and `main
 
 ![Project phases concept, develop and maintain: moving down is free, moving up needs the concept check and the quality check](assets/leitwerk-project-phases.svg)
 
+### Commands
+
+Every command, grouped by what you do and sorted from daily to rare, is in the
+[command reference](doc/commands.md): a normal day, one table per group, the settings of a
+checkout, the exit codes and the renamed commands.
+
+![Command map: look, shape the idea, fix the contract, build and release, plus settings, setup and CI only commands](assets/leitwerk-commands.svg)
+
 ---
 
 ## 1. Getting Started: Two Entry Paths
