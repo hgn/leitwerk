@@ -24,6 +24,7 @@ SPECS = [
     "openai:gpt-6.2-astra@high/codex",
     "google:gemini-4-hydrogen@medium/agy",
     "google:gemini-4-neon@none/agy",
+    "google:gemini-helium@medium/agy",
 ]
 
 
@@ -46,6 +47,8 @@ def test_aliases_are_rejected_with_the_allowed_form(alias: str) -> None:
         "openai:gpt-6.2-sol@max/codex",  # codex stops at xhigh
         "anthropic:claude-opus-5-5@huge/claude",
         "google:gemini-4-hydrogen-medium@medium/agy",  # suffix belongs after @
+        "google:gemini-helium-medium@medium/agy",  # suffix belongs after @
+        "google:gemini-pro@medium/agy",  # unversioned and not a known vendor ID
         "openai:claude-opus-5-5@high/codex",  # model of another maker
         "anthropic:claude-opus-5-5@high/gemini",  # unknown harness
         "claude-opus-5-5",
