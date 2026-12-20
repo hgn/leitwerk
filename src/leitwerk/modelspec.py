@@ -31,6 +31,8 @@ MODEL_ALIASES = {
     "sonnet": "claude-sonnet-5-5",
     "haiku": "claude-haiku-5-5",
 }
+# Vendor model IDs that carry no version number, published as is by the vendor.
+UNVERSIONED_MODEL_IDS = frozenset({"gemini-helium"})
 _MODEL_PREFIX_MAKER = {"claude-": "anthropic", "gpt-": "openai", "gemini-": "google"}
 _ALL_EFFORTS = tuple(dict.fromkeys(e for levels in EFFORTS.values() for e in levels))
 _MODEL_ID = re.compile(r"^[a-z][a-z0-9.]*(-[a-z0-9.]+)+$")
@@ -74,7 +76,8 @@ def validate_parts(maker: str, model: str, effort: str, harness: str) -> None:
             f"model {model!r} is an alias. Use the exact versioned vendor model ID, for example "
             f"{MODEL_ALIASES[model]!r} (form: {FORM})."
         )
-    if not _MODEL_ID.match(model) or not any(c.isdigit() for c in model):
+    versioned = any(c.isdigit() for c in model) or model in UNVERSIONED_MODEL_IDS
+    if not _MODEL_ID.match(model) or not versioned:
         raise ModelSpecError(
             f"model {model!r} is not a versioned vendor model ID such as 'claude-opus-5-5' "
             f"(form: {FORM})."
