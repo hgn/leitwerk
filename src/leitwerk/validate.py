@@ -473,4 +473,46 @@ def validate_git_diff(repo_root: Path, role: str, base: str, head: str) -> list[
     if proc.returncode != 0:
         return [f"git diff failed: {proc.stderr.strip()}"]
     changed = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if role == "implementer":
+        return _validate_ticket_commits(repo_root, base, head, changed)
     return validate_changed_paths(repo_root, role, changed)
+
+
+def _validate_ticket_commits(
+    repo_root: Path, base: str, head: str, changed: list[str]
+) -> list[str]:
+    """A ticket PR carries implementer commits and the blind component-test-author commits.
+
+    Each commit must stay inside one of the two roles' paths, so test and code never mix.
+    """
+    cards = load_role_cards(repo_root)
+    author = cards.get("component-test-author")
+    if author is None or not author.mount_rw:
+        return validate_changed_paths(repo_root, "implementer", changed)
+    log = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "log",
+            "--no-merges",
+            "--name-only",
+            "--format=%x00%H",
+            f"{base}..{head}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if log.returncode != 0:
+        return [f"git log failed: {log.stderr.strip()}"]
+    violations: list[str] = []
+    for chunk in log.stdout.split("\0")[1:]:
+        sha, *files = [line.strip() for line in chunk.splitlines() if line.strip()]
+        if files and all(is_path_allowed_for_role(f, author.mount_rw) for f in files):
+            continue
+        violations.extend(
+            f"{item} in commit {sha[:12]}"
+            for item in validate_changed_paths(repo_root, "implementer", files)
+        )
+    return violations
