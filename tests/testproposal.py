@@ -976,3 +976,46 @@ def test_triage_accounts_for_started_failures(
         )
         assert step.usage_available == (failure == "stopped")
         assert step.input_tokens == (42 if failure == "stopped" else 0)
+
+
+def test_accept_changes_only_the_lines_of_new_and_changed_hlrs(tmp_path: Path) -> None:
+    from leitwerk.proposal import ChangePackage, _hlr_text
+
+    path = tmp_path / "hlr.yaml"
+    before = (
+        "# Maintained by humans.\n\n"
+        "hlr:\n"
+        "  - id: HLR-0001\n"
+        "    title: Keep\n"
+        "    statement: >-\n"
+        "      A wrapped statement\n"
+        "      that stays as it is.\n"
+        "\n"
+        "  - id: HLR-0002\n"
+        "    title: Change\n"
+        "    statement: Old words.\n"
+        "\n"
+        "non_goals:\n"
+        "  - No server, a long line that nobody wraps, whatever width the dumper would use.\n"
+    )
+    path.write_text(before, encoding="utf-8")
+    pkg = ChangePackage.model_validate(
+        package(
+            proposal=7,
+            route="shape",
+            touches={"hlr": {"add": ["New"], "change": ["HLR-0002"]}},
+            hlr_drafts=[
+                {"id": "HLR-0002", "title": "Change", "statement": "New words."},
+                {"id": None, "title": "New", "statement": "A user can: " + "act, " * 40 + "end."},
+            ],
+            non_goals=["No sync"],
+        )
+    )
+    after = _hlr_text(path, pkg)
+    removed = [line for line in before.splitlines() if line not in after.splitlines()]
+    assert removed == ["    statement: Old words."]
+    data = yaml.safe_load(after)
+    assert [h["id"] for h in data["hlr"]] == ["HLR-0001", "HLR-0002", "HLR-0003"]
+    assert data["hlr"][1]["statement"] == "New words."
+    assert data["hlr"][2]["source"] == ["PROP-7"]
+    assert data["non_goals"][-1] == "No sync"
