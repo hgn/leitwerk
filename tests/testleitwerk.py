@@ -2550,6 +2550,18 @@ def test_claude_usage_records_cache_fields() -> None:
     assert usage.format_compact() == "246in/120000cached/900out $0.5000"
 
 
+def test_agy_envelope_without_structured_output_uses_response() -> None:
+    envelope = {
+        "conversation_id": "c",
+        "status": "SUCCESS",
+        "response": 'Audit done.\n{"role": "spec-auditor", "status": "ok", "summary": "fine"}\n',
+        "usage": {"input_tokens": 10, "output_tokens": 5},
+    }
+    result = get_adapter("agy").parse_output("spec-auditor", json.dumps(envelope))
+    assert result.status == "ok"
+    assert result.summary == "fine"
+
+
 def test_codex_usage_splits_cached_from_uncached_input() -> None:
     message = json.dumps({"role": "reviewer", "status": "ok", "summary": "fine"})
     events = [

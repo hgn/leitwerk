@@ -289,6 +289,9 @@ def _extract_payload_and_usage(raw_stdout: str) -> tuple[dict[str, Any], UsageMe
         return dict(parsed["result"]), usage
     if isinstance(parsed.get("result"), str) and parsed["result"].strip():
         return _parse_json_object_text(parsed["result"]), usage
+    # agy sometimes drops structured_output after long tool runs; the answer is in response.
+    if isinstance(parsed.get("response"), str) and parsed["response"].strip():
+        return _parse_json_object_text(parsed["response"]), usage
     return parsed, usage
 
 
