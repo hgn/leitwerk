@@ -221,16 +221,29 @@ def _hlr_text(path: Path, package: ChangePackage) -> str:
     taken = [item.id for item in current.hlr]
     entries = [item.model_dump(exclude_defaults=True) for item in current.hlr]
     number = _next_hlr_number(taken)
+    hlr_touch = package.touches.get("hlr")
+    changed = set(hlr_touch.change) if hlr_touch else set()
+    origin = f"PROP-{package.proposal}"
     for draft in package.hlr_drafts:
         if draft.id is None:
             draft_id = f"HLR-{number:04d}"
             number += 1
         else:
             draft_id = draft.id
+        if draft_id in taken and draft_id in changed:
+            # A declared change rewrites the wording of the existing HLR and keeps its sources.
+            entry = entries[taken.index(draft_id)]
+            old_source = list(entry.get("source", []))
+            entry["title"] = draft.title
+            entry["statement"] = draft.statement
+            entry["source"] = [
+                *old_source,
+                *(s for s in [*draft.source, origin] if s not in old_source),
+            ]
+            continue
         if draft_id in taken:
             raise ProposalError(f"{draft_id} of the draft already exists in specs/hlr.yaml")
         taken.append(draft_id)
-        origin = f"PROP-{package.proposal}"
         source = [*draft.source, *([] if origin in draft.source else [origin])]
         entries.append(
             {"id": draft_id, "title": draft.title, "statement": draft.statement, "source": source}
