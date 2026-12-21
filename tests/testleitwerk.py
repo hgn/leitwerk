@@ -3188,7 +3188,7 @@ def test_review_status_show_and_mode_validation(
 def test_review_status_skip_unreviewed_for_docs_only_pr(
     pr_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake = FakeGh(pr_repo)
+    fake = CarryGh(pr_repo, {})
     monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
     base = _head(pr_repo)
     docs = _commit_file(pr_repo, "notes/readme.txt")
@@ -3208,6 +3208,20 @@ def test_review_status_skip_unreviewed_for_docs_only_pr(
     assert fake.statuses() == []
 
 
+def test_skip_unreviewed_keeps_an_agent_review_that_refused_the_commit(
+    pr_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = _head(pr_repo)
+    docs = _commit_file(pr_repo, "notes/readme.txt")
+    fake = CarryGh(pr_repo, {docs: "failure"})
+    fake.description = "Agent review halted (anthropic:x@medium/claude, phase develop)"
+    monkeypatch.setattr("leitwerk.mergegate._run_gh", fake)
+    args = ["review-status", "--skip-unreviewed", "--base", base, "--head", docs]
+    res = CliRunner().invoke(cli_app, [*args, "--repo-root", str(pr_repo)])
+    assert res.stdout.strip() == "refused"
+    assert fake.statuses() == []
+
+
 class CarryGh(FakeGh):
     """FakeGh that serves a PR commit list and per-commit leitwerk/review states."""
 
@@ -3215,6 +3229,7 @@ class CarryGh(FakeGh):
         super().__init__(repo)
         self.states = states
         self.commits: list[str] = []
+        self.description = ""
 
     def __call__(self, args: list[str], cwd: Path, *, input_text: str | None = None) -> GhResult:
         if args[0] == "api" and any(a.endswith("/commits") for a in args):
@@ -3224,7 +3239,8 @@ class CarryGh(FakeGh):
             self.calls.append(args)
             sha = args[-1].split("/")[-2]
             state = self.states.get(sha)
-            statuses = [{"context": "leitwerk/review", "state": state}] if state else []
+            entry = {"context": "leitwerk/review", "state": state, "description": self.description}
+            statuses = [entry] if state else []
             return GhResult(ok=True, stdout=json.dumps({"statuses": statuses}), stderr="")
         return super().__call__(args, cwd, input_text=input_text)
 

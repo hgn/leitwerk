@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
-from collections.abc import Iterable
+import textwrap
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from pydantic import Field, ValidationError
 
 from leitwerk.gitcommit import git_commit, off_hours_enabled
 from leitwerk.github import IssueThread
-from leitwerk.models import HlrFile, StrictModel
+from leitwerk.models import HighLevelRequirement, HlrFile, StrictModel
 
 PACKAGE_MARKER = "# leitwerk:change-package"
 _PACKAGE_RE = re.compile(r"```yaml\n" + re.escape(PACKAGE_MARKER) + r"\n(.*?)```", re.DOTALL)
@@ -213,8 +214,92 @@ def _next_hlr_number(existing: list[str]) -> int:
     return max(numbers, default=0) + 1
 
 
+def _scalar(text: str) -> str:
+    """One plain or quoted YAML scalar on a single line."""
+    dumped = yaml.safe_dump(text, allow_unicode=True, width=10**6)
+    return dumped.removesuffix("...\n").strip()
+
+
+def _render_hlr(entry: Mapping[str, Any], pad: str) -> list[str]:
+    lines = [f"{pad}- id: {entry['id']}", f"{pad}  title: {_scalar(entry['title'])}"]
+    lines.append(f"{pad}  statement: >-")
+    lines += textwrap.wrap(
+        entry["statement"],
+        width=80,
+        initial_indent=f"{pad}    ",
+        subsequent_indent=f"{pad}    ",
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    if entry.get("source"):
+        lines.append(f"{pad}  source:")
+        lines += [f"{pad}    - {_scalar(item)}" for item in entry["source"]]
+    return lines
+
+
+def _edit_in_place(
+    raw: str,
+    old: Sequence[HighLevelRequirement],
+    entries: Sequence[Mapping[str, Any]],
+    old_goals: Sequence[str],
+    goals: Sequence[str],
+) -> str | None:
+    """Change only the lines of new or changed entries, so that the diff shows the contract
+    change and nothing else. None when the layout is not a plain block list; the caller also
+    compares the parsed result and falls back to a full dump."""
+    root = yaml.compose(raw, Loader=yaml.SafeLoader)
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    lists = {key.value: node for key, node in root.value if isinstance(node, yaml.SequenceNode)}
+    lines = raw.splitlines()
+
+    def span(node: yaml.Node) -> tuple[int, int]:
+        end = node.end_mark.line
+        # A plain scalar ends inside its last line, a block ends where the next token starts.
+        if end < len(lines) and lines[end][: node.end_mark.column].strip():
+            end += 1
+        while end > node.start_mark.line + 1 and (
+            not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")
+        ):
+            end -= 1
+        return node.start_mark.line, end
+
+    edits: list[tuple[int, int, list[str]]] = []
+    hlrs = lists.get("hlr")
+    if hlrs is None or hlrs.flow_style or not hlrs.value or len(hlrs.value) != len(old):
+        return None
+    first = lines[hlrs.value[0].start_mark.line]
+    pad = first[: len(first) - len(first.lstrip())]
+    spans = [span(node) for node in hlrs.value]
+    for item, entry, (start, end) in zip(old, entries, spans, strict=False):
+        if item.model_dump(exclude_defaults=True) != entry:
+            edits.append((start, end, _render_hlr(entry, pad)))
+    added: list[str] = []
+    for entry in entries[len(old) :]:
+        added += ["", *_render_hlr(entry, pad)]
+    edits.append((spans[-1][1], spans[-1][1], added))
+
+    new_goals = goals[len(old_goals) :]
+    if new_goals:
+        node = lists.get("non_goals")
+        if node is None or node.flow_style or not node.value:
+            if "non_goals" in {key.value for key, _ in root.value}:
+                return None
+            edits.append(
+                (len(lines), len(lines), ["", "non_goals:", *(f"  - {_scalar(g)}" for g in goals)])
+            )
+        else:
+            line = lines[node.value[0].start_mark.line]
+            goal_pad = line[: len(line) - len(line.lstrip())]
+            end = span(node.value[-1])[1]
+            edits.append((end, end, [f"{goal_pad}- {_scalar(g)}" for g in new_goals]))
+    for start, end, text in sorted(edits, key=lambda edit: edit[0], reverse=True):
+        lines[start:end] = text
+    return "\n".join(lines) + "\n"
+
+
 def _hlr_text(path: Path, package: ChangePackage) -> str:
-    """specs/hlr.yaml with the accepted drafts appended; leading comments stay."""
+    """specs/hlr.yaml with the accepted drafts; the lines of all other entries stay as they are."""
     raw = path.read_text(encoding="utf-8")
     header = "".join(line + "\n" for line in raw.splitlines() if line.startswith("#"))
     current = HlrFile.model_validate(yaml.safe_load(raw) or {})
@@ -253,6 +338,9 @@ def _hlr_text(path: Path, package: ChangePackage) -> str:
     if non_goals:
         body["non_goals"] = non_goals
     HlrFile.model_validate(body)
+    kept = _edit_in_place(raw, current.hlr, entries, current.non_goals, non_goals)
+    if kept is not None and yaml.safe_load(kept) == body:
+        return kept
     dumped = yaml.safe_dump(body, sort_keys=False, allow_unicode=True, width=100)
     return header + dumped
 

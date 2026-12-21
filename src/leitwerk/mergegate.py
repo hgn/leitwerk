@@ -213,6 +213,10 @@ def mark_review_not_required(root: Path, base: str, head: str) -> str:
     changed = [line for line in diff.splitlines() if line]
     if review_required(root, changed):
         return "required"
+    # An agent reviewed this commit anyway and refused it: that verdict outranks the exemption.
+    current = _review_state(root, head)
+    if current is not None and current[0] == "failure" and current[1].startswith("Agent review"):
+        return "refused"
     res = set_commit_status(root, head, "success", NO_REVIEW_NEEDED)
     if not res.ok:
         msg = f"could not set {REVIEW_CONTEXT}: {res.stderr.strip()}"
