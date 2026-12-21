@@ -17,6 +17,8 @@ from typing import Annotated, TypedDict, Unpack
 import typer
 
 from leitwerk.adapters import (
+    BASE_RESULT_SCHEMA,
+    BASE_SCHEMA_ADAPTERS,
     AuthExpiredError,
     InvocationSpec,
     QuotaExceededError,
@@ -1610,6 +1612,9 @@ def _run_role_once(
 
     model_cfg = roles_cfg.roles[role]
     adapter = get_adapter(model_cfg.adapter)
+    if schema_json is None and model_cfg.adapter in BASE_SCHEMA_ADAPTERS:
+        # Without exactly one skill schema the model guessed the envelope ("done", no summary).
+        schema_json = json.dumps(BASE_RESULT_SCHEMA, separators=(",", ":"))
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
     note = sandbox_note(root, card)
