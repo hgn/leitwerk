@@ -374,7 +374,7 @@ In this example, `google:gemini-4-neon@medium/agy` plans,
 Use `leitwerk model-profile --none` to clear the local choice.
 
 **Model spec.** One string names a model everywhere: `maker:model@effort/harness`, for example
-`anthropic:claude-opus-5-5@high/claude`, `openai:gpt-6.2-astra@high/codex` or
+`anthropic:claude-opus-5-6@high/claude`, `openai:gpt-6.2-astra@high/codex` or
 `google:gemini-4-hydrogen@medium/agy`. The maker is the vendor (`anthropic`, `openai`,
 `google`). The model is the exact versioned vendor model ID; aliases such as `opus` are rejected.
 The harness is the CLI that runs it (`claude`, `codex`, `agy`) and the effort is checked per

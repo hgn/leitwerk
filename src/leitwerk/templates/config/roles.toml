@@ -1,8 +1,8 @@
 # Model assignment per role, one spec per role:
-# maker:model@effort/harness, for example anthropic:claude-sonnet-5-5@high/claude.
+# maker:model@effort/harness, for example anthropic:claude-sonnet-5-6@high/claude.
 # Zero Codex models. Combines Google Gemini 4 (agy, with hydrogen as the fast
 # low-cost workhorse and neon for spec/planning) with Claude Code CLI
-# (claude-sonnet-5-5, budget-friendly for the 20 EUR Pro plan) for independent
+# (claude-sonnet-5-6, budget-friendly for the 20 EUR Pro plan) for independent
 # second-model verification and blind test authoring.
 # Author and verifier of a pair in [independence] must run different models.
 
@@ -20,7 +20,7 @@ spec = "google:gemini-4-neon@xhigh/agy"
 timeout_seconds = 600
 
 [roles.spec-auditor]
-spec = "anthropic:claude-sonnet-5-5@high/claude"
+spec = "anthropic:claude-sonnet-5-6@high/claude"
 timeout_seconds = 600
 
 [roles.ticket-slicer]
@@ -36,23 +36,23 @@ spec = "google:gemini-4-hydrogen@high/agy"
 timeout_seconds = 900
 
 [roles.reviewer]
-spec = "anthropic:claude-sonnet-5-5@medium/claude"
+spec = "anthropic:claude-sonnet-5-6@medium/claude"
 timeout_seconds = 900
 
 [roles.component-test-author]
-spec = "anthropic:claude-sonnet-5-5@high/claude"
+spec = "anthropic:claude-sonnet-5-6@high/claude"
 timeout_seconds = 600
 
 [roles.holdout-test-author]
-spec = "anthropic:claude-sonnet-5-5@high/claude"
+spec = "anthropic:claude-sonnet-5-6@high/claude"
 timeout_seconds = 600
 
 [roles.defect-analyst]
-spec = "anthropic:claude-sonnet-5-5@medium/claude"
+spec = "anthropic:claude-sonnet-5-6@medium/claude"
 timeout_seconds = 450
 
 [roles.role-auditor]
-spec = "anthropic:claude-sonnet-5-5@medium/claude"
+spec = "anthropic:claude-sonnet-5-6@medium/claude"
 timeout_seconds = 600
 
 [roles.exploratory-qa]
@@ -64,7 +64,7 @@ spec = "google:gemini-4-neon@xhigh/agy"
 timeout_seconds = 600
 
 [roles.discovery-auditor]
-spec = "anthropic:claude-sonnet-5-5@high/claude"
+spec = "anthropic:claude-sonnet-5-6@high/claude"
 timeout_seconds = 600
 
 [roles.researcher]

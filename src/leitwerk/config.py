@@ -203,7 +203,7 @@ def remove_family_keys(repo_root: Path) -> bool:
 
 DISCOVERY_ROLES = (
     '\n[roles.discoverer]\nspec = "google:gemini-4-neon@xhigh/agy"\ntimeout_seconds = 600\n'
-    '\n[roles.discovery-auditor]\nspec = "anthropic:claude-sonnet-5-5@high/claude"\n'
+    '\n[roles.discovery-auditor]\nspec = "anthropic:claude-sonnet-5-6@high/claude"\n'
     "timeout_seconds = 600\n"
 )
 _PAIRS_END = re.compile(r"(distinct_pairs\s*=\s*\[.*?)(\n\])", flags=re.S)

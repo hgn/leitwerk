@@ -725,7 +725,7 @@ def test_package_command_recomputes_route_and_overlaps(
     ("spec", "binary"),
     [
         ("google:gemini-4-neon@xhigh/agy", "agy"),
-        ("anthropic:claude-opus-5-5@high/claude", "claude"),
+        ("anthropic:claude-opus-5-6@high/claude", "claude"),
         ("openai:gpt-6.2-astra@high/codex", "codex"),
     ],
 )

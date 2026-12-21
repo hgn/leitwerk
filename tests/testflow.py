@@ -34,7 +34,7 @@ def _step(
     return StepMetric(
         role,
         adapter,
-        "claude-sonnet-5-5" if adapter == "claude" else "gpt-6.2-sol",
+        "claude-sonnet-5-6" if adapter == "claude" else "gpt-6.2-sol",
         status,
         seconds,
         1000,
@@ -90,9 +90,9 @@ ROLES = tuple(
     RoleInfo(name, adapter, model, ("a-skill",))
     for name, adapter, model in (
         ("planner", "codex", "gpt-6.2-sol"),
-        ("implementer", "claude", "claude-sonnet-5-5"),
+        ("implementer", "claude", "claude-sonnet-5-6"),
         ("reviewer", "codex", "gpt-6.2-sol"),
-        ("exploratory-qa", "claude", "claude-sonnet-5-5"),
+        ("exploratory-qa", "claude", "claude-sonnet-5-6"),
     )
 )
 
@@ -326,7 +326,7 @@ def test_box_colour_follows_the_task_not_the_models() -> None:
     assert stroke("reviewer") == TASK_STYLE["verify"][0]
     assert stroke("planner") == TASK_STYLE["plan"][0]
     assert stroke("exploratory-qa") == TASK_STYLE["support"][0]
-    assert "ran anthropic:claude-sonnet-5-5@?/claude 3, openai:gpt-6.2-sol@?/codex 1" in svg
+    assert "ran anthropic:claude-sonnet-5-6@?/claude 3, openai:gpt-6.2-sol@?/codex 1" in svg
     assert "anthropic" not in legend() and "openai" not in legend()
 
 
