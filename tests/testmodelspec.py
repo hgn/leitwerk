@@ -20,7 +20,7 @@ from leitwerk.metrics import TicketRunMetric
 from leitwerk.modelprofile import load_profiles, profile_entries
 
 SPECS = [
-    "anthropic:claude-opus-5-5@high/claude",
+    "anthropic:claude-opus-5-6@high/claude",
     "openai:gpt-6.2-astra@high/codex",
     "google:gemini-4-hydrogen@medium/agy",
     "google:gemini-4-neon@none/agy",
@@ -43,15 +43,15 @@ def test_aliases_are_rejected_with_the_allowed_form(alias: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "anthropic:claude-opus-5-5@none/claude",  # none is agy only
+        "anthropic:claude-opus-5-6@none/claude",  # none is agy only
         "openai:gpt-6.2-sol@max/codex",  # codex stops at xhigh
-        "anthropic:claude-opus-5-5@huge/claude",
+        "anthropic:claude-opus-5-6@huge/claude",
         "google:gemini-4-hydrogen-medium@medium/agy",  # suffix belongs after @
         "google:gemini-helium-medium@medium/agy",  # suffix belongs after @
         "google:gemini-pro@medium/agy",  # unversioned and not a known vendor ID
-        "openai:claude-opus-5-5@high/codex",  # model of another maker
-        "anthropic:claude-opus-5-5@high/gemini",  # unknown harness
-        "claude-opus-5-5",
+        "openai:claude-opus-5-6@high/codex",  # model of another maker
+        "anthropic:claude-opus-5-6@high/gemini",  # unknown harness
+        "claude-opus-5-6",
     ],
 )
 def test_bad_specs_are_rejected(text: str) -> None:
@@ -83,7 +83,7 @@ def test_template_profiles_are_all_specs_and_valid(demo_project: Path) -> None: 
 def test_old_inline_tables_still_load_and_migrate(demo_project: Path) -> None:  # noqa: F811
     path = demo_project / ".leitwerk/config/model-profiles.toml"
     text = path.read_text(encoding="utf-8")
-    row = 'implementer = "anthropic:claude-sonnet-5-5@high/claude"'
+    row = 'implementer = "anthropic:claude-sonnet-5-6@high/claude"'
     assert row in text
     path.write_text(
         text.replace(
@@ -93,7 +93,7 @@ def test_old_inline_tables_still_load_and_migrate(demo_project: Path) -> None:  
     )
     local = demo_project / ".leitwerk/local.toml"
     local.write_text('model_profile = "claude-heavy"\n', encoding="utf-8")
-    assert load_roles_config(demo_project).roles["implementer"].model == "claude-sonnet-5-5"
+    assert load_roles_config(demo_project).roles["implementer"].model == "claude-sonnet-5-6"
     res = CliRunner().invoke(
         cli_app, ["model-profile", "--migrate", "--repo-root", str(demo_project)]
     )
@@ -130,17 +130,17 @@ def test_old_metric_record_is_mapped_at_read_time() -> None:
     }
     record = TicketRunMetric.from_dict(old)
     assert [s.spec for s in record.steps] == [
-        "anthropic:claude-sonnet-5-5@?/claude",
+        "anthropic:claude-sonnet-5-6@?/claude",
         "google:gemini-4-hydrogen@medium/agy",
     ]
     new = TicketRunMetric.from_dict(json.loads(json.dumps(record.to_dict())))
     assert [s.spec for s in new.steps] == [s.spec for s in record.steps]
     step = record.to_dict()["steps"][0]
-    assert step["spec"] == "anthropic:claude-sonnet-5-5@?/claude"
+    assert step["spec"] == "anthropic:claude-sonnet-5-6@?/claude"
     assert (step["maker"], step["harness"], step["model"]) == (
         "anthropic",
         "claude",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
     )
     unknown = TicketRunMetric.from_dict({"steps": [{"adapter": "unknown", "model": "unknown"}]})
     assert unknown.steps[0].spec == "unknown/unknown"
@@ -162,7 +162,7 @@ def test_lane_bars_are_coloured_per_role_and_labelled_with_the_spec() -> None:
     svg = ticket_svg(runs, UTC)
     for role in ("implementer", "reviewer"):
         assert f'fill="{role_color(role)}"' in svg
-    assert "openai:gpt-6.2-sol@?/codex" in svg and "anthropic:claude-sonnet-5-5@?/claude" in svg
+    assert "openai:gpt-6.2-sol@?/codex" in svg and "anthropic:claude-sonnet-5-6@?/claude" in svg
     assert 'class="lane-spec"' in svg
 
 

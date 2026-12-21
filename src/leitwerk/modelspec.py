@@ -1,6 +1,6 @@
 """The canonical model spec `maker:model@effort/harness` and its only parser.
 
-Example: `anthropic:claude-opus-5-5@high/claude`. Every display and every config read goes
+Example: `anthropic:claude-opus-5-6@high/claude`. Every display and every config read goes
 through this module, so no other code splits or joins the string.
 
 - maker: the vendor (anthropic, openai, google).
@@ -27,8 +27,8 @@ EFFORTS: dict[str, tuple[str, ...]] = {
     "agy": ("none", "low", "medium", "high", "xhigh", "max"),
 }
 MODEL_ALIASES = {
-    "opus": "claude-opus-5-5",
-    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6",
     "haiku": "claude-haiku-5-5",
 }
 # Vendor model IDs that carry no version number, published as is by the vendor.
@@ -39,7 +39,7 @@ _MODEL_ID = re.compile(r"^[a-z][a-z0-9.]*(-[a-z0-9.]+)+$")
 _SPEC = re.compile(
     r"^(?P<maker>[^:@/\s]+):(?P<model>[^:@/\s]+)@(?P<effort>[^:@/\s]+)/(?P<harness>\S+)$"
 )
-FORM = "maker:model@effort/harness, for example anthropic:claude-opus-5-5@high/claude"
+FORM = "maker:model@effort/harness, for example anthropic:claude-opus-5-6@high/claude"
 UNKNOWN_EFFORT = "?"
 
 
@@ -79,7 +79,7 @@ def validate_parts(maker: str, model: str, effort: str, harness: str) -> None:
     versioned = any(c.isdigit() for c in model) or model in UNVERSIONED_MODEL_IDS
     if not _MODEL_ID.match(model) or not versioned:
         raise ModelSpecError(
-            f"model {model!r} is not a versioned vendor model ID such as 'claude-opus-5-5' "
+            f"model {model!r} is not a versioned vendor model ID such as 'claude-opus-5-6' "
             f"(form: {FORM})."
         )
     for prefix, owner in _MODEL_PREFIX_MAKER.items():

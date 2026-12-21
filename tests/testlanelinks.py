@@ -19,7 +19,7 @@ def _run(**kw: str) -> Run:
     base = dict(sha="", url="", pr_url="")
     base.update(kw)
     return Run(
-        "7", "reviewer", "claude", "claude-sonnet-5-5", "ok", T0, T0, 0, 0, 1, False, "high", **base
+        "7", "reviewer", "claude", "claude-sonnet-5-6", "ok", T0, T0, 0, 0, 1, False, "high", **base
     )
 
 
@@ -53,7 +53,7 @@ def test_bars_are_anchors_with_the_target_in_the_tooltip() -> None:
 
 
 def test_new_step_fields_are_recorded_and_old_lines_still_load() -> None:
-    step = StepMetric("reviewer", "claude", "claude-sonnet-5-5", "ok", 5.0, sha="a" * 40, url="u")
+    step = StepMetric("reviewer", "claude", "claude-sonnet-5-6", "ok", 5.0, sha="a" * 40, url="u")
     record = TicketRunMetric.from_dict(
         TicketRunMetric(
             "2026-12-01T10:00:00Z", "7", "t", "approved", 1, True, 5.0, 1, 1, 0.0, steps=(step,)

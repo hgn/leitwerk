@@ -255,7 +255,7 @@ ignores. `leitwerk model-profile` shows the active profile and the effective rol
 project `roles.toml`, `--list` lists the profiles with their specs, `--migrate` rewrites old
 `adapter`, `model`, `effort` rows to specs. The human decides the profile. Do not edit
 `roles.toml` to change a model. Each profile must set one model spec (`maker:model@effort/harness`, for example
-`anthropic:claude-opus-5-5@high/claude`) for every project role and keep the implementer on a different model than the reviewer and test authors.
+`anthropic:claude-opus-5-6@high/claude`) for every project role and keep the implementer on a different model than the reviewer and test authors.
 `leitwerk validate` checks every role in every profile. Profiles do not inherit from each other or
 name fallback profiles. When a run stops with exit code 3, it stays paused. The user can inspect
 profiles with
