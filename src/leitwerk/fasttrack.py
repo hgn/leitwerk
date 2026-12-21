@@ -216,7 +216,7 @@ def commit_fast_track_branch(
         check=False,
     )
     if staged_diff.returncode != 0:
-        subject = f"implementation: {title.strip().lower()}"[:72].rstrip(".")
+        subject = f"implementation: {short_title(title, 56).lower()}".rstrip(".")
         commit_args = ["-s", "-m", subject]
         if issue_number:
             commit_args.extend(["-m", f"Closes #{issue_number}"])
@@ -227,6 +227,17 @@ def commit_fast_track_branch(
         capture_output=True,
         text=True,
     ).stdout.strip()
+
+
+def short_title(text: str, limit: int = 72) -> str:
+    """First line of a task prompt, cut on a word boundary: GitHub refuses titles over 256
+    characters, and a pasted finding must not become the PR title or commit subject."""
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    line = " ".join(line.split())
+    if len(line) <= limit:
+        return line
+    cut = line[: limit - 3].rsplit(" ", 1)[0] or line[: limit - 3]
+    return cut.rstrip(" ,;:") + "..."
 
 
 def push_fast_track_pr(
@@ -262,7 +273,7 @@ def push_fast_track_pr(
             update_pr_body(repo_root, pr_url, pr_body)
             return pr_url
 
-    pr_title = f"[FAST-TRACK] {title}"
+    pr_title = f"[FAST-TRACK] {short_title(title)}"
     created = _run_gh(
         [
             "pr",

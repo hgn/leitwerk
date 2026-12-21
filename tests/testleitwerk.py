@@ -7873,3 +7873,14 @@ def test_role_with_several_skill_schemas_uses_the_first(demo_project: Path) -> N
     assert result.exit_code == 0, result.output
     assert "stage1_spec_ok" in result.stdout
     assert "ratings" not in result.stdout
+
+
+def test_fast_track_title_is_the_first_line_cut_on_a_word() -> None:
+    from leitwerk.fasttrack import short_title
+
+    prompt = "Fix the deferred review finding of issue #101 for the normal user flow. " * 5
+    prompt += "\n\n### REV-001: Selecting a requirement\nProblem: long pasted finding text"
+    title = short_title(prompt)
+    assert len(title) <= 72 and title.endswith("...")
+    assert "\n" not in title and "REV-001" not in title
+    assert short_title("  short title\nbody") == "short title"
