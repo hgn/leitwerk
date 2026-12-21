@@ -5,7 +5,7 @@ mount_ro: [specs, implementation, tests/component]
 mount_rw: []
 hidden: [holdout]
 network: unrestricted
-skills: [research-codebase, plan-ticket, token-efficiency]
+skills: [plan-ticket, research-codebase, token-efficiency]
 ---
 
 # Role: Planner

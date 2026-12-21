@@ -7865,3 +7865,11 @@ def test_path_guard_accepts_pure_blind_test_commits_in_ticket_prs(demo_project: 
     mixed = commit(f"{test_paths[0]}/testblind.py", "mixed edit")
     errors = validate_git_diff(demo_project, "implementer", base, mixed)
     assert len(errors) == 1 and "testblind.py" in errors[0]
+
+
+def test_role_with_several_skill_schemas_uses_the_first(demo_project: Path) -> None:
+    args = ["run", "reviewer", "--prompt", "Review.", "--dry-run"]
+    result = CliRunner().invoke(cli_app, [*args, "--repo-root", str(demo_project)])
+    assert result.exit_code == 0, result.output
+    assert "stage1_spec_ok" in result.stdout
+    assert "ratings" not in result.stdout

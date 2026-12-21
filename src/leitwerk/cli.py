@@ -1603,7 +1603,9 @@ def _run_role_once(
         if (root / f".agents/skills/{name}/schema.json").is_file()
     ]
     schema_json: str | None = None
-    if len(schema_pairs) == 1:
+    # The first skill of the card that ships a schema is the role's main output (review-pr for
+    # the reviewer, plan-ticket for the planner). Other schemas need an explicit --skill.
+    if schema_pairs:
         host_schema_path, container_schema_path = schema_pairs[0]
         schema_json = json.dumps(
             json.loads(host_schema_path.read_text(encoding="utf-8")),
@@ -1613,8 +1615,7 @@ def _run_role_once(
     model_cfg = roles_cfg.roles[role]
     adapter = get_adapter(model_cfg.adapter)
     if not schema_pairs and model_cfg.adapter in BASE_SCHEMA_ADAPTERS:
-        # Without any skill schema the model guessed the envelope ("done", no summary). With
-        # several, the skill texts ask for extra keys (reviewer stage flags) the base would drop.
+        # Without any skill schema the model guessed the envelope ("done", no summary).
         schema_json = json.dumps(BASE_RESULT_SCHEMA, separators=(",", ":"))
     skill_hint = f"Active role '{role}', assigned skills: {', '.join(target_skills)}."
     issue_hint = f" Issue #{issue}." if issue else ""
