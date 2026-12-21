@@ -10,7 +10,7 @@ from datetime import timedelta
 from leitwerk import modelspec
 from leitwerk.dashbars import bar_chart
 from leitwerk.dashbase import esc
-from leitwerk.dashflow import agent_flow, providers_in_use
+from leitwerk.dashflow import agent_flow
 from leitwerk.dashflow import legend as flow_legend
 from leitwerk.dashlinks import icon
 from leitwerk.dashparts import Ctx, money, role_color, short_time, tokens
@@ -342,7 +342,7 @@ def agents(ctx: Ctx) -> str:
             f'<div class="muted tiny pad">{esc(label)}: '
             f"{len(records)} records, {len(runs)} role runs."
             "</div>"
-            + flow_legend(providers_in_use(ctx.snap.roles, runs))
+            + flow_legend()
             + agent_flow(ctx.snap.roles, records, runs, ctx.tz, ctx.snap.discovery)
             + '<h2 class="sec">Role cards</h2>'
             + _role_cards_agents(ctx, records)

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 
 from leitwerk import modelspec
-from leitwerk.dashbase import PROVIDER_STYLE, esc, provider_of, truncate
+from leitwerk.dashbase import PROVIDER_STYLE, esc, truncate
 from leitwerk.discoverystats import UNTRIAGED, DiscoveryStats
 from leitwerk.flowdata import Run, count_transitions, halts_by_role, pauses_by_role
 from leitwerk.metrics import TicketRunMetric, format_duration, format_tokens
@@ -110,6 +110,34 @@ STAGE_LABEL = {
     6: "VERIFY",
     7: "MERGE",
 }
+# Box colour follows the task of the role, the same for every model profile:
+# task -> (border, text, tint). The hues keep clear of the arrow colours in KIND_COLOR.
+TASK_STYLE: dict[str, tuple[str, str, str]] = {
+    "discover": ("#2B8CA8", "#134E5E", "#E0F1F6"),
+    "specify": ("#4363B0", "#22356B", "#E5EAF7"),
+    "plan": ("#23907A", "#0F5244", "#DDF2EC"),
+    "test": ("#B08A16", "#5E4A08", "#FAF1D4"),
+    "build": ("#4C8C2B", "#28501A", "#E6F2DC"),
+    "verify": ("#B8434A", "#6A1F25", "#F8E2E3"),
+    "support": ("#64748B", "#334155", "#EEF1F5"),
+}
+TASK_OF_COLUMN = {
+    0: "discover",
+    1: "discover",
+    2: "specify",
+    3: "plan",
+    4: "test",
+    5: "build",
+    6: "verify",
+}
+
+
+def task_of(role: str) -> str:
+    """The task family that colours a role box; roles outside the ticket loop are support."""
+    column = POSITIONS.get(role, (None, 0))[0]
+    return TASK_OF_COLUMN.get(column, "support") if column is not None else "support"
+
+
 # Where a human or the coordinator can start: role -> commands, drawn as pills above the box.
 # `shape` sits on the discoverer: the discoverer role runs the shape session.
 ENTRY = {
@@ -162,14 +190,6 @@ class RoleStats:
     halts: int = 0
     models: tuple[tuple[str, str, int], ...] = ()  # (adapter, spec, runs), most runs first
     last: datetime | None = None  # end of the newest run, so a stale tile is visible
-
-    def provider_runs(self) -> dict[str, int]:
-        """Runs per provider that actually ran in the window, most runs first."""
-        shares: Counter[str] = Counter()
-        for adapter, _, count in self.models:
-            shares[provider_of(adapter)] += count
-        order = list(PROVIDER_STYLE)
-        return dict(sorted(shares.items(), key=lambda kv: (-kv[1], order.index(kv[0]))))
 
 
 @dataclass(frozen=True)
@@ -366,11 +386,8 @@ def _ran_text(stats: RoleStats) -> str:
 def _role_box(
     name: str, box: Box, info: RoleInfo | None, stats: RoleStats, tz: tzinfo = UTC
 ) -> str:
-    """Colour follows the providers that ran in the window; the profile only colours idle roles."""
-    shares = stats.provider_runs()
-    active = provider_of(info.adapter if info else "")
-    provider = next(iter(shares), active)
-    _, border, text, tint = PROVIDER_STYLE[provider]
+    """Colour follows the task of the role, not the models: those change with the profile."""
+    border, text, tint = TASK_STYLE[task_of(name)]
     idle = stats.runs == 0 and stats.halts == 0
     nxt = f"next: {info.spec}" if info and info.adapter else "next: none assigned"
     skills = ", ".join(info.skills[:2]) if info and info.skills else "no skills"
@@ -415,15 +432,6 @@ def _role_box(
                 f'fill="#16a34a">last run {stats.last.astimezone(tz).strftime("%m-%d %H:%M")}'
                 "</text>"
             )
-    if len(shares) > 1:  # stacked bar: run share per provider
-        cursor, total = x + pad, sum(shares.values())
-        for key, count in shares.items():
-            seg = inner * count / total
-            lines.append(
-                f'<rect class="share" data-provider="{key}" x="{cursor:.1f}" y="{y + box.h - 9}" '
-                f'width="{seg:.1f}" height="5" fill="{PROVIDER_STYLE[key][1]}"/>'
-            )
-            cursor += seg
     dash = ' stroke-dasharray="5 4"' if idle else ""
     opacity = ' opacity="0.55"' if idle else ""
     return (
@@ -720,18 +728,13 @@ def _rise_edge(
     )
 
 
-def legend(providers: list[str]) -> str:
-    items = "".join(
-        f'<span class="legend-item"><span class="swatch" style="background:{tint};'
-        f'border-color:{border}"></span>{esc(label)}</span>'
-        for label, border, _, tint in (PROVIDER_STYLE[p] for p in providers)
-    )
+def legend() -> str:
     kinds = "".join(
         f'<span class="legend-item"><span class="swatch line" style="border-color:{c}"></span>'
         f"{esc(KIND_NAME[k])}</span>"
         for k, c in KIND_COLOR.items()
     )
-    return f'<div class="legend">{items}</div><div class="legend">{kinds}</div>'
+    return f'<div class="legend">{kinds}</div>'
 
 
 def agent_flow(
@@ -842,10 +845,9 @@ def agent_flow(
     note = (
         f'<text x="{layout.plan_x}" y="{note_y - 14:.0f}" font-size="11" '
         f'fill="{MUTED}">Arrow width and number: how often one role ran right after another. '
-        "Box colour: maker of the models that ran.</text>"
+        "Box colour: the task of the role.</text>"
         f'<text x="{layout.plan_x}" y="{note_y + 2:.0f}" font-size="11" '
-        f'fill="{MUTED}">Author and verifier should have different colours. '
-        "Dashed boxes: no runs in the window.</text>"
+        f'fill="{MUTED}">Dashed boxes: no runs in the window.</text>'
         f'<polygon points="{layout.plan_x:.1f},{note_y + 9:.1f} {layout.plan_x:.1f},'
         f'{note_y + 19:.1f} {layout.plan_x + 8:.1f},{note_y + 14:.1f}" fill="{PILL_INK}"/>'
         f'<text x="{layout.plan_x + 13:.1f}" y="{note_y + 18:.1f}" font-size="11" '
@@ -878,11 +880,3 @@ def _column_heads(layout: Layout) -> str:
                 f'<text class="colhead" x="{tops[0].x}" y="{top - lift:.0f}">{esc(label)}</text>'
             )
     return "".join(out)
-
-
-def providers_in_use(roles: tuple[RoleInfo, ...], runs: list[Run]) -> list[str]:
-    """Providers that ran in the window, plus those the profile gives to roles that did not."""
-    seen = {provider_of(r.adapter) for r in runs}
-    ran = {r.role for r in runs}
-    seen |= {provider_of(r.adapter) for r in roles if r.name not in ran}
-    return [p for p in PROVIDER_STYLE if p in seen]
