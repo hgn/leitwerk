@@ -7836,7 +7836,8 @@ def test_base_result_schema_rejects_guessed_status_and_missing_summary() -> None
 
 
 def test_path_guard_accepts_pure_blind_test_commits_in_ticket_prs(demo_project: Path) -> None:
-    from leitwerk.validate import load_role_cards, validate_git_diff
+    from leitwerk.config import load_role_cards
+    from leitwerk.validate import validate_git_diff
 
     test_paths = load_role_cards(demo_project)["component-test-author"].mount_rw
     assert test_paths
