@@ -301,7 +301,9 @@ def _mixed_history() -> list[TicketRunMetric]:
     ]
 
 
-def test_box_colour_follows_the_providers_that_ran_not_the_profile() -> None:
+def test_box_colour_follows_the_task_not_the_models() -> None:
+    from leitwerk.dashflow import TASK_STYLE, legend
+
     records = _mixed_history()
     profile = tuple(
         dataclasses.replace(r, adapter="codex", model="gpt-6.2-sol")
@@ -311,36 +313,21 @@ def test_box_colour_follows_the_providers_that_ran_not_the_profile() -> None:
     )
     svg = agent_flow(profile, records, timed_runs(records))
     root = ET.fromstring(svg)
-    box = next(g for g in root.iter("g") if g.get("data-role") == "implementer")
-    claude, openai = "#C77F00", "#0072B2"
-    main_rect = box.find("rect")
-    assert main_rect is not None and main_rect.get("stroke") == claude  # 3 of 4 runs
-    shares: dict[str | None, float] = {}
-    for rect in box.iter("rect"):
-        if rect.get("class") == "share":
-            provider = rect.get("data-provider")
-            width = rect.get("width")
-            assert width is not None
-            shares[provider] = float(width)
-    assert set(shares) == {"anthropic", "openai"}
-    assert shares["anthropic"] == pytest.approx(3 * shares["openai"])
-    assert "next openai:gpt-6.2-sol@?/codex" in svg
+
+    def stroke(role: str) -> str | None:
+        box = next(g for g in root.iter("g") if g.get("data-role") == role)
+        rect = box.find("rect")
+        assert rect is not None
+        assert not [r for r in box.iter("rect") if r.get("class") == "share"]
+        return rect.get("stroke")
+
+    # Two providers ran the implementer; its colour is still the build colour.
+    assert stroke("implementer") == TASK_STYLE["build"][0]
+    assert stroke("reviewer") == TASK_STYLE["verify"][0]
+    assert stroke("planner") == TASK_STYLE["plan"][0]
+    assert stroke("exploratory-qa") == TASK_STYLE["support"][0]
     assert "ran anthropic:claude-sonnet-5-5@?/claude 3, openai:gpt-6.2-sol@?/codex 1" in svg
-    qa = next(g for g in root.iter("g") if g.get("data-role") == "exploratory-qa")
-    qa_rect = qa.find("rect")
-    assert qa_rect is not None and qa_rect.get("stroke") == claude  # idle: profile colour
-    assert not [r for r in qa.iter("rect") if r.get("class") == "share"]
-    one = next(g for g in root.iter("g") if g.get("data-role") == "planner")
-    assert not [r for r in one.iter("rect") if r.get("class") == "share"]
-    assert openai in svg
-
-
-def test_legend_lists_every_provider_that_appears() -> None:
-    from leitwerk.dashflow import providers_in_use
-
-    runs = timed_runs(_mixed_history())
-    assert providers_in_use(ROLES, runs) == ["anthropic", "openai"]
-    assert providers_in_use((), []) == []
+    assert "anthropic" not in legend() and "openai" not in legend()
 
 
 DISCOVERY = ("researcher", "discoverer", "discovery-auditor")
