@@ -7823,3 +7823,13 @@ def test_decide_records_confirmation_auth_pause(
     (metric,) = load_ticket_metrics(project)
     assert (metric.decision, metric.outcome) == ("defer", "auth")
     assert len(metric.steps) == 1 and not metric.steps[0].usage_available
+
+
+def test_base_result_schema_rejects_guessed_status_and_missing_summary() -> None:
+    from leitwerk.adapters import BASE_RESULT_SCHEMA, BASE_SCHEMA_ADAPTERS, validate_json_schema
+
+    assert "codex" not in BASE_SCHEMA_ADAPTERS
+    good = {"role": "specifier", "status": "ok", "summary": "Spec updated.", "extra": 1}
+    assert validate_json_schema(good, BASE_RESULT_SCHEMA) == []
+    assert validate_json_schema({**good, "status": "done"}, BASE_RESULT_SCHEMA)
+    assert validate_json_schema({"role": "specifier", "status": "ok"}, BASE_RESULT_SCHEMA)

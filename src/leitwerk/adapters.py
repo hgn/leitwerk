@@ -408,6 +408,26 @@ class ClaudeAdapter(_BaseJsonAdapter):
         return cmd
 
 
+# Envelope schema for claude and agy when a role has no single skill schema. Codex is left
+# out: its strict mode forbids the role-specific extra keys this schema leaves open.
+BASE_SCHEMA_ADAPTERS = ("claude", "agy")
+BASE_RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["role", "status", "summary"],
+    "properties": {
+        "role": {"type": "string"},
+        "status": {"type": "string", "enum": ["ok", "changes_requested", "halt"]},
+        "summary": {"type": "string"},
+        "kind": {
+            "type": "string",
+            "enum": ["handoff", "review", "clarification", "halt", "audit"],
+        },
+        "req_ids": {"type": "array", "items": {"type": "string"}},
+        "changed_files": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+
 def strictify_schema_for_openai(schema: Any) -> Any:
     """Return a copy of a JSON schema compliant with OpenAI strict response_format rules."""
     if isinstance(schema, list):
