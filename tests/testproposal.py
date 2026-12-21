@@ -536,6 +536,50 @@ def test_accept_writes_hlr_drafts_verbatim_on_a_branch(project: Path, forge: Fak
     assert git(project, "worktree", "list").count("\n") == 1
 
 
+def test_accept_rewrites_an_hlr_the_package_declares_as_changed(
+    project: Path, forge: FakeForge
+) -> None:
+    first = "Compare two baselines."
+    forge.add(1, "Compare two baselines", ["proposal"])
+    forge.issues[1]["comments"].append(
+        package_comment(
+            "x",
+            package(
+                proposal=1,
+                route="shape",
+                hlr_drafts=[{"id": None, "title": "Compare baselines", "statement": first}],
+            ),
+        )
+    )
+    assert invoke(project, "proposal", "accept", "1").exit_code == 0
+    git(project, "merge", "-q", "--ff-only", "proposal/1-compare-two-baselines")
+    second = "Compare two baselines and show the origin system."
+    changed = {"hlr": {"add": [], "change": ["HLR-0001"]}}
+    forge.add(2, "Show origin", ["proposal"])
+    forge.issues[2]["comments"].append(
+        package_comment(
+            "y",
+            package(
+                proposal=2,
+                route="shape",
+                touches=changed,
+                hlr_drafts=[{"id": "HLR-0001", "title": "Compare baselines", "statement": second}],
+            ),
+        )
+    )
+    result = invoke(project, "proposal", "accept", "2")
+    assert result.exit_code == 0, result.output
+    hlr = yaml.safe_load(git(project, "show", "proposal/2-show-origin:specs/hlr.yaml"))
+    assert hlr["hlr"] == [
+        {
+            "id": "HLR-0001",
+            "title": "Compare baselines",
+            "statement": second,
+            "source": ["PROP-1", "PROP-2"],
+        }
+    ]
+
+
 def test_accept_without_contract_change_adds_only_accepted(project: Path, forge: FakeForge) -> None:
     forge.add(2, "Cache sources", ["proposal"])
     forge.issues[2]["comments"].append(
