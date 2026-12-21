@@ -7833,3 +7833,34 @@ def test_base_result_schema_rejects_guessed_status_and_missing_summary() -> None
     assert validate_json_schema(good, BASE_RESULT_SCHEMA) == []
     assert validate_json_schema({**good, "status": "done"}, BASE_RESULT_SCHEMA)
     assert validate_json_schema({"role": "specifier", "status": "ok"}, BASE_RESULT_SCHEMA)
+
+
+def test_path_guard_accepts_pure_blind_test_commits_in_ticket_prs(demo_project: Path) -> None:
+    from leitwerk.validate import load_role_cards, validate_git_diff
+
+    test_paths = load_role_cards(demo_project)["component-test-author"].mount_rw
+    assert test_paths
+
+    def commit(rel: str, msg: str) -> str:
+        path = demo_project / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{msg}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(demo_project), "commit", "-q", "-m", msg], check=True)
+        return subprocess.check_output(
+            ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
+        ).strip()
+
+    subprocess.run(["git", "-C", str(demo_project), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(demo_project), "commit", "-q", "-m", "init"], check=True)
+    base = subprocess.check_output(
+        ["git", "-C", str(demo_project), "rev-parse", "HEAD"], text=True
+    ).strip()
+    commit(f"{test_paths[0]}/testblind.py", "blind tests")
+    head = commit("implementation/app.txt", "implementation")
+    assert validate_git_diff(demo_project, "implementer", base, head) == []
+
+    (demo_project / "implementation/app.txt").write_text("mixed\n", encoding="utf-8")
+    mixed = commit(f"{test_paths[0]}/testblind.py", "mixed edit")
+    errors = validate_git_diff(demo_project, "implementer", base, mixed)
+    assert len(errors) == 1 and "testblind.py" in errors[0]
