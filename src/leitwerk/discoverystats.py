@@ -34,6 +34,8 @@ class DiscoveryStats:
     expired_research: int = 0
     proposals_read: bool = False  # False without GitHub: the proposal numbers are unknown
     open_by_route: tuple[tuple[str, int], ...] = ()
+    # Every proposal by the route of its latest change package, open and closed: the history.
+    routed_by_route: tuple[tuple[str, int], ...] = ()
     parked: int = 0
     parked_affected: tuple[int, ...] = ()  # proposal numbers a model change may unblock
     retro: int = 0
@@ -107,9 +109,13 @@ def with_proposals(
     `threads` carries their comments and is None when those could not be read."""
     states = {number: state_of(labels, state) for number, (labels, state) in issues.items()}
     routes: Counter[str] = Counter()
+    routed: Counter[str] = Counter()
     parked_threads: list[IssueThread] = []
     for number, state in sorted(states.items()):
         thread = threads.get(number) if threads is not None else None
+        routed_package = latest_package(thread) if thread else None
+        if routed_package is not None:
+            routed[routed_package.route] += 1
         if state == "open":
             package = latest_package(thread) if thread else None
             routes[package.route if package else UNTRIAGED] += 1
@@ -124,6 +130,7 @@ def with_proposals(
         stats,
         proposals_read=True,
         open_by_route=tuple(sorted(routes.items())),
+        routed_by_route=tuple(sorted(routed.items())),
         parked=sum(1 for state in states.values() if state == "parked"),
         parked_affected=affected_parked(root, parked_threads),
         retro=retro,

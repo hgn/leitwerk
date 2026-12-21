@@ -458,11 +458,19 @@ def _merge_box(box: Box, approved: int, deferred: int) -> str:
 
 
 def proposal_counts(discovery: DiscoveryStats) -> dict[str, int] | None:
-    """Open proposals per route (untriaged included) and the parked ones; None without GitHub."""
+    """Proposals per route over all time, like the role boxes; None without GitHub.
+
+    A proposal counts once, under the route of its latest change package. Untriaged ones have
+    no package yet and count while they are open. Key "open" carries the open total.
+    """
     if not discovery.proposals_read:
         return None
-    counts = dict(discovery.open_by_route)
-    counts["park"] = discovery.parked
+    counts = dict(discovery.routed_by_route)
+    open_routes = dict(discovery.open_by_route)
+    counts[UNTRIAGED] = open_routes.get(UNTRIAGED, 0)
+    # `proposal park --question` parks without a park package: count the label as well.
+    counts["park"] = max(counts.get("park", 0), discovery.parked)
+    counts["open"] = sum(open_routes.values())
     return counts
 
 
@@ -470,13 +478,17 @@ def _proposal_box(box: Box, counts: dict[str, int] | None) -> str:
     _, border, text, tint = PROVIDER_STYLE["none"]
     x, y = box.x, box.y
     idle = not counts or not any(counts.values())
+    subtitle = "all time, by route"
+    if counts is not None:
+        subtitle += f" ({counts.get('open', 0)} open)"
     if counts is None:
         rows = [("proposals not read", ""), ("(needs GitHub)", "")]
         tip = "proposal | proposals not read, no GitHub access"
     else:
         routes = (*ROUTE_LABEL, (UNTRIAGED, UNTRIAGED))
         rows = [(label, str(counts.get(route, 0))) for route, label in routes]
-        tip = "proposal | " + " | ".join(f"{label} {n}" for label, n in rows)
+        tip = "proposal, all time | " + " | ".join(f"{label} {n}" for label, n in rows)
+        tip += f" | open now {counts.get('open', 0)}"
     body = "".join(
         f'<text x="{x + 12}" y="{y + 70 + i * 13.5}" font-size="10.5" fill="{INK}">'
         f"{esc(label)}</text>"
@@ -492,7 +504,7 @@ def _proposal_box(box: Box, counts: dict[str, int] | None) -> str:
         f'<text x="{x + 12}" y="{y + 23}" font-size="12.5" font-weight="700" fill="{text}">'
         "proposal</text>"
         f'<text x="{x + 12}" y="{y + 40}" font-size="10.5" font-weight="600" fill="{text}">'
-        "open, by route</text>"
+        f"{esc(subtitle)}</text>"
         f'<line x1="{x + 12}" y1="{y + 52}" x2="{x + box.w - 12}" y2="{y + 52}" stroke="{border}" '
         f'stroke-opacity="0.35"/>{body}</g>'
     )
@@ -745,12 +757,12 @@ def agent_flow(
     counts = dict(moves.counts)
     counts.update({(e.src, e.dst): approved for e in EDGES if e.dst == MERGE})
     proposals = proposal_counts(discovery or DiscoveryStats())
-    open_by_route = proposals or {}
+    by_route = proposals or {}
     # Untriaged proposals go to the discoverer too: triage is its first job.
     counts[PROPOSAL, "discoverer"] = sum(
-        open_by_route.get(r, 0) for r in (UNTRIAGED, "discover", "shape", "baseline")
+        by_route.get(r, 0) for r in (UNTRIAGED, "discover", "shape", "baseline")
     )
-    counts[PROPOSAL, "planner"] = open_by_route.get("ticket", 0)
+    counts[PROPOSAL, "planner"] = by_route.get("ticket", 0)
     tasks = sum(1 for r in records if r.kind == "task")  # fast-track runs: `leitwerk task`
     decisions = sum(1 for r in records if r.outcome == "decision")
     fixed = sum(1 for r in records if r.decision == "fix")

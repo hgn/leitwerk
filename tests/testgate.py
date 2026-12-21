@@ -499,8 +499,10 @@ def test_proposal_numbers_by_route_and_parked_affected(project: Path) -> None:
         4: (frozenset({"proposal", "parked"}), "OPEN"),
         5: (frozenset({"proposal", "retro"}), "OPEN"),
         6: (frozenset({"proposal", "retro", "rejected"}), "CLOSED"),
+        7: (frozenset({"proposal", "accepted"}), "CLOSED"),
     }
     threads = {
+        7: thread(7, package(7, "ticket")),
         1: thread(1, package(1, "shape")),
         2: thread(2, package(2, "baseline")),
         3: thread(3),
@@ -510,6 +512,7 @@ def test_proposal_numbers_by_route_and_parked_affected(project: Path) -> None:
 
     stats = with_proposals(project, local_stats(project, date(2026, 12, 16)), issues, threads)
     assert stats.open_by_route == (("baseline", 1), ("shape", 1), ("untriaged", 2))
+    assert stats.routed_by_route == (("baseline", 1), ("shape", 1), ("ticket", 1))
     assert stats.parked == 1 and stats.parked_affected == (4,)
     assert stats.retro == 1
     lines = format_lines(stats)

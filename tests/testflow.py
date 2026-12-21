@@ -378,12 +378,17 @@ def test_proposal_counts_feed_the_discovery_edges_and_empty_project_renders() ->
         present=True,
         proposals_read=True,
         open_by_route=(("discover", 3), ("shape", 1), ("ticket", 4), ("untriaged", 2)),
+        routed_by_route=(("discover", 5), ("shape", 1), ("ticket", 9)),
         parked=5,
     )
     root = ET.fromstring(agent_flow(roles, [], [], discovery=stats))
     counts = {e.get("data-edge"): e.get("data-count") for e in root.iter("g") if e.get("data-edge")}
-    assert counts["proposal>discoverer"] == "6"
-    assert counts["proposal>planner"] == "4"
+    # All time, like the role arrows: closed proposals still count under their route.
+    assert counts["proposal>discoverer"] == "8"
+    assert counts["proposal>planner"] == "9"
+    box = next(g for g in root.iter("g") if g.get("data-role") == "proposal")
+    texts = [t.text for t in box.iter("text")]
+    assert "all time, by route (10 open)" in texts
     empty = ET.fromstring(agent_flow(roles, [], []))
     shown = {g.get("data-role"): g for g in empty.iter("g") if g.get("data-role")}
     assert shown["proposal"].get("opacity") == "0.55"
