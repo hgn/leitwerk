@@ -132,3 +132,9 @@ def test_every_command_has_a_help_line() -> None:
     assert len(commands) > 20
     missing = [" ".join(path) for path, help_text in commands if not help_text]
     assert missing == []
+
+
+def test_release_workflow_allows_user_namespaces_before_the_check() -> None:
+    wf = (ROOT / ".github/workflows/reusable-release.yml").read_text(encoding="utf-8")
+    allow = wf.index("kernel.apparmor_restrict_unprivileged_userns=0")
+    assert allow < wf.index("- name: Run release check and export evidence")
