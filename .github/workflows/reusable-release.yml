@@ -47,6 +47,12 @@ jobs:
         with:
           enable-cache: true
 
+      # Ubuntu 24.04 blocks unprivileged user namespaces, but offline holdout tests need them.
+      - name: Allow user namespaces for holdout tests
+        run: |
+          unshare --user --map-root-user --net true ||
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run release check and export evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
